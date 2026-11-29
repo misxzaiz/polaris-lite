@@ -500,6 +500,11 @@
       "capabilities": [],
       "provides": [],
       "events": []
+    },
+    "media-inbox": {
+      "capabilities": [],
+      "provides": [],
+      "events": []
     }
   }
 }

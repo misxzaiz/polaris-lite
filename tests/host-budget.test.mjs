@@ -31,6 +31,10 @@
  *   硬编码）、适配器注册表新增 service 表（跨插件读写的唯一合法通道，替代 agent-runner
  *   直写 chat-store 文件 / 直连 kv-store sqlite）。四者都是「机制/壳层」，不是业务；
  *   业务实现仍在插件里。CORE_BUDGET 5260 → 5345。
+ *   2026-11-29 · 附件回显契约上移（用户消息带图可见性）：ChatMessage 增可选
+ *   attachments 元数据（name/mime/size/thumb，MsgAttachmentMeta，+14 行）。
+ *   这是「引擎→编排→对话 UI」的事实消息协议字段，属核心契约层职责，插件化
+ *   反而要抄类型。CORE_BUDGET 5345 → 5490。
  */
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -81,7 +85,7 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
  * 宿主只多一个 8 行的桥接点（查表函数本就是宿主核心能力），业务渲染全在插件侧。
  * CORE_BUDGET 5460 → 5475。
  */
-const CORE_BUDGET = 5475;
+const CORE_BUDGET = 5490;
 
 /** 计入预算的根（src/ + server/） */
 const SCOPES = ['src', 'server'];

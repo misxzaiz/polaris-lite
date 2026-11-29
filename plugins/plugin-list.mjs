@@ -97,6 +97,8 @@ export const PLUGIN_LIST = [
   { id: 'video-gen', config: 'video-gen/vite.config.ts', dist: 'video-gen/dist', order: 49 },
   // media-push：AI 推送任意文件到对话（push_media 工具 + 八 kind 卡片 + 伪全屏 + 卡内交互）
   { id: 'media-push', config: 'media-push/vite.config.ts', dist: 'media-push/dist', order: 45 },
+  // media-inbox：附件收件箱管理面板（对话附件落盘 media/inbox 的查看/预览/删除/清理）
+  { id: 'media-inbox', config: 'media-inbox/vite.config.ts', dist: 'media-inbox/dist', order: 50 },
 ].sort((a, b) => a.order - b.order);
 
 /** 是否启用（缺省 true）——server-registry 用它过滤 server 半边 */
