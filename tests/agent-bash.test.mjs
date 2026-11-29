@@ -15,23 +15,27 @@ import { join } from 'node:path';
 import { createServerPart, detectCommandSubstitution, resolveBashExe } from '../plugins/agent-bash/server.mjs';
 
 /** 构造临时数据目录 + 中间件调用器（默认带登录会话，yolo 模式免审批） */
-function tempEnv(t, { config } = {}) {
+function tempEnv(t, { config, keepaliveMs } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'abash-'));
   const dataDir = join(root, 'data');
   mkdirSync(join(dataDir, 'workspace'), { recursive: true });
   if (config) writeFileSync(join(dataDir, 'tool-exec.json'), JSON.stringify(config));
-  const mw = createServerPart({ getSession: () => ({ user: { name: 'tester' } }), dataDir });
+  const mw = createServerPart({ getSession: () => ({ user: { name: 'tester' } }), dataDir, keepaliveMs });
   const call = async (path, body, headers = {}) => {
     const chunks = body === undefined ? [] : [Buffer.from(JSON.stringify(body))];
     // 队列化后响应可能晚于中间件返回才写入（FIFO 排队）——用 done Promise 等到 end() 真正调用
     let doneResolve;
     const done = new Promise((r) => { doneResolve = r; });
     const res = {
-      code: 0, body: '',
+      code: 0, body: '', _h: {}, destroyed: false,
       writeHead(c) { this.code = c; return this; },
-      end(b) { this.body = b ?? ''; doneResolve(); },
-      on() { return this; }, // exec 路径会挂 res.on('close')，测试桩无需实现
+      write(b) { this.body += b ?? ''; return true; },
+      end(b) { this.body += b ?? ''; doneResolve(); },
+      // exec 路径会挂 res.on('close')（心跳清停/断连出队/杀树）；测试需要时用 closeSignal() 手动触发
+      on(ev, cb) { (this._h[ev] ||= []).push(cb); return this; },
+      closeSignal() { this.destroyed = true; for (const cb of this._h.close ?? []) cb(); return this; },
     };
+    env.resList.push(res);
     await mw(
       {
         url: path, method: body === undefined ? 'GET' : 'POST', headers,
@@ -43,10 +47,11 @@ function tempEnv(t, { config } = {}) {
     );
     await done;
     let json = null;
-    try { json = JSON.parse(res.body); } catch { /* 非 JSON */ }
-    return { status: res.code, json };
+    try { json = JSON.parse(res.body); } catch { /* 非 JSON（心跳前导空白由 JSON.parse 容忍） */ }
+    return { status: res.code, json, raw: res };
   };
-  return { root, dataDir, workspace: join(dataDir, 'workspace'), call };
+  const env = { root, dataDir, workspace: join(dataDir, 'workspace'), call, resList: [], auditFile: join(dataDir, 'tool-exec-audit.log') };
+  return env;
 }
 
 // ── denylist：历史误伤回归（全部必须放行）────────────────────────────
@@ -243,6 +248,41 @@ test('exec: 超时杀进程返回 timedOut', async (t) => {
   assert.equal(r.json.timedOut, true);
   assert.notEqual(r.json.exitCode, 0);
 }, { timeout: 15000 });
+
+// ── 2026-11-29 9826 楔死转录回归：心跳保活 + 排队断连出队 ────────────────
+test('exec: 响应头提前发出 + 心跳空白保活（防编排方 undici 300s 超时砍成 fetch failed）', async (t) => {
+  const env = tempEnv(t, { config: { enabled: true, mode: 'yolo', allowPrefixes: [] }, keepaliveMs: 100 });
+  const r = await env.call('/api/tool/exec', { command: 'powershell -NoProfile -Command "Start-Sleep -Milliseconds 900"', sessionId: 's1', timeoutMs: 8000 });
+  assert.equal(r.status, 200);
+  // 响应体 = 心跳空白 ×N + 最终 JSON；前导空白对 JSON.parse 合法，runner 零改动
+  assert.ok(r.raw.body.startsWith(' '), `执行期间应有心跳空白: ${JSON.stringify(r.raw.body.slice(0, 24))}`);
+  assert.equal(r.json.exitCode, 0);
+  assert.equal(typeof r.json.stdout, 'string');
+}, { timeout: 15000 });
+
+test('exec: 排队请求客户端断开 → 出队不执行（client-abandoned-queue）', async (t) => {
+  const env = tempEnv(t, { config: { enabled: true, mode: 'yolo', allowPrefixes: [] }, keepaliveMs: 100 });
+  const slow = env.call('/api/tool/exec', { command: 'powershell -NoProfile -Command "Start-Sleep -Seconds 2"', sessionId: 's1', timeoutMs: 15000 });
+  await new Promise((r) => setTimeout(r, 500)); // 等 slow 进入 inflight
+  void env.call('/api/tool/exec', { command: 'echo never-run-abc', sessionId: 's1', timeoutMs: 15000 }); // 排队中，刻意不等它
+  await new Promise((r) => setTimeout(r, 300));
+  const abandonedRes = env.resList.at(-1);
+  assert.ok(abandonedRes, '排队请求的 res 应被记录');
+  abandonedRes.closeSignal(); // 客户端断开：应出队，轮到它时绝不执行
+  await slow;
+  await new Promise((r) => setTimeout(r, 600)); // 给「若 bug 存在会误执行」的时间窗
+  const audit = readFileSync(env.auditFile, 'utf8').trim().split('\n')
+    .map((l) => { try { return JSON.parse(l); } catch { return null; } })
+    .filter(Boolean);
+  const abandoned = audit.find((e) => e.command === 'echo never-run-abc');
+  assert.ok(abandoned, '断连请求应有审计记录');
+  assert.equal(abandoned.verdict, 'client-abandoned-queue');
+  assert.ok(!audit.some((e) => e.command === 'echo never-run-abc' && e.verdict === 'ok'), '断连请求不应被执行');
+  assert.equal(abandonedRes.body.trim(), '', '断开连接的响应不应写入结果');
+  // 队列仍健康：断连清理后新命令可正常执行
+  const after = await env.call('/api/tool/exec', { command: 'echo after-abandon', sessionId: 's1', timeoutMs: 8000 });
+  assert.equal(after.json.exitCode, 0);
+}, { timeout: 20000 });
 
 test('exec: 并发 1 → 第二个请求 FIFO 排队，前一条结束后自动接续', async (t) => {
   const env = tempEnv(t, { config: { enabled: true, mode: 'yolo', allowPrefixes: [] } });

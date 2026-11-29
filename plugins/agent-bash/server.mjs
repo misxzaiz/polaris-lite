@@ -34,6 +34,8 @@ const MAX_TIMEOUT_MS = 300_000;
 const CONFIRM_WAIT_MS = 120_000;       // confirm 模式审批等待（超时=拒绝）
 const BUSY_WAIT_MS = 20_000;           // 兼容保留：旧字段名（现在只用于日志文案）
 const QUEUE_MAX_DEPTH = 32;            // FIFO 排队深度上限（超过才回 429 BUSY）
+const KILL_GRACE_MS = 8_000;           // 杀树宽限：到期 close 仍没来就强制回结果（防孤儿握管道卡死槽位）
+const KEEPALIVE_MS = 15_000;           // 排队/执行期间的响应心跳（防编排方 undici 300s 超时报 fetch failed）
 
 /** 危险命令模式：命中直接拒绝，任何模式（含 yolo）都不可豁免。
  *  教训：不要对整串做 \b 词边界匹配——PowerShell 的 -Format 参数、管道后的
@@ -170,6 +172,7 @@ export function createServerPart(options = {}) {
   const configFile = resolve(dataDir, 'tool-exec.json');
   const auditFile = resolve(dataDir, 'tool-exec-audit.log');
   const hardOff = process.env.PLITE_TOOL_EXEC === '0';
+  const keepaliveMs = Math.max(50, Number(options.keepaliveMs) || KEEPALIVE_MS); // 测试可注入短周期
 
   mkdirSync(workspaceRoot, { recursive: true });
 
@@ -219,11 +222,14 @@ export function createServerPart(options = {}) {
     }
   }
 
-  /** 把当前请求挂入队列；返回 false=队列已满（调用方回 429）。 */
+  /** 把当前请求挂入队列；返回队列条目（null=队列已满，调用方回 429）。
+   *  返回条目是为了让调用方在客户端断开时把它摘出队列（否则轮到它时会对死
+   *  socket 执行命令并写响应——2026-11-29 9826 楔死转录的伴生问题）。 */
   function enqueue(command, run) {
-    if (waitQueue.length >= QUEUE_MAX_DEPTH) return false;
-    waitQueue.push({ command, enqueuedAt: Date.now(), run });
-    return true;
+    if (waitQueue.length >= QUEUE_MAX_DEPTH) return null;
+    const entry = { command, enqueuedAt: Date.now(), run };
+    waitQueue.push(entry);
+    return entry;
   }
 
   function killTree(child) {
@@ -294,14 +300,33 @@ export function createServerPart(options = {}) {
       child.stderr.on('data', (c) => push('err', c));
 
       let timedOut = false;
-      const timer = setTimeout(() => { timedOut = true; killTree(child); }, timeoutMs);
-      const onAbort = () => killTree(child);
+      // 杀树宽限：taskkill 杀掉外壳后，孤儿孙进程（如 du 全盘扫描）可能仍握着继承的
+      // stdio 管道——child 'close' 永不触发、runCommand 永不 resolve、单飞槽位永久卡死
+      // （2026-11-29 9826 实锤：du 孤儿把后续全部 bash 调用饿成 fetch failed）。
+      // 超时/中断先杀树，宽限期内 close 最好照常回来；否则到期强制回结果，槽位交给
+      // runNow 的 finally 释放（孤儿随它自生自灭，不再阻塞编排）。
+      let settled = false;
+      let graceTimer = null;
+      const armGrace = () => {
+        if (graceTimer) return;
+        graceTimer = setTimeout(() => {
+          killTree(child);
+          try { child.kill('SIGKILL'); } catch { /* 已退出 */ }
+          finish(-1, null);
+        }, KILL_GRACE_MS);
+      };
+      const timer = setTimeout(() => { timedOut = true; killTree(child); armGrace(); }, timeoutMs);
+      const onAbort = () => { killTree(child); armGrace(); };
       abortSignal?.addEventListener('abort', onAbort, { once: true });
 
       const finish = (exitCode, signal) => {
+        if (settled) return; // close 与宽限兜底/abort 兜底竞速：只认先到者
+        settled = true;
         clearTimeout(timer);
+        if (graceTimer) clearTimeout(graceTimer);
         abortSignal?.removeEventListener('abort', onAbort);
-        inflight = null;
+        // 槽位生命周期归 runNow 的 finally 所有（带 execId 守卫）——这里不碰 inflight：
+        // 孤儿进程迟到的 close 绝不能清掉新命令正在使用的槽位。
         // 输出统一走 decodeOutput（utf8 为主，GBK 回退），避免中文乱码
         const stdoutFull = decodeOutput(Buffer.concat(stdoutChunks));
         const stderrFull = decodeOutput(Buffer.concat(stderrChunks));
@@ -484,17 +509,41 @@ export function createServerPart(options = {}) {
     //    （交互式程序等 stdin、PowerShell 冷启动等），杀旧树让本条直接执行。
     //    万次压测（2026-11-24）：20s 轮询等待在 6 并发下雪崩（5017 次 fetch failed），
     //    改为真 FIFO 排队，队列满（>32）才回 429。
-    const runNow = async () => {
+    //    排队也可能很久（2026-11-29 9826 实锤：一条 du 全盘扫描占住单飞槽数小时，
+    //    排队请求被编排方 undici 300s headersTimeout 砍成神秘 fetch failed）。因此
+    //    响应头在入队/开跑时就发出，并以 15s 心跳写空格保活——前导空白对 JSON.parse
+    //    合法，runner（resp.text() → JSON.parse）零改动。
+    let kaStop = null; // 本请求的心跳清停函数（每请求一份，幂等启动）
+    const startKeepalive = () => {
+      if (kaStop) return;
+      if (!res.headersSent) {
+        res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+      }
+      const iv = setInterval(() => { try { res.write(' '); } catch { /* 连接已死 */ } }, keepaliveMs);
+      res.on('close', () => clearInterval(iv)); // 兜底（测试桩不触发 close 也不泄漏）
+      kaStop = () => clearInterval(iv);
+    };
+
+    const runNow = async (waitedMs = 0) => {
+      // 客户端已断开（排队太久被编排方放弃）：不执行、不占槽位
+      if (res.writableEnded || res.destroyed) {
+        audit({ at: Date.now(), sessionId, command, verdict: 'client-gone', waitedMs, mode: cfg.mode });
+        return;
+      }
+      startKeepalive();
       const abort = new AbortController();
       res.on('close', () => abort.abort()); // 编排方中断（fetch abort）→ 杀树
 
       const execId = randomUUID().slice(0, 8);
       inflight = { id: execId, kill: () => abort.abort(), sessionId, command, startedAt: Date.now() };
-      let result;
+      let result = { stdout: '', stderr: 'exec failed', exitCode: -1, durationMs: 0, truncated: false, timedOut: false, aborted: false };
       try {
         result = await runCommand(command, cwdReq, timeoutMs, sessionId, abort.signal);
+      } catch (err) {
+        // runCommand 内部不该抛（spawn 失败有 error 事件兜底），这里只防意外泄漏
+        result = { ...result, stderr: `exec internal error: ${err instanceof Error ? err.message : String(err)}` };
       } finally {
-        inflight = null;
+        if (inflight?.id === execId) inflight = null; // 守卫：孤儿迟到的收尾不得清掉新命令的槽位
         pumpQueue(); // 队列自动接续
       }
       audit({
@@ -502,29 +551,42 @@ export function createServerPart(options = {}) {
         verdict: result.exitCode === 0 ? 'ok' : `exit-${result.exitCode}`,
         durationMs: result.durationMs, truncated: result.truncated,
         timedOut: result.timedOut, mode: cfg.mode, queued: waitQueue.length,
+        ...(waitedMs ? { waitedMs } : {}),
       });
 
-      if (!res.headersSent) {
-        res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+      try {
+        kaStop?.(); // 显式清心跳（res 'close' 在测试桩里不触发；真实连接 end 后也会触发 close）
         res.end(JSON.stringify(result));
-      }
+      } catch { /* 客户端已断开 */ }
     };
 
     if (inflight) {
       if (inflight.command === command) {
-        // 同命令重试 = 前一条大概率挂起：杀旧树，本条直接执行（不经队列）
+        // 同命令重试 = 前一条大概率挂起：杀旧树，本条直接执行（不经队列）。
+        // 旧树可能杀不死（孤儿握管道）——没关系，槽位由新 exec 接管，旧 runCommand
+        // 靠宽限兜底自行 resolve，execId 守卫保证它不会动新槽位。
         audit({ at: Date.now(), sessionId, command, verdict: 'busy-same-cmd-kill-prev', mode: cfg.mode });
         try { inflight.kill(); } catch { /* 已退出 */ }
         inflight = null;
         await runNow();
         return;
       }
-      const queued = enqueue(command, () => { void runNow(); });
-      if (!queued) {
+      const entry = enqueue(command, () => { void runNow(Date.now() - entry.enqueuedAt); });
+      if (!entry) {
         audit({ at: Date.now(), sessionId, command, verdict: 'busy-queue-full', mode: cfg.mode });
         res.writeHead(429, { 'Content-Type': 'application/json' });
         return res.end(JSON.stringify({ error: `command queue is full (${QUEUE_MAX_DEPTH}) — another command is still running (${String(inflight?.command ?? '').slice(0, 60)})`, code: 'EXEC_BUSY' }));
       }
+      // 已入队：立即发 200 头 + 心跳保活；客户端断开则把条目摘出队列（否则轮到它时
+      // 会对死 socket 执行命令并写响应）。
+      startKeepalive();
+      res.on('close', () => {
+        const i = waitQueue.indexOf(entry);
+        if (i >= 0) {
+          waitQueue.splice(i, 1);
+          audit({ at: Date.now(), sessionId, command, verdict: 'client-abandoned-queue', waitedMs: Date.now() - entry.enqueuedAt, mode: cfg.mode });
+        }
+      });
       return; // 已入队，runNow 会在轮到时写响应
     }
     await runNow();
