@@ -29,3 +29,5 @@ export const mediaInboxPlugin: LitePlugin = {
 };
 
 export { MediaInboxPanel };
+
+export default mediaInboxPlugin;
