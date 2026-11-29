@@ -442,8 +442,11 @@ export async function sendUserMessage(text: string, attachments?: Attachment[]):
   // 新消息即过期：本会话挂着的审批（块内/旧版独立卡）直接置为拒绝（Polaris 语义；loop 侧 120s 超时兜底）
   store.expirePendingApprovals(sid);
 
+  // P0 回显修复：user 消息 id 前后端统一——前端生成、随 /start 传服务端，
+  // runner 落档复用同一 id。消灭「本地乐观渲染一条 + 服务端双写一条」的 id 撕裂。
+  const userId = nextMsgId();
   store.appendMessage(sid, {
-    id: nextMsgId(),
+    id: userId,
     role: 'user',
     content: text,
     createdAt: Date.now(),
@@ -533,6 +536,8 @@ export async function sendUserMessage(text: string, attachments?: Attachment[]):
       linkedWorkspaceIds: session?.linkedWorkspaceIds,
       ctxPolicy: ctxPolicyOf(sid),
       ...(hasAttachments && attachments ? { attachments } : {}),
+      // P0：user 消息 id 传服务端，runner 落档复用（消灭双写）
+      userId,
     });
     if (runnerStarted) {
       // 会话档单一权威化：编排接入服务端后，该会话的消息权威=服务端 runner

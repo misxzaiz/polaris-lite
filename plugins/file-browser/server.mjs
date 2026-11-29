@@ -158,6 +158,8 @@ export function createServerPart(options = {}) {
 
   /** builtin 根：<dataDir>/workspace（bash 工具的默认 cwd，不可移除） */
   const builtinRoot = resolve(dataDir, 'workspace');
+  // 附件收件箱白名单（P1 附件链路）：files 工具可读 inbox 下的落盘附件
+  const inboxZone = resolve(dataDir, 'media', 'inbox');
   mkdirSync(builtinRoot, { recursive: true });
 
   const hashId = (p) => 'r-' + createHash('sha256').update(p).digest('hex').slice(0, 10);
@@ -172,6 +174,7 @@ export function createServerPart(options = {}) {
         path: r.path,
         label: typeof r.label === 'string' && r.label ? r.label : r.path.split(/[\\/]/).filter(Boolean).pop() || r.path,
         builtin: r.builtin === true,
+        inbox: r.inbox === true,
       }));
     } catch {
       return null;
@@ -192,6 +195,10 @@ export function createServerPart(options = {}) {
     if (![...map.values()].some((r) => r.builtin)) {
       map.set(builtinRoot, { id: hashId(builtinRoot), path: builtinRoot, label: 'workspace', builtin: true });
     }
+    // 附件收件箱常驻根（P1 附件链路）：files 工具可按相对路径读 inbox 下附件
+    if (![...map.values()].some((r) => r.inbox)) {
+      map.set(inboxZone, { id: hashId(inboxZone), path: inboxZone, label: 'attachments', inbox: true });
+    }
     return [...map.values()].map((r) => ({ ...r, missing: !existsSync(r.path) }));
   }
 
@@ -208,9 +215,10 @@ export function createServerPart(options = {}) {
     if (real !== realRoot && !real.startsWith(realRoot + sep)) {
       return { error: '路径越出工作区根（含符号链接逃逸）', code: 'FS_ESCAPE' };
     }
-    // dataDir 是禁区，但内建 workspace 根（dataDir/workspace）例外——它本身就是
-    // 合法浏览目标；用白名单前缀放行，其余 dataDir 内容仍全拒（providers/auth/审计）
-    if (inZone(real, dataDirZone) && !inZone(real, builtinRoot)) {
+    // dataDir 是禁区，但内建 workspace 根（dataDir/workspace）与附件收件箱
+    // （dataDir/media/inbox，2026-11-29 附件链路 P1）例外——都是合法浏览目标；
+    // 其余 dataDir 内容仍全拒（providers/auth/审计）
+    if (inZone(real, dataDirZone) && !inZone(real, builtinRoot) && !inZone(real, inboxZone)) {
       return { error: `禁止访问：${dataDirZone}`, code: 'FS_FORBIDDEN' };
     }
     for (const z of zones) {

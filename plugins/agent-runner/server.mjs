@@ -188,10 +188,57 @@ export function createServerPart(options = {}) {
   }
 
   /** 本 run 的用户消息（start 时落一次；幂等） */
-  function syncUserMessage(run, prompt, createdAt) {
+    /** ---- P1 附件收件箱：附件落盘 dataDir/media/inbox/年-月/日/，AI 拿绝对路径用工具读 ----
+   *  设计（2026-11-29 定稿）：消息体不带 base64，只带 {name,path,mime} 引用；
+   *  永不自动清理（用户在面板/文件系统自行处理）。返回注入 prompt 的附件说明段。 */
+  function persistAttachments(run, attachments) {
+    if (!Array.isArray(attachments) || attachments.length === 0) return '';
+    const lines = [];
+    for (const a of attachments.slice(0, 10)) {
+      try {
+        const rawName = String(a?.name ?? 'attachment');
+        const mime = String(a?.mime ?? '');
+        // 图片：content 是 data URL（含前缀）；文本：textContent 原文
+        let buf = null; let ext = '';
+        if (typeof a?.content === 'string' && a.content.startsWith('data:')) {
+          const b64 = a.content.slice(a.content.indexOf(',') + 1);
+          buf = Buffer.from(b64, 'base64');
+          const mimeMatch = /data:([^;,]+)/.exec(a.content);
+          ext = (mimeMatch?.[1]?.split('/')?.pop() ?? '').replace('jpeg', 'jpg');
+        } else if (typeof a?.textContent === 'string') {
+          buf = Buffer.from(a.textContent, 'utf8');
+          ext = 'txt';
+        }
+        if (!buf) continue;
+        const now = new Date();
+        const ym = now.getFullYear() + '-' + String(now.getMonth() + 1).padStart(2, '0');
+        const day = String(now.getDate()).padStart(2, '0');
+        const sid = randomBytes(3).toString('hex');
+        const dir = resolve(dataDir, 'media', 'inbox', ym, day);
+        mkdirSync(dir, { recursive: true });
+        const stem = rawName.replace(/[\\/:*?"<>|]/g, '_').replace(/\.[^.]+$/, '').slice(0, 60) || 'attachment';
+        const dotExt = ext ? '.' + ext : '';
+        const file = join(dir, stem + '_' + sid + dotExt);
+        writeFileSync(file, buf);
+        lines.push('- ' + file + '（' + (mime || '未知类型') + '，' + buf.length + ' 字节）');
+      } catch (e) {
+        audit({ op: 'attachment-save-fail', runId: run.id, error: String(e?.message ?? e).slice(0, 120) });
+      }
+    }
+    if (lines.length === 0) return '';
+    return [
+      '本轮用户消息附带以下附件（已保存到电脑收件箱，永不自动删除）：',
+      ...lines,
+      '请按附件类型自行选用工具处理：图片→look 工具（传上面的绝对路径）；文本/代码→files 工具读（或把绝对路径交给 bash cat）；需要把文件展示给用户→push_media。处理完再回答用户。',
+    ].join('\n');
+  }
+
+function syncUserMessage(run, prompt, createdAt, userId) {
     if (!prompt?.trim()) return;
+    // P0 回显修复：优先复用前端传来的 user 消息 id（本地乐观渲染同 id），
+    // 服务端落档与其合并为同一条——消灭双写。旧客户端无 userId 时回落 run id。
     mergeChatMessages(run.sessionId, null, [{
-      id: `u-${run.id}`,
+      id: (typeof userId === 'string' && userId) || `u-${run.id}`,
       role: 'user',
       content: prompt,
       createdAt: Number(createdAt) || Date.now(),
@@ -1324,9 +1371,13 @@ export function createServerPart(options = {}) {
           // agent 型引擎（kind:'agent'，自带工具循环）不注入宿主工具表——
           // 适配器的 systemHint 已声明工具语义，喂宿主工具定义只会诱导模型调用不存在的工具
           run.toolDefs = run.engine?.kind === 'agent' ? [] : [...buildServerToolDefs(run), ...run.extraToolDefs];
-          await seedShadow(run, body, prompt);
+          // P1 附件收件箱：落盘 + 附件说明并入 prompt（AI 拿绝对路径用工具读）
+          const attNote = persistAttachments(run, body?.attachments);
+          const NL = String.fromCharCode(10);
+          const promptWithAtt = attNote ? (prompt ? prompt + NL + NL + attNote : attNote) : prompt;
+          await seedShadow(run, body, promptWithAtt);
           // 用户消息即刻落服务端会话档（幂等）：发起端随后被杀也不丢这条对话
-          syncUserMessage(run, prompt, body?.createdAt);
+          syncUserMessage(run, prompt, body?.createdAt, body?.userId);
           await runLoop(run);
         })
         .catch((e) => {

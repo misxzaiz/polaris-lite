@@ -102,6 +102,8 @@ export async function startRunnerRun(payload: {
   ctxPolicy?: { autoCompact?: boolean; threshold?: number; keepRecent?: number };
   /** 附件（图片 base64 data URL / 文本内容；vision 由服务端能力表裁定） */
   attachments?: { name?: string; mime?: string; content?: string; textContent?: string }[];
+  /** P0 回显修复：前端生成的 user 消息 id，服务端落档复用（消灭双写 id 撕裂） */
+  userId?: string;
 }): Promise<boolean> {
   if (!(await probeRunner())) return false;
   const { sessionId, messageId } = payload;
