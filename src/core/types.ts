@@ -288,10 +288,24 @@ export interface ChatMessage {
   content: string;
   createdAt: number;
   streaming?: boolean;
+  /** 用户消息附件元数据（回显用，2026-11-29）：发送端随乐观回显写入、服务端落档透传。
+   *  thumb 为压缩缩略图 data URL（~160px JPEG，几 KB）——异机/刷新后同样可见；
+   *  旧消息无此字段时 UI 降级为文件名+大小胶囊标识。 */
+  attachments?: MsgAttachmentMeta[];
   /** 本轮回复收敛时刻（message.done / stream.error / 用户停止三路统一，由 settle() 落）。
    *  可选字段：旧快照无此值（UI 显示降级），durationMs = endedAt - createdAt。
    *  被中断的流同样有值（语义 = 「跑了多久被停」）。服务端/IndexedDB 均整对象透传。 */
   endedAt?: number;
+}
+
+/** 用户消息附件回显元数据（chat-lite 附件管道 → 消息体 → 渲染层）。
+ *  图片带 thumb 缩略图；文本/代码类无 thumb，渲染为文件胶囊。 */
+export interface MsgAttachmentMeta {
+  name: string;
+  mime: string;
+  size: number;
+  /** 图片压缩缩略图 data URL（仅图片附件；体积几 KB，随消息档透传） */
+  thumb?: string;
 }
 
 // ---------- 对话消息模型（2026-11-21 自 chat-lite/store.ts 上移,host-slimming-report §2.6/P1-3） ----------

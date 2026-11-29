@@ -35,6 +35,7 @@ export type {
   CapResponse,
   StreamEvent,
   ChatMessage,
+  MsgAttachmentMeta,
   ChatSession,
   ModelRef,
   ToolCardStatus,

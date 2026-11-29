@@ -429,6 +429,18 @@ export async function sendUserMessage(text: string, attachments?: Attachment[]):
     role: 'user',
     content: text,
     createdAt: Date.now(),
+    // 附件回显元数据（2026-11-29）：图片带压缩缩略图（几KB），文本类仅标识；
+    // 服务端 syncUserMessage 落档同字段——异机/刷新后同样可渲染
+    ...(hasAttachments && attachments
+      ? {
+          attachments: attachments.slice(0, 10).map((a) => ({
+            name: a.name,
+            mime: a.mime,
+            size: a.size,
+            ...(a.thumb ? { thumb: a.thumb } : {}),
+          })),
+        }
+      : {}),
   } satisfies ChatMessage);
 
   // 首条用户消息自动命名会话（title 仍是「新会话」才生效），随同一轮防抖 PUT 落盘

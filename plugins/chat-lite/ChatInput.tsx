@@ -15,7 +15,7 @@ import { createPortal } from 'react-dom';
 import { sendUserMessage, interruptChat, enqueuePending, clearPending, sendPendingNow, editPending, removePendingItem, onCompose } from './index';
 import { useSessionStore } from './store';
 import {
-  type Attachment, validateFile, validateBatch, fileToAttachment, acceptAttr, isImageMime,
+  type Attachment, validateFile, validateBatch, fileToAttachment, acceptAttr, isImageMime, makeThumb,
 } from './attachments';
 import { AttachmentStrip } from './AttachmentStrip';
 import { AttachMenu } from './AttachMenu';
@@ -215,6 +215,10 @@ export function ChatInput() {
       }
       next.push(result);
     }
+    // 回显缩略图（图片类）：与原图解析并行度无关、失败静默降级为胶囊
+    await Promise.all(next.map(async (a) => {
+      if (isImageMime(a.mime) && a.content) a.thumb = (await makeThumb(a.content)) ?? undefined;
+    }));
     setAttachments((cur) => [...cur, ...next]);
   }, [attachments]);
 

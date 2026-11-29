@@ -36,6 +36,8 @@ export interface Attachment {
   textContent?: string;
   /** 预览用 URL（图片 src） */
   previewUrl?: string;
+  /** 回显缩略图（压缩 data URL；发送时映射进消息体，气泡渲染用；null=生成失败走胶囊降级） */
+  thumb?: string;
 }
 
 export function isImageMime(mime: string): boolean {
@@ -56,6 +58,33 @@ export function formatFileSize(bytes: number): string {
 
 export function acceptAttr(): string {
   return [...IMAGE_TYPES, ...TEXT_EXTS].join(",");
+}
+
+/** 附件回显缩略图：canvas 压缩到最长边 160px 的 JPEG data URL（q0.7，典型 3-8KB）。
+ *  只服务消息气泡回显（原图走服务端 media/inbox 落盘管道），失败返回 null 走胶囊降级。 */
+export async function makeThumb(dataUrl: string): Promise<string | null> {
+  try {
+    const img = await new Promise<HTMLImageElement | null>((resolve) => {
+      const el = new Image();
+      el.onload = () => resolve(el);
+      el.onerror = () => resolve(null);
+      el.src = dataUrl;
+    });
+    if (!img || !img.naturalWidth || !img.naturalHeight) return null;
+    const MAX = 160;
+    const scale = Math.min(1, MAX / Math.max(img.naturalWidth, img.naturalHeight));
+    const w = Math.max(1, Math.round(img.naturalWidth * scale));
+    const h = Math.max(1, Math.round(img.naturalHeight * scale));
+    const canvas = document.createElement('canvas');
+    canvas.width = w;
+    canvas.height = h;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return null;
+    ctx.drawImage(img, 0, 0, w, h);
+    return canvas.toDataURL('image/jpeg', 0.7);
+  } catch {
+    return null;
+  }
 }
 
 /** 单件校验：返回错误消息或 null */

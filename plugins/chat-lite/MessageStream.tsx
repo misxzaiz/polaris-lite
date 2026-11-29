@@ -4,6 +4,7 @@
 import { Component, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useSessionStore, isToolCard, hasBlocks, type StoreMessage, type ToolCardMessage } from './store';
+import type { ChatMessage, MsgAttachmentMeta } from '@sdk';
 import { EmptyState } from './EmptyState';
 import { Markdown } from './markdown';
 import { ToolCard } from './ToolCard';
@@ -12,6 +13,7 @@ import { onStreamRetry, resumeTruncated, requestCompose, resendMessage, editRese
 import { renderBlocks } from './BlockGroup';
 import { fmtMsgTime, fmtDur } from './time-fmt';
 import { copyText } from '../shared/copyText';
+import { formatFileSize } from './attachments';
 
 /** 编辑态：一次只编辑一条；draft 进状态（确认条重建 DOM 不丢稿） */
 interface EditState { msgId: string; draft: string; confirm: boolean }
@@ -142,6 +144,11 @@ function MessageRow({ m, sid, isLastUser, isLast, isLong, sessionStreaming, edit
   }, [regenArmed]);
 
   const isUser = !isToolCard(m) && m.role === 'user';
+  // 附件回显元数据（服务端档/乐观回显同字段）：畸形条目防御性过滤，只留可渲染的
+  const rawAtts = (m as ChatMessage).attachments;
+  const userAttachments: MsgAttachmentMeta[] = isUser && Array.isArray(rawAtts)
+    ? rawAtts.filter((a): a is MsgAttachmentMeta => !!a && typeof a.name === 'string')
+    : [];
   const isEditing = editing?.msgId === m.id;
 
   const doCopy = async () => {
@@ -252,6 +259,29 @@ function MessageRow({ m, sid, isLastUser, isLast, isLong, sessionStreaming, edit
               : !isUser
                 ? <Markdown text={m.content} />
                 : m.content}
+            {/* 用户消息附件回显（2026-11-29）：图片带压缩缩略图（点击新窗放大），
+                无 thumb（文本类/旧消息/异机无图）降级为文件名+大小胶囊 */}
+            {isUser && userAttachments.length > 0 && (
+              <div className="msg-atts">
+                {userAttachments.map((a, i) => (
+                  a.thumb ? (
+                    <img
+                      key={i}
+                      className="msg-att-thumb"
+                      src={a.thumb}
+                      alt={`${a.name} · ${formatFileSize(a.size)}`}
+                      title={`${a.name} · ${formatFileSize(a.size)}`}
+                      onClick={(e) => { e.stopPropagation(); window.open(a.thumb, '_blank'); }}
+                    />
+                  ) : (
+                    <span key={i} className="msg-att-pill" title={`${a.name} · ${formatFileSize(a.size)}`}>
+                      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>
+                      {a.name} · {formatFileSize(a.size)}
+                    </span>
+                  )
+                ))}
+              </div>
+            )}
             {m.streaming && !hasBlocks(m) && <span className="cursor" />}
             {/* 生成阶段的活动指示：模型思考/产出工具参数期间可能长时间无任何事件
                 （实测整帧网关 7s+ 静默），消息级 streaming 常显呼吸点+计时，
