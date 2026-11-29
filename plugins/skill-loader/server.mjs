@@ -16,10 +16,14 @@
  *   GET /api/skills/appendix        → { text }           （系统提示附录：索引 + AGENTS.md/CLAUDE.md）
  *   POST /api/skills/reload         → { ok }             （清缓存强制重扫）
  *
+ * 内建技能：builtin-skills/<name>/SKILL.md 随插件发布，createServerPart 启动时补缺
+ * 种子到 <dataDir>/skills/（已有同名跳过）——技能得以随发版铺到所有实例。
+ *
  * 安全：会话门禁；PLITE_SKILLS=0 禁用；只读不写；内容截断防上下文爆炸。
  */
-import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 const MAX_INDEX_DESC = 200;
 const MAX_SKILL_BYTES = 16 * 1024;
@@ -34,6 +38,27 @@ export function createServerPart(options = {}) {
   const verifyTempToken = options.verifyTempToken ?? ((token) => false);
   const dataDir = resolve(options.dataDir ?? '.polaris-lite');
   const hardOff = process.env.PLITE_SKILLS === '0';
+
+  /** 内建技能种子：builtin-skills/<name>/SKILL.md 随插件发布；启动时补缺复制到 <dataDir>/skills/。
+   *  数据目录已有同名目录则跳过——用户改原生副本即可覆盖（扫描序 native 最先，先到先得）。
+   *  注入点：options.builtinSkillsDir（测试用），缺省取本模块旁的 builtin-skills/。 */
+  function seedBuiltinSkills() {
+    if (hardOff) return;
+    const from = options.builtinSkillsDir ?? join(fileURLToPath(new URL('.', import.meta.url)), 'builtin-skills');
+    let entries = [];
+    try { entries = readdirSync(from); } catch { return; }
+    for (const name of entries) {
+      const src = join(from, name);
+      try {
+        if (!statSync(src).isDirectory() || !existsSync(join(src, 'SKILL.md'))) continue;
+        const dst = join(dataDir, 'skills', name);
+        if (existsSync(dst)) continue;
+        mkdirSync(dst, { recursive: true });
+        copyFileSync(join(src, 'SKILL.md'), join(dst, 'SKILL.md'));
+      } catch { /* 种子失败不阻断启动 */ }
+    }
+  }
+  seedBuiltinSkills();
 
   /** mtime 缓存：目录序列 key → { skills, docText, scannedAt } */
   let cache = { key: '', skills: [], docText: '', scannedAt: 0 };

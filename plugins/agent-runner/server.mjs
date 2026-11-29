@@ -28,6 +28,12 @@
 import { existsSync, mkdirSync, readFileSync, appendFileSync, writeFileSync, renameSync, readdirSync, rmSync, statSync, openSync, writeSync, closeSync } from 'node:fs';
 import { resolve, join } from 'node:path';
 import { randomUUID, randomBytes } from 'node:crypto';
+// 工具 loopback 调用专用 dispatcher：undici 默认 headers/body 300s 超时会把
+// 「排队中的长命令」（agent-bash 上限 300s + 8s 杀树宽限）砍成神秘 fetch failed，
+// 模型拿不到真实原因就死倔重试（real-engine 对上游同款问题的正解模式）。
+import { Agent, fetch as undiciFetch } from 'undici';
+const TOOL_CALL_TIMEOUT_MS = 30 * 60 * 1000;
+const toolCallAgent = new Agent({ headersTimeout: TOOL_CALL_TIMEOUT_MS, bodyTimeout: TOOL_CALL_TIMEOUT_MS });
 // 上下文压缩（simple_ai/compact.rs 语义纯函数；Node 24 类型剥离直接吃 TS）。
 // 零 DOM/零副作用：UsageAccumulator/estimateTokens/compactShadow 均可服务端复用。
 import { UsageAccumulator, estimateTokens, compactShadow } from '../shared/context-compact.ts';
@@ -491,11 +497,12 @@ function syncUserMessage(run, prompt, createdAt, userId, attachments) {
     const headers = { 'Content-Type': 'application/json' };
     const token = ensureSystemToken();
     if (token) headers.Authorization = `Bearer ${token}`;
-    const resp = await fetch(`http://127.0.0.1:${selfPort}${path}`, {
+    const resp = await undiciFetch(`http://127.0.0.1:${selfPort}${path}`, {
       method: 'POST',
       headers,
       body: JSON.stringify(body),
       signal,
+      dispatcher: toolCallAgent,
     });
     const text = await resp.text().catch(() => '');
     let json = null;

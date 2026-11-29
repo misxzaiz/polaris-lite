@@ -13,6 +13,7 @@
 
 ## 快速参考
 
+- 测试验证**先定向**（详见技能 dev-testing）：单文件 `npm run test:file -- tests/<f>.mjs`，快子集 `npm run test:fast`（≈20 秒）；全量 `npm test`≈3 分钟只在收尾/发版前跑一次。bash 单条超时上限 300s，勿把多条慢命令拼进一条，超时后换方式不要原样重试
 - 前端/插件改完：`npm run typecheck && npm test && npm run build:plugins`
 - 启动开发环境：`npm run dev:standalone`（改前端源码后需 `--build` 重建 dist）
 - 服务端插件（server 半边）：放 `plugins/<id>/server.mjs` 并在 `plugins/server-registry.mjs` 登记

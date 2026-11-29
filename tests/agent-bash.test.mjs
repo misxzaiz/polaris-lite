@@ -13,6 +13,7 @@ import { mkdtempSync, mkdirSync, writeFileSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createServerPart, detectCommandSubstitution, resolveBashExe } from '../plugins/agent-bash/server.mjs';
+import { registerBashTool } from '../plugins/agent-bash/tool.mjs';
 
 /** 构造临时数据目录 + 中间件调用器（默认带登录会话，yolo 模式免审批） */
 function tempEnv(t, { config, keepaliveMs } = {}) {
@@ -442,3 +443,51 @@ test('denylist: 探测校验（实现与用例同源，走真实 exec）', async
     assert.notEqual(r.json?.code, 'EXEC_SUBSTITUTION', `被命令替换检测误伤: ${cmd}`);
   }
 }, { timeout: 120000 });
+
+// ── tool.mjs（runner 执行域声明）：超时透明化回归 ────────────────────────
+// 背景（2026-11-29）：exec 服务端超时杀树后返回 timedOut:true，但 tool.mjs 曾把
+// 字段丢掉，模型只看到裸 stdout/exitCode=-1，把超时当普通失败死倔重试
+// （9826 实证：两条 npm test 拼一条撞 300s 后反复重试）。固化 passthrough + 指引。
+
+/** stub registry 捕获 registerTool 入参，stub host 直返指定 json */
+function captureBashTool(json, httpOk = true) {
+  let reg = null;
+  registerBashTool({ registerTool: (x) => { reg = x; } });
+  const host = { callEndpoint: async () => ({ status: 200, ok: httpOk, json }) };
+  return {
+    invoke: (args) => reg.invoke({ args, run: { sessionId: 's-t', execCwd: '.' }, signal: undefined, host }),
+    descriptor: reg.descriptor,
+  };
+}
+
+test('bash tool: timedOut 结果透传并追加换路指引（反死倔）', async () => {
+  const t = captureBashTool({ ok: false, exitCode: -1, stdout: 'partial output', stderr: '', durationMs: 308037, timedOut: true });
+  const r = await t.invoke({ command: 'npm test; npm test', timeoutMs: 300000 });
+  assert.equal(r.timedOut, true, 'timedOut 必须 passthrough（模型可感知）');
+  assert.equal(r.exitCode, -1);
+  assert.equal(r.durationMs, 308037);
+  assert.match(r.stderr, /\[bash 超时\]/, 'stderr 必须带超时标注');
+  assert.match(r.stderr, /不要原样重试/, '指引必须明说不要原样重试');
+  assert.match(r.stderr, /dev-testing/, '指引必须指向 dev-testing 技能');
+});
+
+test('bash tool: aborted 结果透传中断提示；正常结果不追加噪声', async () => {
+  const ab = captureBashTool({ ok: false, exitCode: -1, stdout: '', stderr: 'killed', durationMs: 5000, aborted: true });
+  const rab = await ab.invoke({ command: 'sleep 100' });
+  assert.equal(rab.aborted, true);
+  assert.match(rab.stderr, /\[bash\] 命令已被中断/);
+
+  const ok = captureBashTool({ ok: true, exitCode: 0, stdout: 'hello', stderr: '', durationMs: 120 });
+  const rok = await ok.invoke({ command: 'echo hello' });
+  assert.equal(rok.timedOut, false);
+  assert.equal(rok.ok, true);
+  assert.equal(rok.stderr, '', '正常结果不得追加指引噪声');
+});
+
+test('bash tool: 描述告知共享预算与超时不重试', () => {
+  const t = captureBashTool({});
+  const desc = t.descriptor.function.description;
+  assert.match(desc, /300000/, '描述必须写明 timeoutMs 上限');
+  assert.match(desc, /共享同一超时预算/, '描述必须写明拼接共享预算');
+  assert.match(desc, /dev-testing/, '描述必须指向 dev-testing 技能');
+});

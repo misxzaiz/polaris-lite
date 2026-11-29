@@ -6,7 +6,7 @@
  */
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync, readFileSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createServerPart } from '../plugins/skill-loader/server.mjs';
@@ -114,4 +114,42 @@ test('skills: PLITE_SKILLS=0 时端点整体旁路（next 调用）', async (t) 
   } finally {
     delete process.env.PLITE_SKILLS;
   }
+});
+
+test('skills: 内建技能种子——补缺复制且不覆盖已有副本', (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'plite-skills-seed-'));
+  const dataDir = join(root, 'data');
+  const builtin = join(root, 'builtin');
+  mkdirSync(dataDir, { recursive: true });
+  mkdirSync(join(builtin, 'dev-testing'), { recursive: true });
+  writeFileSync(join(builtin, 'dev-testing', 'SKILL.md'), '---\nname: dev-testing\ndescription: 种子\n---\n种子正文v1');
+  // 原生目录里已存在的同名技能与无关技能：种子必须不碰
+  mkSkill(dataDir, 'skills', 'dev-testing', '---\nname: dev-testing\ndescription: 用户改过的副本\n---\n用户正文');
+  mkSkill(dataDir, 'skills', 'mine', '---\nname: mine\ndescription: 原生\n---\n原生正文');
+  t.after(() => { try { rmSync(root, { recursive: true, force: true }); } catch { /* 忽略 */ } });
+
+  createServerPart({ getSession: () => ({ user: { name: 'tester' } }), dataDir, builtinSkillsDir: builtin });
+  assert.ok(existsSync(join(dataDir, 'skills', 'mine', 'SKILL.md')), '无关技能不受影响');
+
+  // 数据目录已有 dev-testing（用户副本）→ 种子不得覆盖
+  assert.ok(readFileSync(join(dataDir, 'skills', 'dev-testing', 'SKILL.md'), 'utf8').includes('用户正文'), '已有同名副本不得被种子覆盖');
+
+  // 换干净数据目录：种子应复制 dev-testing
+  const dataDir2 = join(root, 'data2');
+  mkdirSync(dataDir2, { recursive: true });
+  createServerPart({ getSession: () => ({ user: { name: 'tester' } }), dataDir: dataDir2, builtinSkillsDir: builtin });
+  const seeded = readFileSync(join(dataDir2, 'skills', 'dev-testing', 'SKILL.md'), 'utf8');
+  assert.ok(seeded.includes('种子正文v1'), '缺目录时种子应复制内建技能');
+  // 种子内容升级后再跑：已有副本仍不覆盖（幂等）
+  writeFileSync(join(builtin, 'dev-testing', 'SKILL.md'), '---\nname: dev-testing\ndescription: 种子\n---\n种子正文v2');
+  createServerPart({ getSession: () => ({ user: { name: 'tester' } }), dataDir: dataDir2, builtinSkillsDir: builtin });
+  assert.ok(!readFileSync(join(dataDir2, 'skills', 'dev-testing', 'SKILL.md'), 'utf8').includes('种子正文v2'), '种子升级不得覆盖已副本');
+
+  // 种子出的技能应可被 list 发现
+  const mw = createServerPart({ getSession: () => ({ user: { name: 'tester' } }), dataDir: dataDir2, builtinSkillsDir: builtin });
+  const res = { code: 0, body: '', writeHead(c) { this.code = c; return this; }, end(b) { this.body = b ?? ''; } };
+  return mw({ url: '/api/skills/list', method: 'GET', headers: {}, on() { return this; } }, res, () => {}).then(() => {
+    const names = JSON.parse(res.body).skills.map((s) => s.name);
+    assert.ok(names.includes('dev-testing'), '种子技能应出现在 list');
+  });
 });
