@@ -691,6 +691,9 @@
   font-size: 11.5px;
 }
 .tc-duration { font-size: 10.5px; color: var(--text-dim); flex-shrink: 0; }
+/* 实时耗时徽章（LiveElapsed，仅 in-flight 卡渲染）：accent 色 + 呼吸点对齐 .live-timer 语义 */
+.tc-elapsed { display: inline-flex; align-items: center; gap: 4px; color: var(--accent); font-variant-numeric: tabular-nums; }
+.tc-elapsed .live-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--accent); animation: msg-meta-pulse 1.2s ease-in-out infinite; }
 .tc-state { font-size: 10.5px; color: var(--text-dim); flex-shrink: 0; }
 .tc-state.ok { color: var(--plite-success); }
 .tc-state.fail { color: var(--plite-danger); }

@@ -75,6 +75,7 @@ function handleLiveEvent(sessionId: string, ev: LiveEnvelope): void {
       const card: ToolCardData = {
         callId: inner.callId, name: String(inner.name ?? 'tool'),
         ...(typeof inner.command === 'string' ? { command: inner.command } : {}),
+        ...(typeof ev.at === 'number' ? { startedAt: ev.at } : {}),
         status: 'running',
       };
       useSessionStore.getState().appendAssistantBlock(sessionId, msgId, { type: 'tool', card });

@@ -55,5 +55,8 @@ export interface StreamEnvelope {
     compacted?: boolean;
     exhausted?: boolean;
   };
+  /** 服务端信封时间戳（agent-runner emitEvent 的 at，服务端时钟 ms）：
+   *  工具卡实时计时的起点——payload 不带 ts，只有信封带；桥接层必须透传。 */
+  at?: number;
   source?: string;
 }

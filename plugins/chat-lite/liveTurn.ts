@@ -72,13 +72,15 @@ function bindDispatcher(): void {
   setRunnerEndedHook((sid) => { liveTurns.get(sid)?.settle(); });
 }
 
-/** 工具块事件处理（前后端同一套语义；按 callId 幂等建块/更新） */
+/** 工具块事件处理（前后端同一套语义；按 callId 幂等建块/更新）。
+ *  at = 服务端信封时间戳：卡片的 startedAt（实时计时起点），重放帧同样带。 */
 function handleToolEvent(
   kind: string,
   inner: NonNullable<StreamEnvelope['payload']>,
   sid: string,
   assistantId: string,
   armPhaseWatchdog: () => void,
+  at?: number,
 ): void {
   const st = useSessionStore.getState();
   // 工具阶段（执行/审批）无 delta 流，用长看门狗并逐事件续期，避免误杀在途编排
@@ -114,6 +116,7 @@ function handleToolEvent(
           command: inner.command || inner.argsJson,
           argsJson: inner.argsJson,
           status: kind === 'tool.card' ? 'running' : 'awaiting',
+          ...(typeof at === 'number' ? { startedAt: at } : {}),
         },
       });
       return;
@@ -126,6 +129,7 @@ function handleToolEvent(
         ...(inner.name ? { name: inner.name } : {}),
         ...(inner.command ? { command: capArgs(inner.command) } : {}),
         ...(inner.argsJson ? { argsJson: capArgs(inner.argsJson) } : {}),
+        ...(typeof at === 'number' && !c.startedAt ? { startedAt: at } : {}),
       }));
     } else {
       patchCard(callId, (c) => ({
@@ -133,6 +137,7 @@ function handleToolEvent(
         status: 'awaiting',
         ...(inner.command ? { command: inner.command } : {}),
         ...(inner.argsJson ? { argsJson: capArgs(inner.argsJson) } : {}),
+        ...(typeof at === 'number' && !c.startedAt ? { startedAt: at } : {}),
       }));
     }
     return;
@@ -150,7 +155,7 @@ function handleToolEvent(
       if (!exists) {
         st.appendAssistantBlock(sid, assistantId, {
           type: 'tool',
-          card: { callId, name: '工具调用', status: 'running' },
+          card: { callId, name: '工具调用', status: 'running', ...(typeof at === 'number' ? { startedAt: at } : {}) },
         });
       }
       patchCard(callId, (c) => ({
@@ -321,7 +326,7 @@ export function createLiveTurn(opts: {
     if (inner.messageId && inner.messageId !== assistantId) return;
 
     if (envelope.kind.startsWith('tool.')) {
-      handleToolEvent(envelope.kind, inner, sid, assistantId, armPhaseWatchdog);
+      handleToolEvent(envelope.kind, inner, sid, assistantId, armPhaseWatchdog, envelope.at);
       return;
     }
 

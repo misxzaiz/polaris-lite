@@ -327,6 +327,9 @@ export interface ToolCardData {
   stderr?: string;
   exitCode?: number;
   durationMs?: number;
+  /** 派发时刻（服务端 emitEvent 信封 at，ms）：running/awaiting 态实时计时起点。
+   *  快照块与重放帧都带（chat-store 原样存卡），结束态由服务端精确 durationMs 接管。 */
+  startedAt?: number;
   truncated?: boolean;
   decision?: 'once' | 'always' | 'trust' | 'deny';
   /** 工具参数流式增量（tool.args.delta 累积；仅 running 态有意义）：

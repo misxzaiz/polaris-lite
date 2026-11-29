@@ -156,9 +156,10 @@ function subscribe(handle: RunHandle): void {
   handle.es = es;
   es.addEventListener('agent', (ev) => {
     try {
-      const data = JSON.parse((ev as MessageEvent).data) as { seq: number; kind: string; payload: Record<string, unknown> };
+      const data = JSON.parse((ev as MessageEvent).data) as { seq: number; kind: string; at?: number; payload: Record<string, unknown> };
       handle.lastSeq = Math.max(handle.lastSeq, data.seq ?? 0);
-      const envelope = { kind: data.kind, payload: data.payload, source: 'agent-runner' } as StreamEnvelope;
+      // 信封 at（服务端时钟）必须透传：工具卡实时计时起点（payload 不带 ts）
+      const envelope = { kind: data.kind, payload: data.payload, ...(typeof data.at === 'number' ? { at: data.at } : {}), source: 'agent-runner' } as StreamEnvelope;
       // 事件形状与 cap.agent.loop:event 一致：chat-lite 渲染层零改动
       consumer?.(envelope);
       // 跨会话全局消费（ContextMeter 的 ai.usage / context.* 水位透视）

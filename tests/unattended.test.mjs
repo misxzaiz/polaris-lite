@@ -72,3 +72,35 @@ test('超时阈值关系自洽：审批与交互卡上限均小于工具阶段�
   assert.ok(approvalMs < phaseMs, `审批上限 ${approvalMs} 必须小于工具阶段兜底 ${phaseMs}，否则单轮审批就触发误判`);
   assert.ok(askMs < phaseMs, `交互卡上限 ${askMs} 必须小于工具阶段兜底 ${phaseMs}`);
 });
+
+// ── 工具卡计时契约（2026-11-30 运行时执行时间显示）─────────────────────────
+// 链路：服务端信封 at（emitEvent）→ runnerBridge 透传 → liveTurn 记 startedAt
+// → ToolCard 实时 tick；结束态由服务端精确 durationMs 接管。任何一环断了
+// 「运行中计时」就退化成无起点（无显示），用源码契约逐环锁死。
+const bridgeSrc = readFileSync(resolve(root, 'plugins/chat-lite/runnerBridge.ts'), 'utf8');
+const cardSrc = readFileSync(resolve(root, 'plugins/chat-lite/ToolCard.tsx'), 'utf8');
+
+test('工具计时：信封 at 必须贯通 服务端→桥接→liveTurn（startedAt）', () => {
+  // 服务端：并行（免审批）工具的 resultEvent 必须携带 exitCode/durationMs（此前被丢弃）
+  assert.match(loopSrc,
+    /resultEvent: \{ sessionId, messageId: assistantId, callId, status: r\.ok \? 'done' : 'error', command: display, stdout: r\.stdout, stderr: r\.stderr, exitCode: r\.exitCode, durationMs: r\.durationMs \}/,
+    '并行工具结果必须带 exitCode/durationMs（否则免审批工具卡片永远没有耗时）');
+  // 服务端：快照块记录派发时刻（刷新后从档案恢复的卡也有计时起点）
+  assert.match(loopSrc, /status: 'running', startedAt: ev\.at \}/, '快照 tool.card 块必须写 startedAt=ev.at');
+  // 桥接：SSE 信封 at 必须透传进 StreamEnvelope（payload 不带 ts，只有信封带）
+  assert.match(bridgeSrc, /typeof data\.at === 'number' \? \{ at: data\.at \}/, 'runnerBridge 必须透传信封 at');
+  // liveTurn：tool.card / args.delta 占位建卡记起点；回填不覆盖（首帧 at 才是真派发时刻）
+  assert.match(chatSrc, /startedAt: at \}/, 'liveTurn 建卡必须记录 startedAt=信封 at');
+  assert.match(chatSrc, /!c\.startedAt \? \{ startedAt: at \}/, 'liveTurn 回填不得覆盖已有 startedAt');
+});
+
+test('工具计时：UI 运行中实时耗时（LiveElapsed），结束态由 durationMs 接管', () => {
+  assert.match(cardSrc, /function LiveElapsed/, 'ToolCard 必须有实时计时组件');
+  assert.match(cardSrc, /setInterval\(\(\) => setNow\(Date\.now\(\)\), 1000\)/, '实时计时 1s 粒度（in-flight 卡才挂载）');
+  assert.match(cardSrc,
+    /tool\.status === 'running' \|\| tool\.status === 'resolved'\) && typeof tool\.startedAt === 'number'/,
+    'running/resolved 且有起点才实时计时（老数据无 startedAt 优雅降级）');
+  assert.match(cardSrc, /tool\.durationMs !== undefined && tool\.durationMs > 1000/, '结束态仍由服务端精确 durationMs 渲染');
+  assert.match(cardSrc, /tc-approval-head[\s\S]{0,160}typeof tool\.startedAt/, '审批卡也要显示等待耗时');
+  assert.match(cardSrc, /tc-elapsed/, '实时徽章使用 tc-elapsed 样式（accent + 呼吸点）');
+});

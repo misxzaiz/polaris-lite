@@ -310,8 +310,10 @@ function syncUserMessage(run, prompt, createdAt, userId, attachments) {
           if (p.name) exist.card.name = p.name;
           if (p.command) exist.card.command = p.command;
           if (p.argsJson) exist.card.argsJson = p.argsJson;
+          // 首帧的 at 才是真派发时刻：已有时不覆盖（同 callId 第二帧只回填参数）
+          if (!exist.card.startedAt && ev.at) exist.card.startedAt = ev.at;
         } else {
-          blocks.push({ type: 'tool', card: { callId: p.callId, name: p.name, command: p.command, argsJson: p.argsJson, status: 'running' } });
+          blocks.push({ type: 'tool', card: { callId: p.callId, name: p.name, command: p.command, argsJson: p.argsJson, status: 'running', startedAt: ev.at } });
         }
       } else if (ev.kind === 'tool.result') {
         const card = blocks.find((b) => b.type === 'tool' && b.card?.callId === p.callId)?.card;
@@ -968,7 +970,8 @@ function syncUserMessage(run, prompt, createdAt, userId, attachments) {
           const r = await execTool(run, call, signal);
           return {
             idx: p.idx, ok: r.ok, denied: !!r.denied, exitCode: r.exitCode, durationMs: r.durationMs,
-            resultEvent: { sessionId, messageId: assistantId, callId, status: r.ok ? 'done' : 'error', command: display, stdout: r.stdout, stderr: r.stderr },
+            // exitCode/durationMs 必须进事件（此前丢失 → 免审批工具的卡片永远没有耗时）
+            resultEvent: { sessionId, messageId: assistantId, callId, status: r.ok ? 'done' : 'error', command: display, stdout: r.stdout, stderr: r.stderr, exitCode: r.exitCode, durationMs: r.durationMs },
             feedback: r.ok ? r.stdout : `[工具失败] ${r.stderr}`,
             hookInput: toolInput, hookFire: true,
           };

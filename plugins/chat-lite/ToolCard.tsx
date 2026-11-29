@@ -10,6 +10,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { resolveApproval } from './index';
 import { copyText } from '../shared/copyText';
+import { fmtDur } from './time-fmt';
 import type { ToolCardData, ToolCardMessage } from './store';
 
 /** 分类色（Polaris：execute=purple；lite 不引图标库，用左缘色条 + 字母块） */
@@ -68,6 +69,24 @@ function statusLabel(data: ToolCardData): string {
     case 'awaiting': return '等待审批';
     case 'resolved': return data.decision === 'deny' ? '已拒绝' : '已允许';
   }
+}
+
+/**
+ * 运行中实时耗时（1s 粒度 tick，仅 in-flight 卡挂载；startedAt = 服务端信封 at）。
+ * 结束态由 tool.result 的服务端精确 durationMs 接管——时钟偏差/渲染粒度误差随之消除。
+ */
+function LiveElapsed({ since }: { since: number }) {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const t = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(t);
+  }, []);
+  return (
+    <span className="tc-duration tc-elapsed">
+      <i className="live-dot" />
+      {fmtDur(now - since)}
+    </span>
+  );
 }
 
 /**
@@ -478,7 +497,7 @@ export function ToolCard({ msg }: { msg: ToolCardMessage }) {
   if (isApproval) {
     return (
       <div className="tc-approval" data-call-id={tool.callId} data-testid={`tc-approval-${tool.callId}`}>
-      <div className="tc-approval-head"><AlertIcon />工具请求执行（{tool.name}）</div>
+      <div className="tc-approval-head"><AlertIcon />工具请求执行（{tool.name}）{typeof tool.startedAt === 'number' && <LiveElapsed since={tool.startedAt} />}</div>
       <pre className="tc-cmd">{tool.command}</pre>
       <ArgsBlock argsJson={tool.argsJson} />
         <div className="tc-approval-btns">
@@ -502,8 +521,12 @@ export function ToolCard({ msg }: { msg: ToolCardMessage }) {
           <span className={`tc-status ${spin ? 'spin' : ''}`} aria-hidden="true"><StatusIcon status={tool.status} /></span>
           <span className="tc-name">{tool.name}</span>
           <span className="tc-summary">{oneLine(tool.command) || statusLabel(tool)}</span>
-          {tool.durationMs !== undefined && tool.durationMs > 1000 && (
-            <span className="tc-duration">{(tool.durationMs / 1000).toFixed(1)}s</span>
+          {(tool.status === 'running' || tool.status === 'resolved') && typeof tool.startedAt === 'number' ? (
+            <LiveElapsed since={tool.startedAt} />
+          ) : (
+            tool.durationMs !== undefined && tool.durationMs > 1000 && (
+              <span className="tc-duration">{(tool.durationMs / 1000).toFixed(1)}s</span>
+            )
           )}
           <span className={`tc-state ${tool.status === 'done' ? 'ok' : tool.status === 'running' || tool.status === 'skipped' ? '' : 'fail'}`}>
             {statusLabel(tool)}
