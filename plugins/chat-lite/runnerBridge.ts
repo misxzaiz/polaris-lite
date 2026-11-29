@@ -68,15 +68,22 @@ export function resetRunnerProbe(): void {
   runnerAvailable = null;
 }
 
-/** 本机设备名（「执行中」徽标 hover 展示「xx 发起」用；同一浏览器会话内稳定） */
+/** 宿主版本（vite define 构建期注入） */
+declare const __PLITE_VERSION__: string;
+
+/** 发起设备指纹：平台壳 + App 版本 + 手机/电脑（随 /start 传服务端，注入 system prompt 供
+ *  AI 感知用户在什么设备上对话；「执行中」徽标的「xx 发起」也用它）。同一会话内稳定。 */
 function deviceName(): string {
-  try {
-    const nav = navigator as Navigator & { userAgentData?: { platform?: string } };
-    const platform = nav.userAgentData?.platform || nav.platform || '';
-    return platform ? `${platform} 浏览器` : '浏览器';
-  } catch {
-    return '浏览器';
-  }
+  const ua = typeof navigator !== 'undefined' ? navigator.userAgent : '';
+  const parts: string[] = [];
+  const isMobile = /iPhone|iPad|Android|Mobile/i.test(ua);
+  // Capacitor 原生桥（App 壳）能拿到真实平台（android/ios）；网页/无桥时只报手机/电脑
+  const cap = (window as unknown as Record<string, unknown>).Capacitor as { getPlatform?: () => string } | undefined;
+  if (cap?.getPlatform && cap.getPlatform() !== 'web') parts.push(`${cap.getPlatform()} App`);
+  parts.push(isMobile ? '手机' : '电脑');
+  const ver = typeof __PLITE_VERSION__ === 'string' ? __PLITE_VERSION__ : '';
+  if (ver) parts.push(`v${ver}`);
+  return parts.join('-');
 }
 
 /**

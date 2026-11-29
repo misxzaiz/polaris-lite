@@ -5,12 +5,15 @@
  */
 import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
+import { readFileSync } from 'node:fs';
 import { resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 // 以调用方配置文件所在目录为基准解析（shared 配置被各插件 vite.config 引用，
 // import.meta.url 指向本文件，需要再向上一级到 plugins/，再拼插件子目录）。
 const sharedDir = dirname(fileURLToPath(import.meta.url));
+// 宿主版本（构建期烧进插件 bundle）：设备指纹等场景需要「手机+版本」随 /start 上报
+const hostVersion = JSON.parse(readFileSync(resolve(sharedDir, '..', 'package.json'), 'utf8')).version ?? '';
 
 export function createPluginConfig(pluginDir: string, entry: string, outDir: string) {
   const base = resolve(sharedDir, pluginDir);
@@ -45,6 +48,8 @@ export function createPluginConfig(pluginDir: string, entry: string, outDir: str
     define: {
       // 插件 bundle 运行在浏览器，无 Node process；react 内部的分支按生产路径折叠
       'process.env.NODE_ENV': JSON.stringify('production'),
+      // 宿主版本（构建期注入，前端设备指纹用）
+      __PLITE_VERSION__: JSON.stringify(hostVersion),
     },
   });
 }

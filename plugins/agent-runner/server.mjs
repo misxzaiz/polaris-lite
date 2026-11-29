@@ -1143,6 +1143,7 @@ function syncUserMessage(run, prompt, createdAt, userId) {
       const instRole = instPort === '5000' ? '开发' : instPort === '9825' ? '生产' : instPort === '9826' ? '钉住分析实例' : '未登记';
       sysParts.push(`当前实例：http://127.0.0.1:${instPort}（${instRole}），数据目录 ${dataDir}。`);
     }
+    if (run.device && run.device !== '编排服务端') sysParts.push(`用户当前从「${run.device}」设备发起对话（手机端回复可更简短）。`);
     if (run.wsHint) sysParts.push(`bash 的 cwd 固定为：${run.wsHint}。`);
     if (run.wsFallbackNote) sysParts.push(run.wsFallbackNote);
     sysParts.push(
