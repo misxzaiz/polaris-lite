@@ -105,7 +105,7 @@
 .hp-panel.hp-panel-fullscreen .hp-panel-body { flex: 1; min-height: 0; }
 .hp-panel.hp-panel-fullscreen .hp-panel-run { min-height: 0; }
 .hp-panel.hp-panel-fullscreen .hp-panel-head { flex: 0 0 auto; }
-.hp-btn.hp-exit { background: var(--accent); border-color: var(--accent); color: #fff; }
+.hp-btn.hp-exit { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
 .hp-btn.hp-exit:hover { background: #6d99ff; }
 
 /* ===== panel 槽应用架 =====

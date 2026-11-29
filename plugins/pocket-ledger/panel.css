@@ -46,7 +46,7 @@
 .pl-quick-note:focus, .pl-settings-row input:focus, .pl-list-filters input:focus { outline: none; border-color: var(--accent); }
 .pl-quick-submit {
   height: 36px; border: none; border-radius: var(--radius); cursor: pointer;
-  background: var(--accent); color: #fff; font-size: var(--plite-fs-md); letter-spacing: 0.08em;
+  background: var(--accent); color: var(--on-accent); font-size: var(--plite-fs-md); letter-spacing: 0.08em;
 }
 .pl-quick-submit:hover { background: var(--accent-bright); }
 .pl-quick-msg { font-size: 11px; color: var(--plite-warning); }

@@ -20,7 +20,7 @@
 .ph-btn-primary {
   display: inline-flex; align-items: center; justify-content: center; gap: 4px;
   border: none; border-radius: var(--radius); cursor: pointer;
-  background: var(--accent); color: #fff; font-size: var(--plite-fs-sm);
+  background: var(--accent); color: var(--on-accent); font-size: var(--plite-fs-sm);
   padding: 7px 12px;
 }
 .ph-btn-primary:hover { background: var(--accent-bright); }
@@ -96,7 +96,7 @@
   background: transparent; color: var(--text-dim); cursor: pointer; white-space: nowrap;
 }
 .ph-type-tabs button:hover { background: var(--bg-hover); }
-.ph-type-tabs button.active { background: var(--accent); color: #fff; }
+.ph-type-tabs button.active { background: var(--accent); color: var(--on-accent); }
 .ph-filter-btn {
   position: relative; display: inline-flex; align-items: center; gap: 4px;
   padding: 4px 8px; font-size: 11px; border-radius: var(--plite-radius-sm); cursor: pointer;
@@ -105,12 +105,12 @@
 .ph-filter-btn.on { border-color: var(--accent); color: var(--accent-bright); background: var(--accent-soft); }
 .ph-filter-btn .cnt {
   margin-left: 2px; padding: 1px 5px; border-radius: 999px; background: var(--accent);
-  color: #fff; font-size: 9px; line-height: 1;
+  color: var(--on-accent); font-size: 9px; line-height: 1;
 }
 .ph-add-btn {
   display: inline-flex; align-items: center; gap: 4px; padding: 4px 10px;
   font-size: 11px; border: none; border-radius: var(--plite-radius-sm); cursor: pointer;
-  background: var(--accent); color: #fff;
+  background: var(--accent); color: var(--on-accent);
 }
 .ph-add-btn:hover { background: var(--accent-bright); }
 
@@ -123,7 +123,7 @@
   padding: 3px 8px; border-radius: 999px; font-size: 10px; cursor: pointer;
   border: 1px solid var(--border); background: transparent; color: var(--text-dim);
 }
-.ph-chip.active { background: var(--accent); border-color: var(--accent); color: #fff; }
+.ph-chip.active { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
 
 /* ── 排序/计数条 ── */
 .ph-sortbar {

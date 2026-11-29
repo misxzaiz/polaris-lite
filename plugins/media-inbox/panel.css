@@ -219,9 +219,16 @@
   font-size: 12px;
 }
 
+/* ---- 加载更多 ---- */
+.mi-more {
+  display: flex;
+  justify-content: center;
+  padding: 10px 0 16px;
+}
+
 /* 深色适配 */
 @media (prefers-color-scheme: dark) {
-  .mi-btn { background: #26282e; border-color: #3a3d45; color: #e6e8ec; }
+  .mi-btn { background: var(--bg-hover); border-color: var(--border); color: var(--text); }
   .mi-card { background: #26282e; border-color: #3a3d45; }
   .mi-del { border-left-color: #3a3d45; }
   .mi-pop-body { background: #26282e; }

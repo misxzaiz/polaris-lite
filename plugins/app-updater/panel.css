@@ -46,7 +46,7 @@
   transition: background var(--plite-dur), color var(--plite-dur);
   align-self: flex-start;
 }
-.au-btn:hover { background: var(--accent); color: #fff; }
+.au-btn:hover { background: var(--accent); color: var(--on-accent); }
 .au-btn:disabled { opacity: .5; cursor: default; }
 .au-btn-check { align-self: stretch; }
 .au-hint {
@@ -91,7 +91,7 @@
   border: 1px solid var(--accent);
   border-radius: 7px;
   background: var(--accent);
-  color: #fff;
+  color: var(--on-accent);
   font-size: 12px;
   cursor: pointer;
   flex-shrink: 0;
@@ -133,7 +133,7 @@
   flex-shrink: 0;
 }
 .au-dot-ok { background: #6fbf73; box-shadow: 0 0 5px rgba(111, 191, 115, .5); }
-.au-dot-warn { background: #d9b46a; box-shadow: 0 0 5px rgba(217, 180, 106, .5); }
+.au-dot-warn { background: var(--plite-warning); box-shadow: 0 0 5px var(--plite-warning-soft); }
 .au-dot-err { background: #e0866d; box-shadow: 0 0 5px rgba(224, 134, 109, .5); }
 .au-node-info { flex: 1; min-width: 0; }
 .au-node-head {
@@ -162,7 +162,7 @@
 .au-branch-body { flex: 1; min-width: 0; }
 .au-gap {
   font-size: 11px;
-  color: #d9b46a;
+  color: var(--plite-warning);
   padding: 1px 0 6px 2px;
 }
 .au-gap-ok { color: var(--text-faint); }
@@ -203,7 +203,7 @@
   border-radius: 6px;
   border: 1px solid #7a5b1e;
   background: rgba(180, 140, 46, .12);
-  color: #d9b46a;
+  color: var(--plite-warning);
 }
 .dp-error {
   font-size: 12px;
@@ -229,7 +229,7 @@
   gap: 8px;
   font-size: 12px;
 }
-.dp-ok { color: #6fbf73; }
+.dp-ok { color: var(--plite-success); }
 .dp-bad { color: #e0866d; }
 .dp-dim { color: var(--text-faint); }
 .dp-log {

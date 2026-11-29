@@ -81,7 +81,7 @@
 }
 /* 未读：整卡强调（左缘加亮 + 标题加重），替代旧版 7px 小圆点 */
 .ncp-item.unread { border-left-width: 3px; }
-.ncp-item.unread .ncp-ico { background: var(--nc-c, var(--accent)); color: #fff; }
+.ncp-item.unread .ncp-ico { background: var(--nc-c, var(--accent)); color: var(--on-accent); }
 .ncp-item:not(.unread) { opacity: 0.78; }
 .ncp-item:not(.unread) .ncp-ico { opacity: 0.6; }
 .ncp-item[data-level='error'].unread {

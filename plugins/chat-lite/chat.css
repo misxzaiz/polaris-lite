@@ -166,7 +166,7 @@
   cursor: pointer;
 }
 .fork-btns button:hover { background: var(--bg-hover); color: var(--text); }
-.fork-btns button.primary { background: var(--accent, #6c8cff); border-color: transparent; color: #fff; }
+.fork-btns button.primary { background: var(--accent, #6c8cff); border-color: transparent; color: var(--on-accent); }
 .fork-btns button.primary:hover { filter: brightness(1.1); }
 .chat-session-act.chat-session-pin:hover { background: var(--accent-soft); color: var(--accent-bright); }
 .chat-session-confirm { display: flex; align-items: center; gap: 5px; flex: 1; justify-content: flex-end; }
@@ -856,7 +856,7 @@
   transition: border-color var(--plite-dur) var(--plite-ease), background var(--plite-dur) var(--plite-ease);
 }
 .tc-btn:hover { border-color: var(--accent); }
-.tc-btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+.tc-btn.primary { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
 .tc-btn.primary:hover { background: #6d99ff; }
 .tc-btn.danger { color: var(--plite-danger); border-color: color-mix(in srgb, var(--plite-danger) 40%, var(--border)); }
 .tc-btn.danger:hover { background: var(--plite-danger-soft); border-color: var(--plite-danger); }

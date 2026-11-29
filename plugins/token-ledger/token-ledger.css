@@ -298,7 +298,7 @@
   border-radius: 4px;
   line-height: 16px;
 }
-.tlg-b-est { background: rgba(200, 107, 90, 0.16); color: #e89a8c; }
+.tlg-b-est { background: var(--plite-danger-soft); color: var(--plite-danger); }
 .tlg-b-real { background: var(--accent-soft); color: var(--accent); }
 
 .tlg-more {

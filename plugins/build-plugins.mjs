@@ -322,6 +322,37 @@ function lintPluginCss(cssText, label) {
   const warnings = [];
   const stripped = cssText.replace(/\/\*[\s\S]*?\*\//g, '');
 
+  // ===== 主题一致性门禁（2026-11-29 治理：幽灵令牌 / accent 白字）=====
+  // 幽灵令牌：插件引用的 --plite-* 必须在 src/plite-tokens.css 里有定义，
+  // 否则吃 var() fallback 硬编码，浅色/深色主题下忽明忽暗不可读（历史重灾区）。
+  // 白名单：--plite-kb-lift 由宿主 SlotLayout 运行时写入（iOS 键盘高度），非令牌。
+  {
+    const defined = new Set(
+      [...readFileSync(resolve(hostRoot, 'src/plite-tokens.css'), 'utf8').matchAll(/^\s*(--[\w-]+)\s*:/gm)]
+        .map((m) => m[1]),
+    );
+    const RUNTIME_VARS = new Set(['--plite-kb-lift']);
+    for (const m of stripped.matchAll(/var\(\s*(--plite-[\w-]+)/g)) {
+      if (!defined.has(m[1]) && !RUNTIME_VARS.has(m[1])) {
+        errors.push(`${label}：幽灵令牌 ${m[1]} 未在 plite-tokens.css 定义（请在 tokens 补别名映射）`);
+      }
+    }
+  }
+
+  // accent 上的文字必须是 var(--on-accent)，禁 color:#fff——深色主题 accent 是
+  // 香槟金 #c7a66b，白字对比度约 2.8:1 不可读。仅约束「同块内 background 为 accent」
+  // 的规则；危险红底、图片/视频浮层等场景色不受此规则限制。
+  {
+    const ACCENT_BG = /background(?:-color)?\s*:\s*[^;{}]*var\(--(?:plite-)?accent\b/;
+    const WHITE = /color\s*:\s*#fff(?:fff)?\b/;
+    for (const m of stripped.matchAll(/\{[^{}]*\}/g)) {
+      const blk = m[0];
+      if (ACCENT_BG.test(blk) && WHITE.test(blk)) {
+        warnings.push(`${label}：accent 背景上出现 color:#fff（应改 var(--on-accent)）`);
+      }
+    }
+  }
+
   const forbidden = [
     { re: /(^|[\s,{}]):root\b/, msg: ':root 只属于宿主令牌层，插件不得改写全局主题变量' },
     { re: /(^|[\s,{}])html\b(?![\w-])/, msg: 'html 选择器会越过宿主命名空间' },

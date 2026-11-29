@@ -12,7 +12,7 @@
 .mk-name { font-weight: 600; }
 .mk-badge { font-size: 10px; border: 1px solid var(--border); border-radius: 4px; padding: 0 4px; color: var(--text-dim, var(--text)); }
 .mk-badge.ok { color: #4caf7d; border-color: #4caf7d; }
-.mk-badge.warn { color: #d9a441; border-color: #d9a441; }
+.mk-badge.warn { color: var(--plite-warning); border-color: var(--plite-warning); }
 .mk-desc { color: var(--text-dim, var(--text)); margin-top: 4px; line-height: 1.5; word-break: break-word; }
 .mk-desc-wrap .mk-desc { display: flex; gap: 6px; align-items: flex-start; }
 .mk-desc-wrap .mk-desc .mk-tr-btn { flex: 0 0 auto; }
@@ -35,7 +35,7 @@
 .mk-form { border: 1px dashed var(--border); border-radius: 8px; padding: 8px; display: flex; flex-direction: column; gap: 6px; margin-top: 8px; }
 .mk-input { width: 100%; box-sizing: border-box; border: 1px solid var(--border); background: transparent; color: var(--text); border-radius: 6px; padding: 5px 8px; font-size: 12px; font-family: var(--font-mono, monospace); }
 .mk-form-actions { display: flex; gap: 6px; justify-content: flex-end; }
-.mk-warns { border: 1px solid #d9a441; border-radius: 6px; padding: 6px 8px; margin-top: 8px; color: #d9a441; font-size: 11px; line-height: 1.6; word-break: break-word; }
+.mk-warns { border: 1px solid var(--plite-warning); border-radius: 6px; padding: 6px 8px; margin-top: 8px; color: var(--plite-warning); font-size: 11px; line-height: 1.6; word-break: break-word; }
 .mk-hint { margin-top: 8px; color: var(--text-dim, var(--text)); line-height: 1.6; font-size: 11px; }
 .mk-about p { line-height: 1.7; margin: 0 0 8px; }
 .mk-about code { font-family: var(--font-mono, monospace); font-size: 11px; word-break: break-all; background: var(--bg-hover, var(--border)); border-radius: 4px; padding: 0 4px; }

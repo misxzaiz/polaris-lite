@@ -27,7 +27,7 @@
   cursor: pointer;
   transition: background var(--plite-dur), color var(--plite-dur);
 }
-.mc-btn:hover, .mc-install-bubble button:hover { background: var(--accent); color: #fff; }
+.mc-btn:hover, .mc-install-bubble button:hover { background: var(--accent); color: var(--on-accent); }
 .mc-ghost { border-color: var(--border) !important; color: var(--text-faint) !important; }
 .mc-ghost:hover { background: var(--bg-hover) !important; color: var(--text) !important; }
 
@@ -46,7 +46,7 @@
   transition: border-color var(--plite-dur), box-shadow var(--plite-dur);
 }
 .mc-input:focus { border-color: var(--accent); box-shadow: var(--plite-focus-ring); }
-.mc-err { color: #d64545; font-size: 11px; }
+.mc-err { color: var(--plite-danger); font-size: 11px; }
 
 /* 顶栏可达性提示（宿主渲染层挂载；本插件 CSS 只提供样式） */
 #mc-offline-layer { position: sticky; top: 0; left: 0; right: 0; z-index: 999; pointer-events: none; }
@@ -56,7 +56,7 @@
   gap: 10px;
   margin: 10px 12px;
   padding: 10px 14px;
-  border: 1px solid #d64545;
+  border: 1px solid var(--plite-danger);
   border-radius: 8px;
   background: rgba(214, 69, 69, 0.12);
   color: var(--text);
@@ -64,4 +64,4 @@
   pointer-events: auto;
 }
 .mc-offline-banner span { flex: 1; line-height: 1.6; }
-.mc-offline-banner button { border-color: #d64545 !important; color: #d64545 !important; }
+.mc-offline-banner button { border-color: var(--plite-danger) !important; color: var(--plite-danger) !important; }

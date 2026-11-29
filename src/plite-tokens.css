@@ -80,6 +80,28 @@
   --plite-ease: cubic-bezier(0.22, 1, 0.36, 1);
 
   /* 兼容别名 */
+  /* ===== 面板规范别名（2026-11-29 主题一致性治理）
+   * 历史上面板/插件引用过一批从未定义的 --plite-* 名字（幽灵令牌），
+   * 全靠 var() fallback 硬编码兜底，导致浅色/深色主题下忽明忽暗不可读。
+   * 治理：在此将所有在用别名映射到既有语义令牌——引用型值自动跟随主题，
+   * 声明一次即可两套主题同时成立；tests/theme-tokens.test.mjs 负责防回退。 */
+  --plite-fg: var(--text);
+  --plite-fg-dim: var(--text-dim);
+  --plite-fg-muted: var(--text-faint);
+  --plite-bg: var(--bg-panel);
+  --plite-bg-muted: var(--bg-hover);
+  --plite-bg-subtle: var(--bg);
+  --plite-accent: var(--accent);
+  --plite-accent-bg: var(--accent-soft);
+  --plite-accent-fg: var(--accent);
+  --plite-border: var(--border);
+  --plite-border-muted: var(--border);
+  --plite-line: var(--border);
+  --plite-ok: var(--plite-success);
+  --plite-warn: var(--plite-warning);
+  --plite-radius-md: 8px;
+  --plite-radius-lg: 12px;
+
   --danger: var(--plite-danger);
   --danger-soft: var(--plite-danger-soft);
   --ok: var(--plite-success);

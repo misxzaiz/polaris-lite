@@ -27,8 +27,8 @@
   cursor: pointer;
   transition: background var(--plite-dur), color var(--plite-dur);
 }
-.pa-btn:hover { background: var(--accent); color: #fff; }
+.pa-btn:hover { background: var(--accent); color: var(--on-accent); }
 .pa-ghost { border-color: var(--border) !important; color: var(--text-faint) !important; }
 .pa-ghost:hover { background: var(--bg-hover) !important; color: var(--text) !important; }
-.pa-danger { border-color: #d64545 !important; color: #d64545 !important; }
-.pa-danger:hover { background: rgba(214, 69, 69, 0.15) !important; color: #d64545 !important; }
+.pa-danger { border-color: var(--plite-danger) !important; color: var(--plite-danger) !important; }
+.pa-danger:hover { background: rgba(214, 69, 69, 0.15) !important; color: var(--plite-danger) !important; }
