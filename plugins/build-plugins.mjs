@@ -631,6 +631,8 @@ function preflight() {
     'mock-auth.session.v1',
     'plite-session-intent',
     '__PLITE_SESSION_ACTIVE__',
+    '__PLITE_CHAT_COMMANDS__',
+    'plite-chat-commands-changed',
   ];
   const darkHits = [];
   for (const p of plugins) {

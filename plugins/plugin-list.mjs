@@ -99,6 +99,9 @@ export const PLUGIN_LIST = [
   { id: 'media-push', config: 'media-push/vite.config.ts', dist: 'media-push/dist', order: 45 },
   // media-inbox：附件收件箱管理面板（对话附件落盘 media/inbox 的查看/预览/删除/清理）
   { id: 'media-inbox', config: 'media-inbox/vite.config.ts', dist: 'media-inbox/dist', order: 50 },
+  // chat-commands = 对话命令系统（'/' 命令浮窗：技能/MCP/面板/会话/文件/提示词自动识别
+  // + 快捷片段表单补全 + 插件自定义命令 + /goal 命令族；panel order 37「命令」）
+  { id: 'chat-commands', config: 'chat-commands/vite.config.ts', dist: 'chat-commands/dist', order: 51 },
 ].sort((a, b) => a.order - b.order);
 
 /** 是否启用（缺省 true）——server-registry 用它过滤 server 半边 */

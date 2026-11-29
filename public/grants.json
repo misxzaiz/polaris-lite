@@ -505,6 +505,15 @@
       "capabilities": [],
       "provides": [],
       "events": []
+    },
+    "chat-commands": {
+      "capabilities": [
+        "cap.kv"
+      ],
+      "provides": [],
+      "events": [
+        "user.prompt"
+      ]
     }
   }
 }

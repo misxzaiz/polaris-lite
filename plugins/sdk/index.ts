@@ -123,3 +123,30 @@ export const CHANNEL_SESSION_INTENT = 'plite-session-intent';
  *  与 session.title:changed 广播同一口径）。旁听方（notification-center 等）只读，
  *  不经此通道写——切换会话一律走 CHANNEL_SESSION_INTENT。 */
 export const CHANNEL_SESSION_ACTIVE = '__PLITE_SESSION_ACTIVE__';
+
+/** 对话命令登记表（window 键，chat-commands 插件消费）：插件在 setup 时往
+ *  `window[CHANNEL_CHAT_COMMANDS]`（Map<string, ChatCommandContribution>，缺则建）里
+ *  `set(id, cmd)` 登记自定义命令，然后 dispatchEvent(new CustomEvent(CHANNEL_CHAT_COMMANDS_EVENT))
+ *  通知面板刷新。id 冲突时后登记者覆盖（Map 语义）。注销用 `map.delete(id)` + 同事件。 */
+export const CHANNEL_CHAT_COMMANDS = '__PLITE_CHAT_COMMANDS__';
+
+/** 命令登记变更事件（CustomEvent 名）：登记/注销后派发，命令面板与「命令」管理面板即时刷新。 */
+export const CHANNEL_CHAT_COMMANDS_EVENT = 'plite-chat-commands-changed';
+
+/** 插件自定义命令贡献契约（详见 docs/plugin-commands.md）。
+ *  三种 kind 对应三种执行语义：
+ *  - 'insert'：选中后把命令 token（缺省 title）带入输入框，用户继续补参数后自行发送；
+ *  - 'text'：选中后把 template 展开文本插入输入框（支持 {{var}} 变量——有变量时先弹表单补全，
+ *    {{date}}/{{time}}/{{weekday}}/{{timeOfDay}} 为自动变量免填）；
+ *  - 'action'：选中后立即执行 run(arg)（arg=命令后已输入的参数串），不碰输入框。 */
+export interface ChatCommandContribution {
+  id: string;
+  title: string;
+  hint?: string;
+  group?: string;
+  keywords?: string[];
+  kind: 'insert' | 'text' | 'action';
+  token?: string;
+  template?: string;
+  run?: (arg: string) => void;
+}
