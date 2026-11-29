@@ -907,3 +907,25 @@
   background: var(--bg-raised); color: var(--text); font-size: 13px; outline: none;
 }
 .chat-attach-path-input:focus { border-color: var(--accent); }
+
+/* ── 浏览电脑（AttachMenu v2 2026-11-29）：/api/fs/tree 漫游逐层浏览，点文件插路径 ── */
+.chat-attach-browse { display: flex; flex-direction: column; gap: 6px; }
+.chat-attach-browse-head { display: flex; align-items: center; gap: 8px; }
+.chat-attach-browse-head .chat-attach-menu-item { width: auto; padding: 6px 10px; font-size: 12px; }
+.chat-attach-browse-cwd {
+  flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  color: var(--text-dim); font-size: 11px; direction: rtl; text-align: left;
+}
+.chat-attach-browse-list { max-height: 42vh; overflow: auto; display: flex; flex-direction: column; gap: 1px; }
+.chat-attach-browse-item {
+  display: flex; align-items: center; gap: 8px; padding: 7px 10px;
+  border: none; background: none; border-radius: 6px; color: var(--text);
+  font-size: 12.5px; cursor: pointer; text-align: left; width: 100%;
+}
+.chat-attach-browse-item:hover { background: var(--accent-soft); color: var(--accent-bright); }
+.chat-attach-browse-item svg { color: var(--accent); flex: none; }
+.chat-attach-browse-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chat-attach-browse-hint { color: var(--text-faint); font-size: 10px; flex: none; }
+.chat-attach-browse-tip { padding: 10px 12px; color: var(--text-faint); font-size: 12px; }
+.chat-attach-browse-foot { display: flex; gap: 8px; align-items: center; }
+.chat-attach-browse-foot .chat-attach-shot { flex: none; padding: 9px 14px; }

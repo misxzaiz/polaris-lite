@@ -1,20 +1,33 @@
 /**
- * AttachMenu：附件上拉抽屉（P1 入口改造，2026-11-29）。
- *  按钮点击展开四入口：拍照 / 相册图片 / 文件 / 指定位置。
+ * AttachMenu：附件上拉抽屉（P1 入口改造，2026-11-29；v2 2026-11-29 傍晚）。
+ *  按钮点击展开四入口：拍照 / 相册图片 / 文件 / 浏览电脑。
  * portal 到 body、absolute 贴输入条上方（宿主 .shell-input overflow:hidden 会裁内联面板——
  * 与 ContextMeter/工作目录浮层同一条教训）。不引 fixed（插件 CSS 门禁禁 fixed）。
  *
  * 拍照：getUserMedia video 截帧 → canvas.toBlob → File → 走 addFiles 统一校验管道。
- * 指定位置：文本框输本地路径——只接受 media/inbox 之外的常驻文件路径没必要拦，
- * 浏览器沙箱读不到任意路径，此处仅作为「粘贴路径给 AI 自己用 files 工具读」的快捷方式：
- * 把路径当纯文本插入输入框（AI 拿路径后走 files/look 工具链，与本收件箱方案同一条路）。
+ *  浏览器安全模型硬限制：仅 HTTPS / localhost 开放摄像头（window.isSecureContext）；
+ *  HTTP+IP 访问时置灰入口并注明原因，不再让用户点了没反应。
+ * 浏览电脑：走 file-browser 服务端现成的 /api/fs/tree 会话漫游 API（默认开启），
+ *  从盘符逐层浏览任意目录——不要求先登记工作区根。点文件即插入路径
+ *  （AI 拿路径走 files/look 工具链，与本收件箱方案同一条路）；手输路径保留为兜底。
  */
 
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { CameraIcon, ImageIcon, PaperclipIcon, FolderIcon } from './icons';
+import { SRV } from './serverApi';
 
 export interface AttachMenuPos { left: number; bottom: number; width: number; }
+
+interface FsNode {
+  name: string;
+  isDir: boolean;
+  path: string;
+  isRoot?: boolean;
+  isDrive?: boolean;
+  missing?: boolean;
+  hasChildren?: boolean;
+}
 
 interface Props {
   pos: AttachMenuPos;
@@ -28,12 +41,21 @@ interface Props {
 
 export function AttachMenu({ pos, disabled, onPickImages, onPickFiles, onShot, onInsertPath, onClose }: Props) {
   const rootRef = useRef<HTMLDivElement>(null);
-  const [mode, setMode] = useState<'menu' | 'camera' | 'path'>('menu');
+  const [mode, setMode] = useState<'menu' | 'camera' | 'browse'>('menu');
   const [camErr, setCamErr] = useState('');
-  const [pathText, setPathText] = useState('');
   const videoRef = useRef<HTMLVideoElement>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const pathInputRef = useRef<HTMLInputElement>(null);
+  const [pathText, setPathText] = useState('');
+
+  // 摄像头可用性：非安全上下文（HTTP+IP）浏览器直接拒绝 getUserMedia，入口置灰
+  const camBlocked = typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia || (typeof window !== 'undefined' && window.isSecureContext === false);
+
+  // 浏览电脑：目录栈（空=顶层盘符/根列表），nodes=当前层，loading/err
+  const [dirStack, setDirStack] = useState<string[]>([]);
+  const [nodes, setNodes] = useState<FsNode[]>([]);
+  const [loading, setLoading] = useState(false);
+  const [browseErr, setBrowseErr] = useState('');
 
   // 相机模式：申请摄像头，组件卸载/退出时停流
   useEffect(() => {
@@ -63,7 +85,7 @@ export function AttachMenu({ pos, disabled, onPickImages, onPickFiles, onShot, o
     return () => document.removeEventListener('pointerdown', onDown, true);
   }, [onClose]);
 
-  // Esc 关闭；路径模式下 Esc 先回菜单不直接关
+  // Esc 关闭；子模式下 Esc 先回菜单不直接关
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== 'Escape') return;
@@ -92,6 +114,45 @@ export function AttachMenu({ pos, disabled, onPickImages, onPickFiles, onShot, o
     }, 'image/jpeg', 0.9);
   };
 
+  // ---- 浏览电脑：/api/fs/tree 会话漫游（file-browser 服务端现成 API）----
+  const fetchLayer = useCallback(async (dir: string | null) => {
+    setLoading(true);
+    setBrowseErr('');
+    try {
+      const url = dir ? `${SRV.fs}/tree?dir=${encodeURIComponent(dir)}` : `${SRV.fs}/tree`;
+      const resp = await fetch(url, { credentials: 'include' });
+      if (!resp.ok) {
+        const j = (await resp.json().catch(() => null)) as { error?: string } | null;
+        throw new Error(j?.error || `HTTP ${resp.status}`);
+      }
+      const j = (await resp.json()) as { nodes?: FsNode[] };
+      setNodes(Array.isArray(j.nodes) ? j.nodes : []);
+    } catch (e) {
+      setBrowseErr(String((e as Error)?.message ?? e));
+      setNodes([]);
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  // 进入浏览模式时拉顶层（盘符 + 已登记根）
+  useEffect(() => {
+    if (mode === 'browse') void fetchLayer(null);
+  }, [mode, fetchLayer]);
+
+  const openDir = (dir: string) => {
+    setDirStack((s) => [...s, dir]);
+    void fetchLayer(dir);
+  };
+  const goBack = () => {
+    setDirStack((s) => {
+      const next = s.slice(0, -1);
+      void fetchLayer(next.length ? next[next.length - 1] : null);
+      return next;
+    });
+  };
+  const currentDir = dirStack.length ? dirStack[dirStack.length - 1] : null;
+
   return createPortal(
     <div
       ref={rootRef}
@@ -102,8 +163,13 @@ export function AttachMenu({ pos, disabled, onPickImages, onPickFiles, onShot, o
     >
       {mode === 'menu' && (
         <div className="chat-attach-menu-list">
-          <button className="chat-attach-menu-item" onClick={() => setMode('camera')} disabled={disabled}>
-            <CameraIcon />拍照
+          <button
+            className="chat-attach-menu-item"
+            onClick={() => setMode('camera')}
+            disabled={disabled || camBlocked}
+            title={camBlocked ? '当前访问方式（HTTP+IP）下浏览器禁用摄像头；用 https://127.0.0.1 访问本机即可拍照' : ''}
+          >
+            <CameraIcon />拍照{camBlocked ? '（需 HTTPS/localhost）' : ''}
           </button>
           <button className="chat-attach-menu-item" onClick={() => { onPickImages(); onClose(); }}>
             <ImageIcon />相册图片
@@ -111,8 +177,8 @@ export function AttachMenu({ pos, disabled, onPickImages, onPickFiles, onShot, o
           <button className="chat-attach-menu-item" onClick={() => { onPickFiles(); onClose(); }}>
             <PaperclipIcon />选择文件
           </button>
-          <button className="chat-attach-menu-item" onClick={() => { setMode('path'); setTimeout(() => pathInputRef.current?.focus(), 0); }}>
-            <FolderIcon />指定位置（路径）
+          <button className="chat-attach-menu-item" onClick={() => { setMode('browse'); setTimeout(() => pathInputRef.current?.focus(), 0); }}>
+            <FolderIcon />浏览电脑（选文件/夹）
           </button>
         </div>
       )}
@@ -125,21 +191,41 @@ export function AttachMenu({ pos, disabled, onPickImages, onPickFiles, onShot, o
           </div>
         </div>
       )}
-      {mode === 'path' && (
-        <div className="chat-attach-path">
-          <div className="chat-attach-path-tip">输入电脑上的文件/文件夹路径，将作为文本插入消息——AI 会用 files/look 工具自行读取</div>
-          <input
-            ref={pathInputRef}
-            className="chat-attach-path-input"
-            value={pathText}
-            placeholder="如 D:\docs\report.pdf 或 D:\space\photos"
-            onChange={(e) => setPathText(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter' && pathText.trim()) { onInsertPath(pathText.trim()); onClose(); }
-            }}
-          />
-          <div className="chat-attach-camera-bar">
+      {mode === 'browse' && (
+        <div className="chat-attach-browse">
+          <div className="chat-attach-browse-head">
+            <button className="chat-attach-menu-item" onClick={goBack} disabled={dirStack.length === 0 || loading}>上一级</button>
+            <span className="chat-attach-browse-cwd" title={currentDir ?? ''}>{currentDir ?? '此电脑（盘符与已登记根）'}</span>
             <button className="chat-attach-menu-item" onClick={() => setMode('menu')}>返回</button>
+          </div>
+          <div className="chat-attach-browse-list" role="listbox" aria-label="文件列表">
+            {loading && <div className="chat-attach-browse-tip">加载中…</div>}
+            {!loading && browseErr && <div className="chat-attach-browse-tip">无法读取：{browseErr}</div>}
+            {!loading && !browseErr && nodes.length === 0 && <div className="chat-attach-browse-tip">空目录</div>}
+            {nodes.map((n) => (
+              <button
+                key={n.path}
+                className="chat-attach-browse-item"
+                title={n.path}
+                onClick={() => (n.isDir ? openDir(n.path) : (onInsertPath(n.path), onClose()))}
+              >
+                {n.isDir ? <FolderIcon /> : <PaperclipIcon />}
+                <span className="chat-attach-browse-name">{n.name}</span>
+                {n.isDir && <span className="chat-attach-browse-hint">目录</span>}
+              </button>
+            ))}
+          </div>
+          <div className="chat-attach-browse-foot">
+            <input
+              ref={pathInputRef}
+              className="chat-attach-path-input"
+              value={pathText}
+              placeholder="也可手输路径（兜底）"
+              onChange={(e) => setPathText(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && pathText.trim()) { onInsertPath(pathText.trim()); onClose(); }
+              }}
+            />
             <button className="chat-attach-shot" disabled={!pathText.trim()} onClick={() => { onInsertPath(pathText.trim()); onClose(); }}>插入</button>
           </div>
         </div>
