@@ -102,7 +102,9 @@ test('宿主核心不得依赖任何插件', () => {
 });
 
 test('插件只允许依赖声明过的外部包', () => {
-  const ALLOWED = new Set(['react', 'react-dom', 'react-dom/client', 'react/jsx-runtime', 'zustand', '@sdk']);
+  // @capacitor/core + @capacitor/camera：原生 App 桥（chat-lite AttachMenu 拍照分流）。
+  // vite 打包进插件 chunk（动态 import 懒加载），纯浏览器是 no-op，不进 import map。
+  const ALLOWED = new Set(['react', 'react-dom', 'react-dom/client', 'react/jsx-runtime', 'zustand', '@sdk', '@capacitor/core', '@capacitor/camera']);
   // server 半边可用的 Node 侧包（跑在 Node，不进浏览器 import map）：
   // - undici：Node 24 内置 fetch 的实现包，server 半边自定义超时/连接池时直接引（voice-radio TTS 上游 90s 超时）
   const SERVER_ALLOWED = new Set(['undici']);

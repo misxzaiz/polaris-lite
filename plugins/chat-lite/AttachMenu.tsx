@@ -4,9 +4,10 @@
  * portal 到 body、absolute 贴输入条上方（宿主 .shell-input overflow:hidden 会裁内联面板——
  * 与 ContextMeter/工作目录浮层同一条教训）。不引 fixed（插件 CSS 门禁禁 fixed）。
  *
- * 拍照：getUserMedia video 截帧 → canvas.toBlob → File → 走 addFiles 统一校验管道。
- *  浏览器安全模型硬限制：仅 HTTPS / localhost 开放摄像头（window.isSecureContext）；
- *  HTTP+IP 访问时置灰入口并注明原因，不再让用户点了没反应。
+ * 拍照（2026-11-29 v3，批次 C）：App（Capacitor 原生）走 @capacitor/camera 的系统相机
+ *  Intent——原生层不吃 WebView 安全上下文限制，HTTP+IP 照常能拍（plans/long-memory-v2-plan.md §9.3）；
+ *  浏览器侧维持 getUserMedia 视频截帧 + 非安全上下文置灰兜底。@capacitor/* 动态 import，
+ *  纯浏览器场景不加载原生插件代码。
  * 浏览电脑：走 file-browser 服务端现成的 /api/fs/tree 会话漫游 API（默认开启），
  *  从盘符逐层浏览任意目录——不要求先登记工作区根。点文件即插入路径
  *  （AI 拿路径走 files/look 工具链，与本收件箱方案同一条路）；手输路径保留为兜底。
@@ -48,8 +49,47 @@ export function AttachMenu({ pos, disabled, onPickImages, onPickFiles, onShot, o
   const pathInputRef = useRef<HTMLInputElement>(null);
   const [pathText, setPathText] = useState('');
 
-  // 摄像头可用性：非安全上下文（HTTP+IP）浏览器直接拒绝 getUserMedia，入口置灰
-  const camBlocked = typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia || (typeof window !== 'undefined' && window.isSecureContext === false);
+  // 摄像头可用性：App（Capacitor 原生）走系统相机 Intent 不受限；浏览器非安全上下文
+  // （HTTP+IP）getUserMedia 直接被拒，入口置灰。@capacitor/core 动态引入（浏览器零加载）
+  const [nativeCam, setNativeCam] = useState(false);
+  useEffect(() => {
+    void (async () => {
+      try {
+        const { Capacitor } = await import('@capacitor/core');
+        setNativeCam(Capacitor.isNativePlatform());
+      } catch { setNativeCam(false); }
+    })();
+  }, []);
+  const camBlocked = !nativeCam && (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia || (typeof window !== 'undefined' && window.isSecureContext === false));
+
+  // App 原生拍照：系统相机 Intent → DataUrl → File → onShot（与浏览器截图同一收件箱管道）
+  const nativeShot = async (): Promise<void> => {
+    setCamErr('');
+    try {
+      const { Camera, CameraResultType, CameraSource } = await import('@capacitor/camera');
+      const photo = await Camera.getPhoto({
+        resultType: CameraResultType.DataUrl,
+        source: CameraSource.Camera,
+        quality: 85,
+        width: 1600,
+        correctOrientation: true,
+        saveToGallery: false,
+      });
+      if (!photo.dataUrl) return;
+      const blob = await (await fetch(photo.dataUrl)).blob();
+      const ext = photo.format === 'png' ? 'png' : 'jpg';
+      onShot(new File([blob], `拍照_${Date.now()}.${ext}`, { type: blob.type || 'image/jpeg' }));
+      onClose();
+    } catch (e) {
+      const msg = String((e as Error)?.message ?? e);
+      if (!/cancel|no image/i.test(msg)) setCamErr(`相机调用失败：${msg}`);
+    }
+  };
+
+  const openCamera = (): void => {
+    if (nativeCam) { void nativeShot(); return; }
+    setMode('camera');
+  };
 
   // 浏览电脑：目录栈（空=顶层盘符/根列表），nodes=当前层，loading/err
   const [dirStack, setDirStack] = useState<string[]>([]);
@@ -163,11 +203,12 @@ export function AttachMenu({ pos, disabled, onPickImages, onPickFiles, onShot, o
     >
       {mode === 'menu' && (
         <div className="chat-attach-menu-list">
+          {camErr && <div className="chat-attach-camera-err">{camErr}</div>}
           <button
             className="chat-attach-menu-item"
-            onClick={() => setMode('camera')}
+            onClick={openCamera}
             disabled={disabled || camBlocked}
-            title={camBlocked ? '当前访问方式（HTTP+IP）下浏览器禁用摄像头；用 https://127.0.0.1 访问本机即可拍照' : ''}
+            title={camBlocked ? '当前访问方式（HTTP+IP）下浏览器禁用摄像头；App 内或 HTTPS 访问即可拍照' : ''}
           >
             <CameraIcon />拍照{camBlocked ? '（需 HTTPS/localhost）' : ''}
           </button>

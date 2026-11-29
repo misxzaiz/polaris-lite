@@ -211,6 +211,10 @@ release/deploy/restart**，需用户明确下令」（对齐用户 11-28/11-29 �
   **@capacitor/camera 原生相机插件**（Android 原生 CameraIntent，不吃 WebView 安全上下文，
   HTTP 照常能拍），按 `Capacitor.isNativePlatform()` 分流：App 走原生、浏览器维持置灰。
   HTTPS 反代仍登记为浏览器侧长期项。
+  **【已实施 1ae30dc 系列】**：@capacitor/camera@8.2.7 已装，AttachMenu 按 isNativePlatform()
+  分流（动态 import，纯浏览器零加载；App 内「拍照」直接调系统相机，取消静默、失败提示），
+  cap sync android 识别到插件，gradlew assembleDebug（JDK21）BUILD SUCCESSFUL 产出 app-debug.apk；
+  arch 门禁白名单已同步登记两包（vite 打进 chunk、无裸引用）。
 - **release 韧性 / 回显并行化**：发散后无更优解，维持原方案（状态机断点续跑 / 钩子探测
   后置或并行）。
 
