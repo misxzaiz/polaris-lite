@@ -1294,7 +1294,9 @@ function syncUserMessage(run, prompt, createdAt, userId, attachments) {
         capturedAt: Date.now(),
         engineId: run.engineId ?? '',
         engineKind: run.engine?.kind ?? 'real',
-        model: run.model ?? '',
+        // run.model 是引擎 resolveModel 的产物（{provider, activeModel} 对象或字符串）：
+        // 快照序列化成展示串，防面板把对象当 React 子节点渲染（error #31 实锤）
+        model: typeof run.model === 'string' ? run.model : [run.model?.provider, run.model?.activeModel].filter(Boolean).join('/'),
         ctxWindow: resolveCtxWindow(run),
         device: run.device ?? '',
         workspace: run.wsHint ?? '',

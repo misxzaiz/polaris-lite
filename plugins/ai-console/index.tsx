@@ -64,7 +64,8 @@ interface PromptSnapshot {
   capturedAt: number;
   engineId?: string;
   engineKind?: string;
-  model?: string;
+  /** 引擎 resolveModel 产物：新快照为展示串（provider/activeModel），旧快照可能是对象 */
+  model?: string | { provider?: string; activeModel?: string };
   ctxWindow?: number;
   device?: string;
   workspace?: string;
@@ -171,7 +172,7 @@ function PromptTab({ setNote }: { setNote: (s: string) => void }): JSX.Element {
           <div className="ac-meta-card">
             <div className="ac-meta-grid">
               <span>引擎</span><b>{snap.engineId || '—'}{snap.engineKind === 'agent' ? '（agent 型）' : ''}</b>
-              <span>模型</span><b>{snap.model || '—'}</b>
+              <span>模型</span><b>{typeof snap.model === 'string' ? (snap.model || '—') : snap.model ? [snap.model.provider, snap.model.activeModel].filter(Boolean).join('/') || '—' : '—'}</b>
               <span>上下文窗</span><b>{snap.ctxWindow ? `${Math.round(snap.ctxWindow / 1000)}k` : '—'}</b>
               <span>system</span><b>{snap.systemChars ?? 0} 字 / {snap.layers.length} 层</b>
               <span>工具</span><b>{snap.toolCount ?? 0} 个</b>
