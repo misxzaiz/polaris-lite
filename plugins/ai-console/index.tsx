@@ -321,7 +321,7 @@ function GovernanceTab(): JSX.Element {
       <div className="ac-gov-list">
         {CHECKS.map((c) => (
           <div key={c.item} className="ac-gov-row">
-            <b>{c.status === 'done' ? '✓ 已治理' : '○ 暂不处理'} · {c.item}</b>
+            <b>{c.status === 'done' ? '已治理' : '暂不处理'} · {c.item}</b>
             {c.note && <span>{c.note}</span>}
           </div>
         ))}

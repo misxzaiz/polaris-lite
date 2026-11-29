@@ -423,7 +423,7 @@ export function LongMemoryPanel(): JSX.Element {
                     <span className="lm-history-time">{fmtTime(h.at)}</span>
                     <span className="lm-history-trigger">{h.trigger ?? ''}</span>
                     <span className={`lm-history-result ${h.ok ? 'ok' : 'err'}`}>
-                      {h.ok ? `✓ ${h.chars ?? 0} 字` : `✗ ${h.error ?? '失败'}`}
+                      {h.ok ? `成功 ${h.chars ?? 0} 字` : `失败 ${h.error ?? '失败'}`}
                     </span>
                   </div>
                 ))}

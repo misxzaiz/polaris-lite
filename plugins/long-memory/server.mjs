@@ -764,8 +764,21 @@ export function createServerPart(options = {}) {
           pinned: all.filter((it) => it.pinned === true).length,
           secrets: all.filter((it) => it.kind === 'secret').length,
           events: all.filter((it) => it.kind === 'event').length,
-          summary: summary ? { updatedAt: summary.updatedAt, chars: summary.chars ?? String(summary.text ?? '').length, basedOn: summary.basedOn } : null,
-          compile: { running: compileState.running, lastError: compileState.lastError },
+          // summary 全文（压缩产物正文）+ basedOn：面板总览 viewer/editor 消费
+          summary: summary ? { updatedAt: summary.updatedAt, chars: summary.chars ?? String(summary.text ?? '').length, basedOn: Number(summary.basedOn) || 0, text: String(summary.text ?? '') } : null,
+          compile: {
+            running: compileState.running,
+            lastAt: compileState.lastAt,
+            lastError: compileState.lastError,
+            history: Array.isArray(k.get(NS, 'compile-history')) ? k.get(NS, 'compile-history') : [],
+          },
+          reflect: {
+            running: reflectState.running,
+            lastAt: reflectState.lastAt,
+            lastApplied: reflectState.lastApplied ?? 0,
+            lastError: reflectState.lastError ?? '',
+            lastSkip: reflectState.lastSkip ?? '',
+          },
         });
       }
 
