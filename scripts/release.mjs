@@ -23,7 +23,7 @@
  * 注意：本脚本不碰 5000（开发环境随 dev:standalone 起停，不参与发版）。
  */
 import { spawnSync } from 'node:child_process';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync, unlinkSync } from 'node:fs';
 import { resolve, join } from 'node:path';
 import { cleanEnv } from './sandbox-env.mjs';
 
@@ -124,24 +124,63 @@ if (hasDiff('diff --cached --quiet')) {
 } else {
   log('无暂存改动，跳过 commit');
 }
-log('push origin master');
-git('push origin master');
-
 const HEAD = git('rev-parse HEAD');
 log('发布 commit: ' + HEAD.slice(0, 7) + ' ' + shortLog('HEAD').slice(8));
+
+// ---------- 断点续跑状态（2026-11-29：发布中途死机后重跑，跳过已核实完成的步骤）----------
+// 状态落 .polaris-lite-pm2/release-state.json（数据目录，不进 git）。每步完成即写；
+// 重跑时各步先核实实际状态（远端 HEAD / clone HEAD）再决定跳过；终检通过后清除。
+const STATE_FILE = join(DATA_9826, 'release-state.json');
+const loadState = () => {
+  try { return existsSync(STATE_FILE) ? JSON.parse(readFileSync(STATE_FILE, 'utf8')) : null; } catch { return null; }
+};
+const saveState = (patch) => {
+  try {
+    const cur = loadState() ?? { head: HEAD, startedAt: new Date().toISOString(), steps: {} };
+    writeFileSync(STATE_FILE, JSON.stringify({
+      ...cur, head: HEAD,
+      steps: { ...(cur.steps ?? {}), ...(patch.steps ?? {}) },
+    }, null, 1));
+  } catch { /* 状态写失败不影响发版主流程 */ }
+};
+const clearState = () => { try { if (existsSync(STATE_FILE)) unlinkSync(STATE_FILE); } catch { /* 忽略 */ } };
+
+// push（可续跑：上次已在 push 后死机时，origin/master 已是本 commit 就不再推）
+log('push origin master');
+const originHead = git('rev-parse origin/master');
+const prevPush = loadState();
+if (prevPush?.head === HEAD && prevPush?.steps?.push && originHead === HEAD) {
+  log('续跑：origin/master 已在本 commit，跳过 push');
+} else {
+  git('push origin master');
+  saveState({ steps: { push: true } });
+}
 
 // ---------- 2. deploy 9826 ----------
 if (!SKIP_9826) {
   log('步骤 2/5：deploy:9826（独立 clone 构建+重启+写版本戳）');
-  run('npm run deploy:9826', SRC);
+  const cloneHead = existsSync(DEST) ? git('rev-parse HEAD', DEST) : '';
+  const prev = loadState();
+  if (prev?.head === HEAD && prev?.steps?.deploy9826 && cloneHead === HEAD) {
+    log('续跑：9826 clone 已在本 commit，跳过 deploy');
+  } else {
+    run('npm run deploy:9826', SRC);
+    saveState({ steps: { deploy9826: true } });
+  }
 }
 
 // ---------- 3. build + restart 9825 ----------
 if (!SKIP_9825) {
   log('步骤 3/5：build + restart 9825（生产）');
-  run('npm run build', SRC);
-  run('npx pm2 restart ' + APP_9825, SRC);
-  run('npx pm2 save', SRC);
+  const prev = loadState();
+  if (prev?.head === HEAD && prev?.steps?.build9825) {
+    log('续跑：9825 构建重启已完成（同一 commit），跳过');
+  } else {
+    run('npm run build', SRC);
+    run('npx pm2 restart ' + APP_9825, SRC);
+    run('npx pm2 save', SRC);
+    saveState({ steps: { build9825: true } });
+  }
 }
 
 // ---------- 4. 终检：三处一致 ----------
@@ -164,7 +203,8 @@ for (const [name, sha] of checks) {
   if (!ok) failed = true;
   log((ok ? '✓ ' : '✗ ') + name + ' = ' + sha.slice(0, 7) + (ok ? '' : '  ≠ HEAD ' + head7));
 }
-if (failed) die('一致性检查失败：有环境没发到同一 commit。9826 处理：改 ' + STAMP_FILE + ' 的 sha；9825：重跑本脚本。');
+if (failed) die('一致性检查失败：有环境没发到同一 commit。9826 处理：改 ' + STAMP_FILE + ' 的 sha；9825：重跑本脚本（已完成的步骤会自动跳过）。');
+clearState(); // 全部就位：清除断点续跑状态（下次发版从零开始）
 
 // ---------- 5. 冒烟 ----------
 log('步骤 5/5：HTTP 冒烟');

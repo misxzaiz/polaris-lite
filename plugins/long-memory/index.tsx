@@ -12,20 +12,39 @@ import './panel.css';
 
 /* ---------------- 类型 ---------------- */
 
+type MemoryKind = 'fact' | 'config' | 'event' | 'secret';
+
 interface MemoryItem {
   id: string;
   text: string;
-  kind: 'fact' | 'config';
+  kind: MemoryKind;
+  pinned?: boolean;
   reason?: string;
   createdAt?: number;
   updatedAt?: number;
+  expiresAt?: number;
 }
 
 interface MemorySettings {
   enabled: boolean;
   injectLimit: number;
+  summaryOn: boolean;
+  reflectOn: boolean;
+  summarizeModel: string;
   count: number;
+  pinned?: number;
+  secrets?: number;
+  events?: number;
+  summary?: { updatedAt?: number; chars?: number } | null;
+  compile?: { running?: boolean; lastError?: string };
 }
+
+const KIND_LABEL: Record<MemoryKind, string> = {
+  fact: '事实',
+  config: '配置',
+  event: '事件',
+  secret: '凭据',
+};
 
 /* ---------------- HTTP 薄封装 ---------------- */
 
@@ -66,7 +85,8 @@ export function LongMemoryPanel(): JSX.Element {
   const [, force] = useReactReducer((x: number) => x + 1, 0);
   const [settings, setSettings] = useState<MemorySettings | null>(null);
   const [items, setItems] = useState<MemoryItem[]>([]);
-  const [filterKind, setFilterKind] = useState<'all' | 'fact' | 'config'>('all');
+  const [filterKind, setFilterKind] = useState<'all' | 'fact' | 'config' | 'event' | 'secret' | 'pinned'>('all');
+  const [compiling, setCompiling] = useState(false);
   const [q, setQ] = useState('');
   const [note, setNote] = useState('');
   const [newText, setNewText] = useState('');
@@ -137,6 +157,29 @@ export function LongMemoryPanel(): JSX.Element {
     }
   };
 
+  const togglePin = async (it: MemoryItem): Promise<void> => {
+    const r = await postJson<{ ok?: boolean; error?: string }>(`${SRV}/update`, { id: it.id, pinned: it.pinned !== true });
+    if (r?.ok) {
+      setNote(it.pinned === true ? '已取消置顶' : '已置顶：将永远注入对话上下文');
+      await reload();
+    } else {
+      setNote(`操作失败：${r?.error ?? '服务不可用'}`);
+    }
+  };
+
+  const recompile = async (): Promise<void> => {
+    setCompiling(true);
+    setNote('正在汇编记忆总览…');
+    const r = await postJson<{ ok?: boolean; chars?: number; error?: string; skipped?: string }>(`${SRV}/compile`, {});
+    setCompiling(false);
+    if (r?.ok) {
+      setNote(`总览已更新（${r.chars ?? 0} 字）`);
+    } else {
+      setNote(`汇编未执行：${r?.error || r?.skipped || '服务不可用'}`);
+    }
+    await reload();
+  };
+
   const clearAll = async (): Promise<void> => {
     const r = await postJson<{ ok?: boolean; cleared?: number }>(`${SRV}/clear`, {});
     setConfirmClear(false);
@@ -154,10 +197,12 @@ export function LongMemoryPanel(): JSX.Element {
     URL.revokeObjectURL(url);
   };
 
-  const shown = items.filter((it) =>
-    (filterKind === 'all' || it.kind === filterKind) &&
-    (!q || it.text.toLowerCase().includes(q.toLowerCase()) || String(it.reason ?? '').toLowerCase().includes(q.toLowerCase())),
-  );
+  const shown = items.filter((it) => {
+    const kindOk = filterKind === 'all'
+      || (filterKind === 'pinned' ? it.pinned === true : it.kind === filterKind);
+    return kindOk &&
+      (!q || it.text.toLowerCase().includes(q.toLowerCase()) || String(it.reason ?? '').toLowerCase().includes(q.toLowerCase()));
+  });
 
   return (
     <div className="lm-panel">
@@ -175,11 +220,26 @@ export function LongMemoryPanel(): JSX.Element {
           <span className="lm-head-title">长期记忆</span>
           <span className="lm-head-sub">
             {settings === null ? '加载中…' : settings.enabled
-              ? `已开启 · ${settings.count} 条（本实例）`
+              ? `已开启 · ${settings.count} 条${settings.pinned ? ` · 置顶 ${settings.pinned}` : ''}${settings.secrets ? ` · 凭据 ${settings.secrets}（不注入）` : ''}`
               : `已关闭 · ${settings.count} 条保留`}
           </span>
+          {settings?.enabled && (
+            <span className="lm-head-sub">
+              {settings.summary
+                ? `总览 ${settings.summary.chars ?? 0} 字 · ${fmtTime(settings.summary.updatedAt)}`
+                : '总览未生成（攒批自动汇编）'}
+              {settings.compile?.lastError ? ' · 汇编异常（回落原文注入）' : ''}
+            </span>
+          )}
         </div>
-        <button type="button" className="lm-btn" onClick={() => void reload()} title="重新加载">刷新</button>
+        <div className="lm-head-acts">
+          {settings?.enabled && (
+            <button type="button" className="lm-btn lm-btn-ghost" disabled={compiling} onClick={() => void recompile()} title="重新汇编记忆总览（注入用的摘要文档）">
+              {compiling ? '汇编中…' : '汇编'}
+            </button>
+          )}
+          <button type="button" className="lm-btn" onClick={() => void reload()} title="重新加载">刷新</button>
+        </div>
       </div>
 
       <div className="lm-add">
@@ -196,8 +256,11 @@ export function LongMemoryPanel(): JSX.Element {
       <div className="lm-toolbar">
         <select className="lm-select" value={filterKind} onChange={(e) => setFilterKind(e.target.value as typeof filterKind)} aria-label="筛选类型">
           <option value="all">全部类型</option>
+          <option value="pinned">置顶要求</option>
           <option value="fact">对话事实</option>
           <option value="config">配置偏好</option>
+          <option value="event">事件快照</option>
+          <option value="secret">凭据（不注入）</option>
         </select>
         <input className="lm-search" value={q} placeholder="搜索记忆…" onChange={(e) => setQ(e.target.value)} />
         <span className="lm-count">{shown.length} 条</span>
@@ -232,9 +295,15 @@ export function LongMemoryPanel(): JSX.Element {
               onClick={() => { if (editingId !== it.id) setOpenId(openId === it.id ? null : it.id); }}
               onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { if (editingId !== it.id) { setOpenId(openId === it.id ? null : it.id); e.preventDefault(); } } }}
             >
-              <span className={`lm-item-kind ${it.kind}`} title={it.kind === 'config' ? '配置偏好' : '对话事实'}>
-                {it.kind === 'config' ? '配置' : '事实'}
+              <span className={`lm-item-kind ${it.kind}`} title={KIND_LABEL[it.kind]}>
+                {KIND_LABEL[it.kind]}
               </span>
+              {it.pinned === true && (
+                <svg className="lm-item-pin" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                  <title>置顶：用户强调的要求，永远注入</title>
+                  <path d="M12 3v10m0 0l4-4m-4 4L8 9M5 17h14M12 17v4" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
+                </svg>
+              )}
               {editingId === it.id ? (
                 <>
                   <input
@@ -260,7 +329,12 @@ export function LongMemoryPanel(): JSX.Element {
                 <div className="lm-detail-meta">
                   {it.reason && <div className="lm-detail-reason"><b>理由：</b>{it.reason}</div>}
                   <div className="lm-detail-time">记录于 {fmtTime(it.createdAt)}{it.updatedAt ? ` · 更新于 ${fmtTime(it.updatedAt)}` : ''}</div>
+                  {it.kind === 'event' && it.expiresAt && (
+                    <div className="lm-detail-time">{it.expiresAt < Date.now() ? '已过期（不再注入，recall 仍可见）' : `过期时间 ${fmtTime(it.expiresAt)}（之后不再注入）`}</div>
+                  )}
+                  {it.kind === 'secret' && <div className="lm-detail-time">凭据类：永不注入对话上下文</div>}
                   <div className="lm-detail-acts">
+                    <button type="button" className="lm-btn" onClick={() => void togglePin(it)} title={it.pinned === true ? '取消置顶' : '置顶：永远注入'}>{it.pinned === true ? '取顶' : '置顶'}</button>
                     <button type="button" className="lm-btn" onClick={() => { setEditingId(it.id); setEditDraft(it.text); }} title="编辑">改</button>
                     <button type="button" className="lm-btn lm-btn-danger" onClick={() => void delItem(it.id)} title="删除">删</button>
                   </div>

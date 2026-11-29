@@ -688,6 +688,7 @@ function syncUserMessage(run, prompt, createdAt, userId) {
     const { sessionId, assistantId } = run;
     const signal = run.controller.signal;
     let turn = 0; // try 块外声明：catch/finally 的 syncTurnToSession 也要引用
+    let finalAssistantText = ''; // 本 run 最终正文（空回复自愈后）；会话结束反思用
     try {
       fireHook('session-start', { sessionId });
       // 工具表：start 时已装配 run.toolDefs（静态表 + MCP 聚合补入）；此处兜底重建
@@ -785,7 +786,32 @@ function syncUserMessage(run, prompt, createdAt, userId) {
         // 无工具调用：正文收敛
         if (result.finishReason !== 'tool_calls' || result.toolCalls.length === 0) {
           toolOnlyStreak = 0;
-          run.shadow.push({ role: 'assistant', content: result.text });
+          // ---- 空回复自愈（2026-11-29，plans/long-memory-v2-plan.md §9.3）----
+          // 9826 近 24h 实测 9 例空回复：工具跑完模型直接停、不写正文，用户对着空气等。
+          // 收敛分支正文为空且本轮动过工具 → 追加一轮「无工具强制续答」拿真回答；
+          // length 截断不在此处理（下方 auto-continue 已有自己的空正文引导）。
+          // 续答仍空才落兜底说明。仅在失败路径多花一次调用，正常路径零开销。
+          let finalText = result.text;
+          if (!String(result.text ?? '').trim() && totalToolCalls > 0 && result.finishReason !== 'length') {
+            try {
+              run.shadow.push({
+                role: 'user',
+                content: '（系统：工具已执行完毕，但上一条响应没有给用户任何正文。请立即直接用一段话向用户报告结果/结论/当前状态，不要再调用工具。）',
+              });
+              const heal = await engineTurn(run, { messages: run.shadow, tools: [], signal });
+              finalText = String(heal?.text ?? '');
+              if (finalText.trim()) {
+                emitEvent(run, 'message.delta', { sessionId, messageId: assistantId, delta: finalText });
+                emitEvent(run, 'message.continued', { sessionId, messageId: assistantId, attempt: 1, max: 1, reason: 'empty-text-heal' });
+              }
+            } catch { /* 自愈失败：走兜底说明 */ }
+            if (!finalText.trim()) {
+              finalText = '（本轮工具已执行完成，但 AI 未生成正文总结。输入「继续」可让我汇报结果。）';
+              emitEvent(run, 'message.delta', { sessionId, messageId: assistantId, delta: finalText });
+            }
+          }
+          finalAssistantText = finalText;
+          run.shadow.push({ role: 'assistant', content: finalText });
           if (result.finishReason === 'length') {
             const reason = result.partialToolCalls > 0 ? 'tool-truncated' : (result.text.trim() ? 'text-truncated' : 'reasoning-exhausted');
             if (autoContinueLeft > 0) {
@@ -1000,6 +1026,15 @@ function syncUserMessage(run, prompt, createdAt, userId) {
       emitEvent(run, 'loop.done', { sessionId, messageId: assistantId, turns: turn });
       emitRunDone(run, { finishReason: 'stop' });
       syncTurnToSession(run, turn);
+      // 会话结束反思（批次 C，plans/long-memory-v2-plan.md §9）：long-memory 插件的
+      // 批量抽取（开关/冷却/守门都在插件内部）。fire-and-forget：绝不阻塞 run 收尾。
+      try {
+        const lmService = registry?.getService?.('long-memory');
+        if (typeof lmService?.reflect === 'function' && finalAssistantText.trim()) {
+          Promise.resolve(lmService.reflect({ userText: run.userPrompt, assistantText: finalAssistantText }))
+            .catch(() => { /* 反思失败静默 */ });
+        }
+      } catch { /* 反思不可用：跳过 */ }
     } catch (err) {
       if (signal.aborted) {
         emitRunDone(run, { interrupted: true });
@@ -1175,9 +1210,10 @@ function syncUserMessage(run, prompt, createdAt, userId) {
     // 长期记忆（long-memory 插件提供，经 service 表取全局注入段）：
     // 排在自定义指令之后（顺序：内置纪律 → 用户指令 → 记忆段）。开关关闭/无记忆
     // 时 service 返回 null，静默跳过——插件未装/禁用均无感知，与 system-prompt 同款。
+    // prompt 作 hint 传入（v2.1 auto-recall）：插件按本轮消息关键词扫描相关条目附注入。
     try {
       const lmService = registry?.getService?.('long-memory');
-      const lm = lmService?.get?.();
+      const lm = lmService?.get?.(prompt);
       if (typeof lm === 'string' && lm.trim()) {
         sysParts.push(`\n\n${lm.trim()}`);
       }
@@ -1207,6 +1243,7 @@ function syncUserMessage(run, prompt, createdAt, userId) {
       shadow.push({ role: 'user', content: prompt });
     }
     run.shadow = shadow;
+    run.userPrompt = String(prompt ?? ''); // 留给会话结束反思（long-memory service.reflect）
     // 留档供下一 run 延续（同会话 shadow 跨 run 不断档）；LRU 上限防常驻泄漏
     sessionShadows.delete(run.sessionId);
     sessionShadows.set(run.sessionId, shadow);

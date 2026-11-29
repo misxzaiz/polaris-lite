@@ -403,6 +403,37 @@ export async function sendUserMessage(text: string, attachments?: Attachment[]):
       return;
     }
   } catch { /* 钩子桥未装：正常发送 */ }
+
+  // 上下文 = 本次提问之前的全部消息（排除工具卡；blocks 模式的 assistant 文本取块拼接）。
+  // 协议上下文由 agent-loop 的 shadow transcript 自持，此处只喂可见文本。
+  const history = store.sessions
+    .find((s) => s.id === sid)
+    ?.messages.filter((m) => !m.streaming && !isToolCard(m) && (m.role === 'user' || m.role === 'assistant'))
+    .map((m) => ({
+      role: m.role,
+      content: hasBlocks(m)
+        ? m.blocks.filter((b) => b.type === 'text').map((b) => b.text).join('\n\n') || m.content
+        : m.content,
+    }));
+
+  // 新消息即过期：本会话挂着的审批（块内/旧版独立卡）直接置为拒绝（Polaris 语义；loop 侧 120s 超时兜底）
+  store.expirePendingApprovals(sid);
+
+  // P0 回显修复：user 消息 id 前后端统一——前端生成、随 /start 传服务端，
+  // runner 落档复用同一 id。消灭「本地乐观渲染一条 + 服务端双写一条」的 id 撕裂。
+  // 发送延迟优化（2026-11-29）：乐观回显提到斜杠探测之前——用户消息先上屏，
+  // /name 技能探测（一次网络往返）不再挡回显；命中展开后回填气泡内容。
+  const userId = nextMsgId();
+  store.appendMessage(sid, {
+    id: userId,
+    role: 'user',
+    content: text,
+    createdAt: Date.now(),
+  } satisfies ChatMessage);
+
+  // 首条用户消息自动命名会话（title 仍是「新会话」才生效），随同一轮防抖 PUT 落盘
+  ensureAutoTitle(sid, text);
+
   // /name 斜杠技能展开由引擎声明的 features.slashSkills 决定：宿主侧技能体系
   // （read_skill）不存在的引擎应显式关掉该能力，原文直发让引擎自己的技能机制处理。
   // 这里不认识任何具体引擎 id。
@@ -422,38 +453,12 @@ export async function sendUserMessage(text: string, attachments?: Attachment[]):
           effectiveText = args
             ? `请按技能「${skillName}」执行（参数：${args}）。先用 read_skill 读取该技能全文再遵循执行。`
             : `请按技能「${skillName}」执行。先用 read_skill 读取该技能全文再遵循执行。`;
+          // 气泡显示实际发送内容（原文直发时 update 是无害空转）
+          store.updateMessage(sid, userId, { content: effectiveText });
         }
       }
     } catch { /* 探测失败：原文直发 */ }
   }
-
-  // 上下文 = 本次提问之前的全部消息（排除工具卡；blocks 模式的 assistant 文本取块拼接）。
-  // 协议上下文由 agent-loop 的 shadow transcript 自持，此处只喂可见文本。
-  const history = store.sessions
-    .find((s) => s.id === sid)
-    ?.messages.filter((m) => !m.streaming && !isToolCard(m) && (m.role === 'user' || m.role === 'assistant'))
-    .map((m) => ({
-      role: m.role,
-      content: hasBlocks(m)
-        ? m.blocks.filter((b) => b.type === 'text').map((b) => b.text).join('\n\n') || m.content
-        : m.content,
-    }));
-
-  // 新消息即过期：本会话挂着的审批（块内/旧版独立卡）直接置为拒绝（Polaris 语义；loop 侧 120s 超时兜底）
-  store.expirePendingApprovals(sid);
-
-  // P0 回显修复：user 消息 id 前后端统一——前端生成、随 /start 传服务端，
-  // runner 落档复用同一 id。消灭「本地乐观渲染一条 + 服务端双写一条」的 id 撕裂。
-  const userId = nextMsgId();
-  store.appendMessage(sid, {
-    id: userId,
-    role: 'user',
-    content: text,
-    createdAt: Date.now(),
-  } satisfies ChatMessage);
-
-  // 首条用户消息自动命名会话（title 仍是「新会话」才生效），随同一轮防抖 PUT 落盘
-  ensureAutoTitle(sid, text);
 
   const assistantId = nextMsgId();
 

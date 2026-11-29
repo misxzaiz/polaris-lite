@@ -354,3 +354,34 @@
     min-height: 32px;
   }
 }
+
+/* ---- v2.1：汇编按钮组 / 置顶标记 / 新 kind 配色 ---- */
+.lm-head-acts {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  flex-shrink: 0;
+}
+
+.lm-item-pin {
+  flex-shrink: 0;
+  font-size: 11px;
+  line-height: 1;
+}
+
+.lm-item-kind.event {
+  border-color: var(--plite-warn, #d90);
+  color: var(--plite-warn, #d90);
+}
+
+.lm-item-kind.secret {
+  border-color: var(--plite-danger, #e33);
+  color: var(--plite-danger, #e33);
+}
+
+.lm-item-pin {
+  width: 13px;
+  height: 13px;
+  flex-shrink: 0;
+  color: var(--plite-accent, #66f);
+}
