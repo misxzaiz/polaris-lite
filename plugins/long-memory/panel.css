@@ -385,3 +385,157 @@
   flex-shrink: 0;
   color: var(--plite-accent, #66f);
 }
+
+/* ---- AI 中枢可见性卡片（总览/配置/体检/流水）：折叠卡，mobile-first ---- */
+.lm-card {
+  border: 1px solid var(--plite-border, #ddd);
+  border-radius: 10px;
+  flex-shrink: 0;
+  overflow: hidden;
+  background: var(--plite-bg-subtle, transparent);
+}
+
+.lm-card-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 9px 12px;
+  border: none;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  text-align: left;
+}
+
+.lm-card-meta {
+  flex: 1;
+  font-size: 11px;
+  font-weight: 400;
+  color: var(--plite-fg-muted, #888);
+  text-align: right;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.lm-card-caret {
+  width: 14px;
+  height: 14px;
+  flex-shrink: 0;
+  transition: transform 0.15s;
+}
+
+.lm-card-caret.open {
+  transform: rotate(90deg);
+}
+
+.lm-card-body {
+  padding: 0 12px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.lm-card-acts {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+
+/* 总览/体检正文 */
+.lm-doc {
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-size: 12px;
+  line-height: 1.6;
+  background: var(--plite-bg-muted, #f6f6f6);
+  border-radius: 8px;
+  padding: 8px 10px;
+  max-height: 40vh;
+  overflow: auto;
+}
+
+.lm-doc-plain {
+  max-height: 50vh;
+}
+
+.lm-doc-edit {
+  width: 100%;
+  font: inherit;
+  font-size: 12px;
+  line-height: 1.6;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--plite-border, #ccc);
+  background: var(--plite-bg, #fff);
+  color: inherit;
+  resize: vertical;
+}
+
+/* 配置行 */
+.lm-cfg-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 13px;
+}
+
+.lm-cfg-input {
+  width: 160px;
+  font: inherit;
+  font-size: 13px;
+  padding: 5px 8px;
+  border-radius: 8px;
+  border: 1px solid var(--plite-border, #ccc);
+  background: var(--plite-bg, #fff);
+  color: inherit;
+}
+
+/* 层徽标（条目当前所处注入层） */
+.lm-layer-badge {
+  font-size: 10px;
+  padding: 1px 6px;
+  border-radius: 99px;
+  background: var(--plite-accent-bg, #eef);
+  color: var(--plite-accent, #66f);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.lm-layer-badge.off {
+  background: var(--plite-bg-muted, #eee);
+  color: var(--plite-fg-muted, #999);
+}
+
+/* 编译流水 */
+.lm-history {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.lm-history-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+}
+
+.lm-history-time {
+  color: var(--plite-fg-muted, #999);
+  font-size: 11px;
+  flex-shrink: 0;
+}
+
+.lm-history-trigger {
+  flex-shrink: 0;
+  color: var(--plite-fg-muted, #888);
+}
+
+.lm-history-result.ok { color: var(--plite-success, #1a7f37); }
+.lm-history-result.err { color: var(--plite-danger, #c0392b); }
