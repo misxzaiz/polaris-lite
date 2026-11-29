@@ -1502,3 +1502,26 @@
   .scroll-pill { bottom: 10px; }
   .to-top { right: 12px; bottom: 10px; }
 }
+
+/* ---------- 内嵌面板（open_panel 通用化，2026-11-29） ---------- */
+/* 右侧面板组件按 320px 栏宽设计，消息流宽度不同：外层限宽滚动防横向溢出 */
+.tc-embedded-panel {
+  margin: 8px 0;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  overflow: hidden;
+  background: var(--bg, #fff);
+}
+.tc-embedded-panel-title {
+  padding: 6px 12px;
+  font-size: 12px;
+  color: var(--fg-muted, #888);
+  border-bottom: 1px solid var(--border);
+  background: var(--bg-muted, #fafafa);
+}
+.tc-embedded-panel-body {
+  max-height: 560px;
+  overflow: auto;
+  /* 面板本体多数自适应宽度；超宽内容横向滚动而不是撑破气泡 */
+  overflow-x: auto;
+}

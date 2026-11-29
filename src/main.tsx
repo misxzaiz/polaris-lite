@@ -65,6 +65,14 @@ async function bootstrap(): Promise<void> {
     '/grants.json',
     (plugin, policy) => host.registerPlugin(plugin, policy),
   );
+  // 2.5 宿主组件解析桥（open_panel 通用化）：把 (pluginId, componentName) → 组件
+  //     的查表函数挂到 window（数据源=runtimeComponents，内外部插件面板同源）。
+  //     chat-lite 的 ArtifactSlot 兜底渲染经此通道把任意右侧面板内嵌进对话流。
+  //     必须在插件全部装配后挂（组件登记发生在 loadExternalPlugins 过程中），
+  //     消费侧按调用时查表，晚挂不影响已渲染消息。
+  (window as unknown as Record<string, unknown>).__PLITE_HOST_COMPONENT_RESOLVER__ =
+    (pluginId: string, componentName: string) => getRuntimeComponent(pluginId, componentName);
+
   if (failed.length) {
     console.warn('[polaris-lite] some plugins failed to load:', failed);
     showBootNotice(t('boot.pluginLoadFailed'), failed.map((f) => `${f.id}（${f.error}）`));

@@ -74,8 +74,14 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
  边界必须宿主持有：插件互相不可见、崩溃隔离恰是宿主职责；消息级/工具卡级边界
  留在 chat-lite 插件内（MessageBoundary 已有、CardBoundary 新增）。CORE_BUDGET
  5385 → 5460。
+ * 2026-11-29 · 宿主组件解析桥（open_panel 通用化）：main.tsx 把
+ * getRuntimeComponent（(pluginId, componentName) → 面板组件 查表）挂到 window
+ * 通道 __PLITE_HOST_COMPONENT_RESOLVER__——chat-lite 的 ArtifactSlot 兜底渲染
+ * 经此把任意右侧面板内嵌进对话流（open_panel 工具随 panels.json 支持全部面板）。
+ * 宿主只多一个 8 行的桥接点（查表函数本就是宿主核心能力），业务渲染全在插件侧。
+ * CORE_BUDGET 5460 → 5475。
  */
-const CORE_BUDGET = 5460;
+const CORE_BUDGET = 5475;
 
 /** 计入预算的根（src/ + server/） */
 const SCOPES = ['src', 'server'];

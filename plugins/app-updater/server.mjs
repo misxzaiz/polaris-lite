@@ -24,12 +24,39 @@
  *   GET /api/app-updater/version → { sha, subject, time } | { sha: null }
  */
 import { existsSync, readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
-import { registerOpenPanelTool } from './tool.mjs';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { registerOpenPanelTool, setPanelIndexReader } from './tool.mjs';
+
+/** panels.json 的候选位置（public 与 dist 各一份；与 registry.json 的读取惯例一致）。
+ *  构建期由 build-plugins.mjs 生成：全部启用插件的 panel 槽贡献。 */
+const PANEL_INDEX_CANDIDATES = [
+  resolve(dirname(fileURLToPath(import.meta.url)), '../../public/plugins/panels.json'),
+  resolve(dirname(fileURLToPath(import.meta.url)), '../../dist/plugins/panels.json'),
+];
+
+/** 读面板索引：{ '<panelId>': '<title>' }。文件缺失（旧产物未重建）时回退仅版本面板。 */
+function readPanelIndex() {
+  for (const file of PANEL_INDEX_CANDIDATES) {
+    if (!existsSync(file)) continue;
+    try {
+      const parsed = JSON.parse(readFileSync(file, 'utf8'));
+      const out = {};
+      for (const p of parsed?.panels ?? []) {
+        if (p && typeof p.id === 'string' && typeof p.title === 'string') out[p.id] = p.title;
+      }
+      if (Object.keys(out).length) return out;
+    } catch { /* 坏文件回退下一份 */ }
+  }
+  return { 'app-updater.version': '版本面板' };
+}
 
 export function createServerPart(options = {}) {
-  // AI 工具面：open_panel（把版本面板内嵌进对话；详见 tool.mjs 注释）
-  if (options.registry) registerOpenPanelTool(options.registry);
+  // AI 工具面：open_panel（把面板内嵌进对话；2026-11-29 起支持全部右侧面板，详见 tool.mjs）
+  if (options.registry) {
+    setPanelIndexReader(readPanelIndex);
+    registerOpenPanelTool(options.registry);
+  }
 
   const getSession = options.getSession;
   const dataDir = resolve(options.dataDir ?? '.polaris-lite');

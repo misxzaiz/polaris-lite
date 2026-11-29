@@ -76,6 +76,12 @@ export const CHANNEL_INTERACTIVE_RESPOND = '__PLITE_INTERACTIVE_RESPOND__';
 /** 产物渲染器注册表：产物插件登记 rendererType → 组件，chat-lite BlockGroup 查表渲染 */
 export const CHANNEL_ARTIFACT_RENDERERS = '__PLITE_ARTIFACT_RENDERERS__';
 
+/** 宿主组件解析桥（2026-11-29 open_panel 通用化）：宿主 main.tsx 装配时挂上
+ *  (pluginId, componentName) → React 组件 的查表函数（数据源=runtimeComponents，
+ *  内部/外部插件面板同源）。chat-lite 的 ArtifactSlot 兜底渲染用它把任意
+ *  右侧面板组件内嵌进对话流——插件无需各自登记 artifact 渲染器。 */
+export const CHANNEL_HOST_COMPONENT_RESOLVER = '__PLITE_HOST_COMPONENT_RESOLVER__';
+
 /** 产物型工具名登记表（Set<string>）：产物插件在 setup 时把「会产生 artifact 的工具名」
  *  加进来；chat-lite 折叠过程块时据此判断该组是否平铺（不写死 render/browser/…）。
  *  第二个产物插件起零改 chat-lite。 */

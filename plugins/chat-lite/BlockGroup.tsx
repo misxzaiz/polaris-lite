@@ -14,7 +14,7 @@
  */
 import { Component } from 'react';
 import { Fragment, useEffect, useState } from 'react';
-import { CHANNEL_ARTIFACT_RENDERERS, CHANNEL_ARTIFACT_TOOL_NAMES } from '@sdk';
+import { CHANNEL_ARTIFACT_RENDERERS, CHANNEL_ARTIFACT_TOOL_NAMES, CHANNEL_HOST_COMPONENT_RESOLVER } from '@sdk';
 import { Markdown } from './markdown';
 import type { AsstBlock, ArtifactCardData, ToolCardData, ToolCardMessage } from './store';
 import { ToolCard } from './ToolCard';
@@ -343,12 +343,37 @@ function ArtifactSlot({ card }: { card: ArtifactCardData }): React.ReactNode {
     | Record<string, ArtifactRenderer>
     | undefined;
   const Renderer = card.rendererType ? registry?.[card.rendererType] : undefined;
-  if (!Renderer) {
-    return (
-      <div className="tc-text" data-testid={`af-missing-${card.rendererType}`}>
-        产物「{card.title}」的渲染插件未启用（{card.rendererType}）
-      </div>
-    );
+  if (Renderer) return <Renderer callId={card.callId} title={card.title} data={card.data} />;
+
+  // 通用面板兜底（2026-11-29 open_panel 通用化）：rendererType 形如
+  // `<pluginId>.<component>`（panels.json 的面板 id）时，经宿主组件解析桥取右侧
+  // 面板本体组件渲染在消息流里——面板插件无需各自登记 artifact 渲染器。
+  // 分隔符约定：组件名是 PascalCase，取最后一个 '.' 前后拆 pluginId/component，
+  // 兼容插件 id 本身含 '.' 的情况。
+  const hostResolver = (window as unknown as Record<string, unknown>)[CHANNEL_HOST_COMPONENT_RESOLVER] as
+    | ((pluginId: string, component: string) => React.ComponentType | undefined)
+    | undefined;
+  const rt = card.rendererType ?? '';
+  const dot = rt.lastIndexOf('.');
+  if (hostResolver && dot > 0) {
+    const pluginId = rt.slice(0, dot);
+    const component = rt.slice(dot + 1);
+    const PanelComp = hostResolver(pluginId, component);
+    if (PanelComp) {
+      return (
+        <div className="tc-embedded-panel" data-panel={rt}>
+          <div className="tc-embedded-panel-title">{card.title}</div>
+          <div className="tc-embedded-panel-body">
+            <PanelComp />
+          </div>
+        </div>
+      );
+    }
   }
-  return <Renderer callId={card.callId} title={card.title} data={card.data} />;
+
+  return (
+    <div className="tc-text" data-testid={`af-missing-${card.rendererType}`}>
+      产物「{card.title}」的渲染插件未启用（{card.rendererType}）
+    </div>
+  );
 }

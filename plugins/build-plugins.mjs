@@ -794,6 +794,40 @@ function writeRegistry(entries) {
     if (!existsSync(target)) fail(`registry 指向的文件不存在：${entry.module}`);
   }
   ok(`registry.json（${readBack.plugins.length} 个插件）回读校验通过`);
+
+}
+/**
+ * 面板索引：把 panel 槽贡献落盘为 public/plugins/panels.json。
+ *
+ * 消费方（2026-11-29 open_panel 通用化）：app-updater 的 open_panel 工具读它
+ * 动态生成面板清单（AI 不再依赖硬编码白名单）；前端 ArtifactSlot 的兜底
+ * 渲染按 `pluginId:component` 解析组件。构建期已经在校验 slots（order 唯一、
+ * panel 槽有 title），这里只是把同一份解析结果落盘，零增量校验成本。
+ *
+ * 形状：{ panels: [{ id: "<pluginId>.<component>", pluginId, component, title, order }] }
+ * id 采用 `<pluginId>.<component>` 形式与 viewRegistry 的 viewType 约定对齐（防撞名）。
+ */
+function writePanelIndex(manifests) {
+  const enabledNow = (p) => p.enabled !== false && EXISTING_ENABLED.get(p.id) !== false;
+  const panels = [];
+  for (const p of plugins) {
+    if (!enabledNow(p)) continue;
+    for (const s of manifests.get(p.id).slots) {
+      if (s.slot !== 'panel' || !s.component) continue;
+      panels.push({
+        id: `${p.id}.${s.component}`,
+        pluginId: p.id,
+        component: s.component,
+        title: s.title ?? p.id,
+        order: s.order ?? 0,
+      });
+    }
+  }
+  panels.sort((a, b) => a.order - b.order);
+  const file = resolve(hostPublic, 'panels.json');
+  writeFileSync(file, `${JSON.stringify({ panels }, null, 2)}
+`);
+  ok(`panels.json（${panels.length} 个面板）已生成`);
 }
 
 // ============================================================================
@@ -819,6 +853,7 @@ try {
   publishSharedAssets();
   pruneStale();
   writeRegistry(entries);
+  writePanelIndex(manifests);
 
   console.log('\n构建完成：public/plugins/');
 } catch (err) {
