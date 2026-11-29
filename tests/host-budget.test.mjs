@@ -35,6 +35,9 @@
  *   attachments 元数据（name/mime/size/thumb，MsgAttachmentMeta，+14 行）。
  *   这是「引擎→编排→对话 UI」的事实消息协议字段，属核心契约层职责，插件化
  *   反而要抄类型。CORE_BUDGET 5345 → 5490。
+ *   2026-11-29 · 主题幽灵令牌修复（629a6eb）：plite-tokens.css 补 16 个 --plite-*
+ *   别名（22 行），清面板硬编码色——别名落点是核心 tokens 文件，属其职责。
+ *   当次提交未跑预算门禁漏登记，此处补记。CORE_BUDGET 5490 → 5510。
  */
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -85,7 +88,7 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
  * 宿主只多一个 8 行的桥接点（查表函数本就是宿主核心能力），业务渲染全在插件侧。
  * CORE_BUDGET 5460 → 5475。
  */
-const CORE_BUDGET = 5490;
+const CORE_BUDGET = 5510;
 
 /** 计入预算的根（src/ + server/） */
 const SCOPES = ['src', 'server'];

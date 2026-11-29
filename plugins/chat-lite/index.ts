@@ -537,6 +537,8 @@ export async function sendUserMessage(text: string, attachments?: Attachment[]):
 
   // ---- 服务端编排优先（B1）：仅支持工具编排的引擎走 /api/agent/start；
   // 不支持的引擎（如 CLI 自持工具的引擎）直接走 cap.ai.chat，由核心分派器路由。 ----
+  // 直连通道的附件兜底说明（回落路径填充；无附件或 runner 接管时为空）
+  let fallbackNote = '';
   if (toolCapable) {
     const runnerStarted = await startRunnerRun({
       sessionId: sid,
@@ -562,8 +564,36 @@ export async function sendUserMessage(text: string, attachments?: Attachment[]):
       markRunnerOwned(sid);
       return; // 事件经 SSE → setRunnerConsumer 消费；本端不重复派发
     }
-    // runner 拒发（并发满/引擎无服务端适配器/无供应商）：回落引擎直连通道，
-    // 由引擎自身给出用户可见的错误或降级对话——不静默丢消息。
+    // runner 拒发（体超限/并发满/暂不可达）：回落引擎直连通道。
+    // 附件兜底（2026-11-29 事故修复）：runner 通道才有 persistAttachments 落盘，
+    // 回落直连的轮次若不做兜底，附件只留在浏览器内存——vision=false 模型直接丢弃，
+    // 模型对「用户发过文件」一无所知。回落前先落盘收件箱并把路径注入 prompt，
+    // 同时用 notice 块把降级事实告诉用户（此前整条链路零提示）。
+    if (hasAttachments && attachments) {
+      try {
+        const resp = await fetch(`${SRV.agent}/attachments/persist`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          credentials: 'include',
+          body: JSON.stringify({ sessionId: sid, attachments: attachments.slice(0, 10) }),
+        });
+        const j = (await resp.json().catch(() => null)) as { ok?: boolean; files?: { abs?: string; mime?: string; size?: number }[] } | null;
+        const files = (resp.ok && Array.isArray(j?.files) ? j!.files! : []).filter((f) => typeof f.abs === 'string' && f.abs);
+        if (files.length > 0) {
+          fallbackNote = '\n\n' + [
+            '[附件说明] 本轮未走服务端编排（runner 拒发，回落直连），附件已直接保存到电脑收件箱：',
+            ...files.map((f) => `- ${f.abs}（${f.mime || '未知类型'}，${f.size ?? 0} 字节）`),
+            '说明：本通道没有工具可用。若你能接收图片输入，附件图片已随消息一并发给你；否则请明确告知用户文件已保存及位置，并建议切回编排引擎后用 look 工具识别。',
+          ].join('\n');
+        }
+      } catch { /* 兜底落盘失败：继续直连，notice 告知用户 */ }
+      store.appendAssistantBlock(sid, assistantId, {
+        type: 'notice',
+        text: fallbackNote
+          ? '[附件兜底] 本轮未走编排通道（runner 拒发）：附件已保存到收件箱，路径已注入本轮上下文；直连通道无工具，模型可能无法直接查看图片。'
+          : '[附件兜底] 本轮未走编排通道，且附件保存失败——模型本轮大概率收不到附件，建议稍后重发。',
+      } as never);
+    }
   }
 
   await api.dispatch({
@@ -572,7 +602,8 @@ export async function sendUserMessage(text: string, attachments?: Attachment[]):
     payload: {
       sessionId: sid,
       messageId: assistantId,
-      prompt: effectiveText,
+      // 附件兜底说明并入 prompt（只影响模型输入；气泡仍显示用户原文）
+      prompt: effectiveText + fallbackNote,
       history,
       // 引擎选择：核心分派器按 engineId 路由到 cap.ai.chat.<id>；option 由引擎自行解释
       ...(engineId ? { engineId } : {}),

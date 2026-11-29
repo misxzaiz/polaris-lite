@@ -60,7 +60,10 @@ function TypeIcon({ name }: { name: string }) {
 export function MediaInboxPanel() {
   const [files, setFiles] = useState<InboxFile[]>([]);
   const [totalBytes, setTotalBytes] = useState(0);
+  const [count, setCount] = useState(0);
+  const [hasMore, setHasMore] = useState(false);
   const [loading, setLoading] = useState(true);
+  const [loadingMore, setLoadingMore] = useState(false);
   const [err, setErr] = useState('');
   const [preview, setPreview] = useState<{ rel: string; kind: 'image' | 'text'; text?: string; truncated?: boolean } | null>(null);
   const [confirmPurge, setConfirmPurge] = useState(false);
@@ -97,15 +100,18 @@ export function MediaInboxPanel() {
     return () => { window.removeEventListener('popstate', onPop); window.removeEventListener('keydown', onKey); };
   }, [closePreview]);
 
+  // 首页（最新 50 条）。分页清单由服务端 slice，移动端流量友好。
   const refresh = useCallback(async () => {
     setLoading(true);
     setErr('');
     try {
-      const r = await fetch('/api/media-inbox/list', { credentials: 'include' });
+      const r = await fetch('/api/media-inbox/list?limit=50', { credentials: 'include' });
       if (!r.ok) throw new Error(`HTTP ${r.status}`);
       const j = await r.json();
       setFiles(Array.isArray(j.files) ? j.files : []);
       setTotalBytes(Number(j.totalBytes) || 0);
+      setCount(Number(j.count) || 0);
+      setHasMore(!!j.hasMore);
     } catch (e) {
       setErr(`加载失败：${(e as Error).message}`);
     } finally {
@@ -113,8 +119,25 @@ export function MediaInboxPanel() {
     }
   }, []);
 
-  useEffect(() => { void refresh(); }, [refresh]);
+  // 加载下一页（「加载更多」按钮，比无限滚动省心且可预期）
+  const loadMore = useCallback(async () => {
+    if (loadingMore || !hasMore) return;
+    setLoadingMore(true);
+    try {
+      const r = await fetch(`/api/media-inbox/list?offset=${files.length}&limit=50`, { credentials: 'include' });
+      if (!r.ok) throw new Error(`HTTP ${r.status}`);
+      const j = await r.json();
+      const next = Array.isArray(j.files) ? j.files : [];
+      setFiles((fs) => [...fs, ...next]);
+      setHasMore(!!j.hasMore);
+    } catch (e) {
+      setErr(`加载失败：${(e as Error).message}`);
+    } finally {
+      setLoadingMore(false);
+    }
+  }, [files.length, hasMore, loadingMore]);
 
+  // 删除后同步总数（本地移除，避免整页刷新）
   const del = useCallback(async (rel: string) => {
     if (busy) return;
     setBusy(true);
@@ -124,6 +147,7 @@ export function MediaInboxPanel() {
       });
       if (!r.ok) throw new Error(`HTTP ${r.status}`);
       setFiles((fs) => fs.filter((f) => f.rel !== rel));
+      setCount((c) => Math.max(0, c - 1));
       closePreview();
     } catch (e) {
       setErr(`删除失败：${(e as Error).message}`);
@@ -131,6 +155,8 @@ export function MediaInboxPanel() {
       setBusy(false);
     }
   }, [busy, closePreview]);
+
+  useEffect(() => { void refresh(); }, [refresh]);
 
   const purge = useCallback(async (days: number) => {
     if (busy) return;
@@ -177,9 +203,11 @@ export function MediaInboxPanel() {
     <div className="mi-panel" data-testid="media-inbox">
       <div className="mi-head">
         <div className="mi-stats">
-          <span>{files.length} 个文件</span>
+          <span>{count} 个文件</span>
           <span className="mi-dot">·</span>
           <span>{fmtBytes(totalBytes)}</span>
+          <span className="mi-dot">·</span>
+          <span>已载 {files.length}</span>
         </div>
         <div className="mi-actions">
           <button className="mi-btn" onClick={() => void refresh()} disabled={loading || busy}>刷新</button>
@@ -199,7 +227,7 @@ export function MediaInboxPanel() {
             <div key={f.rel} className="mi-card">
               <button className="mi-card-main" onClick={() => void openPreview(f)}>
                 {isImage(f.name) ? (
-                  <img className="mi-thumb" src={`/api/media-inbox/file?path=${encodeURIComponent(f.rel)}`} alt={f.name} loading="lazy" />
+                  <img className="mi-thumb" src={`/api/media-inbox/file?thumb=1&path=${encodeURIComponent(f.rel)}`} alt={f.name} loading="lazy" />
                 ) : (
                   <span className="mi-icon"><TypeIcon name={f.name} /></span>
                 )}
@@ -213,6 +241,15 @@ export function MediaInboxPanel() {
               </button>
             </div>
           ))}
+        </div>
+      )}
+
+      {/* 分页：加载更多（服务端 hasMore 决定） */}
+      {!loading && hasMore && (
+        <div className="mi-more">
+          <button className="mi-btn" onClick={() => void loadMore()} disabled={loadingMore || busy}>
+            {loadingMore ? '加载中…' : `加载更多（已载 ${files.length}/${count}）`}
+          </button>
         </div>
       )}
 

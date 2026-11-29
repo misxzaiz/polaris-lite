@@ -193,13 +193,15 @@ export function createServerPart(options = {}) {
     } catch { /* 徽标链路失败静默 */ }
   }
 
-  /** 本 run 的用户消息（start 时落一次；幂等） */
-    /** ---- P1 附件收件箱：附件落盘 dataDir/media/inbox/年-月/日/，AI 拿绝对路径用工具读 ----
+  /** ---- P1 附件收件箱：附件落盘 dataDir/media/inbox/年-月/日/，AI 拿绝对路径用工具读 ----
    *  设计（2026-11-29 定稿）：消息体不带 base64，只带 {name,path,mime} 引用；
-   *  永不自动清理（用户在面板/文件系统自行处理）。返回注入 prompt 的附件说明段。 */
-  function persistAttachments(run, attachments) {
-    if (!Array.isArray(attachments) || attachments.length === 0) return '';
-    const lines = [];
+   *  永不自动清理（用户在面板/文件系统自行处理）。
+   *  落盘逻辑两条链路共用（2026-11-30 事故修复）：runner /start（persistAttachments）
+   *  与直连兜底端点 /api/agent/attachments/persist（chat-lite 回落通道）——此前回落
+   *  直连的轮次附件完全不落盘，模型对收到的文件一无所知。 */
+  function saveAttachmentsToInbox(sessionId, attachments) {
+    const files = [];
+    if (!Array.isArray(attachments)) return files;
     for (const a of attachments.slice(0, 10)) {
       try {
         const rawName = String(a?.name ?? 'attachment');
@@ -226,15 +228,21 @@ export function createServerPart(options = {}) {
         const dotExt = ext ? '.' + ext : '';
         const file = join(dir, stem + '_' + sid + dotExt);
         writeFileSync(file, buf);
-        lines.push('- ' + file + '（' + (mime || '未知类型') + '，' + buf.length + ' 字节）');
+        files.push({ name: rawName, mime, size: buf.length, abs: file });
       } catch (e) {
-        audit({ op: 'attachment-save-fail', runId: run.id, error: String(e?.message ?? e).slice(0, 120) });
+        audit({ op: 'attachment-save-fail', sessionId: String(sessionId ?? ''), error: String(e?.message ?? e).slice(0, 120) });
       }
     }
-    if (lines.length === 0) return '';
+    return files;
+  }
+
+  /** runner 路径：落盘 + 生成注入 prompt 的附件说明段（AI 拿绝对路径用工具读） */
+  function persistAttachments(run, attachments) {
+    const files = saveAttachmentsToInbox(run.sessionId, attachments);
+    if (files.length === 0) return '';
     return [
       '本轮用户消息附带以下附件（已保存到电脑收件箱，永不自动删除）：',
-      ...lines,
+      ...files.map((f) => '- ' + f.abs + '（' + (f.mime || '未知类型') + '，' + f.size + ' 字节）'),
       '请按附件类型自行选用工具处理：图片→look 工具（传上面的绝对路径）；文本/代码→files 工具读（或把绝对路径交给 bash cat）；需要把文件展示给用户→push_media。处理完再回答用户。',
     ].join('\n');
   }
@@ -1397,6 +1405,11 @@ function syncUserMessage(run, prompt, createdAt, userId, attachments) {
     return b;
   }
 
+  // /start 与兜底落盘端点带附件 base64：客户端单图上限 20MB（base64 后 ~27MB），
+  // 默认 8MB 会把「大图 + 编排」整轮拒发——chat-lite 静默回落直连，附件全部丢失
+  // （2026-11-29 事故根因，实测 9MB body 即 400）。32MB 覆盖单图上限 + JSON 开销。
+  const START_BODY_LIMIT = 32 * 1024 * 1024;
+
   return async function agentRunner(req, res, next) {
     const [pathname] = (req.url ?? '').split('?');
     if (!pathname.startsWith('/api/agent/')) return next?.();
@@ -1406,10 +1419,30 @@ function syncUserMessage(run, prompt, createdAt, userId, attachments) {
     if (!session) return send(res, 401, { error: 'unauthorized', code: 'SESSION_REQUIRED' });
     if (hardOff) return send(res, 403, { error: 'agent runner disabled (PLITE_AGENT_RUNNER=0)', code: 'RUNNER_DISABLED' });
 
+    // ---- POST /api/agent/attachments/persist：直连兜底落盘（chat-lite 回落通道专用） ----
+    // runner 拒发（体超限/并发满/暂不可达）时，前端在回落直连前把附件落盘收件箱，
+    // 保证「至少保存到临时文件」不依赖通道。幂等性靠随机后缀（不重跑 /start 就不会重复）。
+    if (pathname === '/api/agent/attachments/persist' && req.method === 'POST') {
+      let body;
+      try { body = JSON.parse((await readBody(req, START_BODY_LIMIT)) || '{}'); }
+      catch (e) {
+        audit({ op: 'attachments-persist-reject', reason: String(e?.message ?? e).slice(0, 60) });
+        return send(res, 400, { error: 'bad json or payload too large', code: 'BAD_REQUEST' });
+      }
+      const files = saveAttachmentsToInbox(String(body.sessionId ?? ''), body?.attachments);
+      audit({ op: 'attachments-persist', sessionId: String(body.sessionId ?? ''), count: files.length, channel: 'fallback' });
+      return send(res, 200, { ok: true, files });
+    }
+
     // ---- POST /api/agent/start：发起/续跑编排 ----
     if (pathname === '/api/agent/start' && req.method === 'POST') {
       let body;
-      try { body = JSON.parse((await readBody(req)) || '{}'); } catch { return send(res, 400, { error: 'bad json', code: 'BAD_REQUEST' }); }
+      try { body = JSON.parse((await readBody(req, START_BODY_LIMIT)) || '{}'); }
+      catch (e) {
+        // 拒发留痕（2026-11-29 事故排查死角：拒发不进任何日志，只能靠客户端行为反推）
+        audit({ op: 'start-reject', reason: String(e?.message ?? e).slice(0, 60), code: 'BAD_REQUEST' });
+        return send(res, 400, { error: 'bad json', code: 'BAD_REQUEST' });
+      }
       const sessionId = String(body.sessionId ?? '');
       if (!ID_RE.test(sessionId)) return send(res, 400, { error: 'sessionId invalid', code: 'BAD_REQUEST' });
       const assistantId = String(body.messageId ?? `m-${Date.now().toString(36)}`);

@@ -5,8 +5,9 @@
  * 永不自动清理（设计如此，用户在面板自行处理）——本插件就是那个「面板」。
  *
  * 端点（cookie/本地 Bearer 门禁，与 image-push 同一纪律）：
- *   GET    /api/media-inbox/list            全量清单（递归扫 inbox 目录，含 size/mtime/rel）
- *   GET    /api/media-inbox/file?path=...   文件直出（图片缩略图/文本预览用；path 校验防穿越）
+ *   GET    /api/media-inbox/list?offset&limit  分页清单（递归扫 inbox，含 size/mtime/rel/count/hasMore）
+ *   GET    /api/media-inbox/file?path=...[&thumb=1]  文件直出；图片加 thumb=1 走服务端
+ *          sharp 缩略（~320px JPEG，缓存 .thumbs/，按 mtime 失效）——列表用小图省带宽
  *   GET    /api/media-inbox/preview?path=... 文本前 4KB（面板内联预览）
  *   DELETE /api/media-inbox/file?path=...   删除单个文件（校验在 inbox 根内 + 白名单字符）
  *   POST   /api/media-inbox/purge          { days } 删除 N 天前的全部文件
@@ -15,6 +16,9 @@
  * - path 一律服务端拼（inbox 根 + 白名单字符集），拒绝绝对路径与 ..——天然防穿越。
  * - 删除只删常规文件，不递归删目录；目录本身留空壳（无害）。
  * - 直出支持图片/文本 mime；其他类型走下载（application/octet-stream）。
+ * - 分页 + 缩略图（2026-11-29 复审定稿）：列表默认 50 条/页，图片列表缩略图
+ *   走服务端 sharp 压缩（原图可能几 MB → 缩略 ~15KB，流量 1%）；点开预览才拉原图。
+ * - sharp 用动态 import 惰性加载，未安装/失败时降级原图直出（插件不因缺依赖崩）。
  */
 import { existsSync, readdirSync, statSync, createReadStream, unlinkSync } from 'node:fs';
 import { resolve, join } from 'node:path';
@@ -87,6 +91,35 @@ function isTextish(name) {
   return t.startsWith('text/') || t === 'application/json';
 }
 
+/** 服务端缩略图（sharp 惰性加载）：~320px JPEG q75，缓存 .thumbs/<hash>.jpg。
+ *  命中条件：缓存存在且 mtime 不早于源文件（源更新即失效）。
+ *  任何失败（未装 sharp / 格式不支持 / IO 错）返回 null → 调用方降级原图直出。
+ *  注意：.thumbs/ 是隐藏缓存目录（点开头），scanInbox 只扫数字日期目录天然跳过。 */
+const thumbsDir = (root) => join(root, '.thumbs');
+const thumbKey = (rel, mtime) => `${rel.replace(/[^a-zA-Z0-9]/g, '_')}_${Math.floor(mtime)}`.slice(-96);
+
+async function makeThumb(absPath, mtimeMs) {
+  let sharp;
+  try { ({ default: sharp } = await import('sharp')); } catch { return null; }
+  const { createHash } = await import('node:crypto');
+  const { mkdirSync, readFileSync, writeFileSync } = await import('node:fs');
+  const key = createHash('md5').update(`${absPath}:${mtimeMs}`).digest('hex').slice(0, 24);
+  const cachePath = join(thumbsDir(dirnameOf(absPath)), `${key}.jpg`);
+  if (existsSync(cachePath)) return readFileSync(cachePath);
+  const buf = await sharp(absPath)
+    .rotate() // 按 EXIF 转正（手机拍照方向）
+    .resize(320, 320, { fit: 'inside', withoutEnlargement: true })
+    .jpeg({ quality: 75 })
+    .toBuffer();
+  try { mkdirSync(thumbsDir(dirnameOf(absPath)), { recursive: true }); writeFileSync(cachePath, buf); } catch { /* 缓存写失败不影响响应 */ }
+  return buf;
+}
+
+const dirnameOf = (p) => {
+  const i = Math.max(p.lastIndexOf('/'), p.lastIndexOf('\\'));
+  return i === -1 ? '.' : p.slice(0, i);
+};
+
 export function createServerPart(options = {}) {
   const getSession = options.getSession;
   const verifyTempToken = options.verifyTempToken ?? (() => false);
@@ -120,14 +153,20 @@ export function createServerPart(options = {}) {
 
     const q = new URL(req.url ?? '/', 'http://localhost').searchParams;
 
-    // ---- GET /api/media-inbox/list：全量清单 ----
+    // ---- GET /api/media-inbox/list?offset&limit：分页清单 ----
     if (pathname === '/api/media-inbox/list' && req.method === 'GET') {
-      const files = scanInbox(root);
-      const totalBytes = files.reduce((s, f) => s + f.size, 0);
-      return sendJson(200, { ok: true, files, totalBytes, count: files.length });
+      const all = scanInbox(root);
+      const totalBytes = all.reduce((s, f) => s + f.size, 0);
+      const offset = Math.max(0, Number(q.get('offset')) || 0);
+      const limit = Math.min(200, Math.max(1, Number(q.get('limit')) || 50));
+      const files = all.slice(offset, offset + limit);
+      return sendJson(200, {
+        ok: true, files, totalBytes, count: all.length,
+        offset, limit, hasMore: offset + files.length < all.length,
+      });
     }
 
-    // ---- GET /api/media-inbox/file?path=...：文件直出（<img>/<video>/下载） ----
+    // ---- GET /api/media-inbox/file?path=...[&thumb=1]：文件直出/缩略图 ----
     if (pathname === '/api/media-inbox/file' && req.method === 'GET') {
       const rel = String(q.get('path') ?? '');
       const p = safeJoin(root, rel);
@@ -135,6 +174,23 @@ export function createServerPart(options = {}) {
       if (!existsSync(p)) return sendJson(404, { error: '文件不存在', code: 'NOT_FOUND' });
       const st = statSync(p);
       if (!st.isFile()) return sendJson(400, { error: '不是常规文件', code: 'NOT_FILE' });
+
+      // thumb=1：仅图片；服务端 sharp 压缩 + .thumbs/ 磁盘缓存（按 mtime 失效）。
+      // sharp 动态 import（惰性）——未安装/不支持格式时降级原图直出，插件不崩。
+      if (q.get('thumb') === '1' && isImage(rel)) {
+        const thumbBuf = await makeThumb(p, st.mtimeMs).catch(() => null);
+        if (thumbBuf) {
+          res.writeHead(200, {
+            'Content-Type': 'image/jpeg',
+            'Cache-Control': 'private, max-age=86400',
+            'Content-Disposition': 'inline',
+          });
+          res.end(thumbBuf);
+          return;
+        }
+        // 降级：fallthrough 原图直出
+      }
+
       const mime = mimeOf(rel);
       const inline = isImage(rel) || isTextish(rel) || mime === 'application/pdf' || mime.startsWith('video/') || mime.startsWith('audio/');
       res.writeHead(200, {
