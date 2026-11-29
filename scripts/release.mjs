@@ -1,24 +1,22 @@
 /**
- * release.mjs — 统一发版脚本：commit → push → deploy:9826 → build → restart 9825 → 验证
+ * release.mjs — 统一发版脚本：commit → push → deploy:9826 → 一致性终检（9826-only）
  *
- * 背景：2026-11-22 踩过的坑——9825 从工作树构建（新功能在线），9826 从 origin/master 部署
- * （还是旧 commit），而 app-updater 版本戳停在更早的 commit，导致「更新面板误报有新版本」。
- * 根因是发版顺序没固化：各环境各取各的代码来源。本脚本把正确顺序固化为一条命令，
- * 结尾做一致性自检，不一致直接报错——任何 AI / 人照着跑都不会发错版。
+ * 2026-11-30 用户决定：9825 正式下线，**以后永不发布 9825**（pm2 进程已删 + dump 已存 +
+ * 启动文件夹 resurrect 读的是同一份 dump，重启不会复活）。发版目标只剩 9826 分析实例。
+ * 本脚本把发版顺序固化为一条命令，结尾做一致性自检，不一致直接报错——
+ * 任何 AI / 人照着跑都不会发错版。
  *
  * 用法（在仓库本体 D:/space/base/polaris-lite 执行）：
- *   npm run release                    # 常规发版：改动已 stage，自动 commit+push+发布三环境
+ *   npm run release                    # 常规发版：改动已 stage，自动 commit+push+发布
  *   npm run release -- --dry           # 干跑：只做检查，不 commit 不发布
  *   npm run release -- --msg "..."     # 指定 commit message（默认从改动文件推断）
- *   npm run release -- --skip-9825     # 只发 9826（9825 由别处管理时）
- *   npm run release -- --skip-9826     # 只发 9825（改动不涉及分析实例时）
+ *   npm run release -- --skip-9826     # 只 commit+push，不动 9826（急用口子，慎用）
  *
  * 固化的发版纪律（详见 docs/release-runbook.md）：
  *   1. 工作树必须干净（或已 stage）：发布的是 commit，不是工作树
  *   2. 先 commit + push origin master
  *   3. 再 deploy:9826（独立 clone reset 到新 commit，构建，restart，写版本戳）
- *   4. 最后 build + restart 9825（生产，随仓库走）
- *   5. 终检：三处 commit 必须一致（git HEAD / 9826 clone HEAD / 9826 版本戳）
+ *   4. 终检：三处 commit 必须一致（git HEAD / 9826 clone HEAD / 9826 版本戳）
  *
  * 注意：本脚本不碰 5000（开发环境随 dev:standalone 起停，不参与发版）。
  */
@@ -31,13 +29,12 @@ const SRC = resolve(process.env.PLITE_SRC_DIR ?? 'D:/space/base/polaris-lite');
 const DEST = resolve(process.env.PLITE_9826_DIR ?? 'D:/space/base/polaris-lite-9826');
 const DATA_9826 = resolve(process.env.PLITE_9826_DATA_DIR ?? join(SRC, '.polaris-lite-pm2'));
 const STAMP_FILE = join(DATA_9826, 'app-updater-version.json');
-const APP_9825 = 'polaris-lite-9825';
 const APP_9826 = 'polaris-lite-9826';
+const APP_9825 = 'polaris-lite-9825'; // 已下线（2026-11-30）——出现即报警，不再发布
 
 // ---------- 参数 ----------
 const argv = process.argv.slice(2);
 const DRY = argv.includes('--dry');
-const SKIP_9825 = argv.includes('--skip-9825');
 const SKIP_9826 = argv.includes('--skip-9826');
 const msgIdx = argv.indexOf('--msg');
 const MSG = msgIdx >= 0 ? argv[msgIdx + 1] : null;
@@ -105,13 +102,13 @@ if (DRY) {
   log('9826 版本戳 : ' + (existsSync(STAMP_FILE)
     ? JSON.parse(readFileSync(STAMP_FILE, 'utf8')).sha.slice(0, 7)
     : '(无)'));
-  log('9825 进程   : ' + (run('npx pm2 jlist', SRC, { capture: true, allowFail: true }).includes(APP_9825) ? 'pm2 管理' : '(未发现)'));
+  log('9825 进程   : ' + (run('npx pm2 jlist', SRC, { capture: true, allowFail: true }).includes(APP_9825) ? '仍在 pm2（应已下线！）' : '(已下线 ✓)'));
   log('dry 检查通过，去掉 --dry 执行实际发版');
   process.exit(0);
 }
 
 // ---------- 1. commit + push ----------
-log('步骤 1/5：commit + push');
+log('步骤 1/4：commit + push');
 if (!hasDiff('diff --cached --quiet') && status.split('\n').filter(Boolean).some(l => !l.startsWith('??'))) {
   // 有已跟踪改动但没 stage：自动 stage（未跟踪文件不自动包含，避免误提交垃圾）
   log('自动 stage 已跟踪改动');
@@ -158,7 +155,7 @@ if (prevPush?.head === HEAD && prevPush?.steps?.push && originHead === HEAD) {
 
 // ---------- 2. deploy 9826 ----------
 if (!SKIP_9826) {
-  log('步骤 2/5：deploy:9826（独立 clone 构建+重启+写版本戳）');
+  log('步骤 2/4：deploy:9826（独立 clone 构建+重启+写版本戳）');
   const cloneHead = existsSync(DEST) ? git('rev-parse HEAD', DEST) : '';
   const prev = loadState();
   if (prev?.head === HEAD && prev?.steps?.deploy9826 && cloneHead === HEAD) {
@@ -169,22 +166,8 @@ if (!SKIP_9826) {
   }
 }
 
-// ---------- 3. build + restart 9825 ----------
-if (!SKIP_9825) {
-  log('步骤 3/5：build + restart 9825（生产）');
-  const prev = loadState();
-  if (prev?.head === HEAD && prev?.steps?.build9825) {
-    log('续跑：9825 构建重启已完成（同一 commit），跳过');
-  } else {
-    run('npm run build', SRC);
-    run('npx pm2 restart ' + APP_9825, SRC);
-    run('npx pm2 save', SRC);
-    saveState({ steps: { build9825: true } });
-  }
-}
-
-// ---------- 4. 终检：三处一致 ----------
-log('步骤 4/5：一致性终检');
+// ---------- 3. 一致性终检 ----------
+log('步骤 3/4：一致性终检');
 const head7 = HEAD.slice(0, 7);
 const checks = [];
 if (!SKIP_9826) {
@@ -203,20 +186,25 @@ for (const [name, sha] of checks) {
   if (!ok) failed = true;
   log((ok ? '✓ ' : '✗ ') + name + ' = ' + sha.slice(0, 7) + (ok ? '' : '  ≠ HEAD ' + head7));
 }
-if (failed) die('一致性检查失败：有环境没发到同一 commit。9826 处理：改 ' + STAMP_FILE + ' 的 sha；9825：重跑本脚本（已完成的步骤会自动跳过）。');
+if (failed) die('一致性检查失败：9826 没发到 HEAD 同一 commit。处理：重跑本脚本（已完成的步骤会自动跳过）或改 ' + STAMP_FILE + ' 的 sha。');
+// 9825 下线防呆：它不该再出现在 pm2 里（出现=有人手工拉起或 dump 被回写）
+const pm2Raw = run('npx pm2 jlist', SRC, { capture: true, allowFail: true });
+if (pm2Raw.includes(APP_9825)) {
+  die('检测到 ' + APP_9825 + ' 仍在 pm2——9825 已于 2026-11-30 下线且永不发布。请先 pm2 delete ' + APP_9825 + ' && pm2 save，再重跑发版。');
+}
 clearState(); // 全部就位：清除断点续跑状态（下次发版从零开始）
 
-// ---------- 5. 冒烟 ----------
-log('步骤 5/5：HTTP 冒烟');
+// ---------- 4. 冒烟 ----------
+log('步骤 4/4：HTTP 冒烟');
 const smoke = (port, name) => {
   const r = run('curl -s -o NUL -w "%{http_code}" http://127.0.0.1:' + port + '/', SRC, { capture: true, allowFail: true });
   log((r === '200' ? '✓ ' : '✗ ') + name + ' http://127.0.0.1:' + port + '/ → ' + r);
   return r === '200';
 };
 let ok = true;
-if (!SKIP_9825) ok = smoke(9825, '9825 生产') && ok;
 if (!SKIP_9826) ok = smoke(9826, '9826 分析') && ok;
 
 console.log('\n[release] ' + (ok ? '✅ 发版完成：' : '⚠ 发版完成但冒烟未过（看上面 ✗ 行）：') + head7
-  + (SKIP_9825 ? '（未动 9825）' : '') + (SKIP_9826 ? '（未动 9826）' : ''));
+  + (SKIP_9826 ? '（未动 9826）' : '')
+  + '（9825 已下线，不再发布）');
 process.exit(ok ? 0 : 2);
