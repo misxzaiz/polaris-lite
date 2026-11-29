@@ -36,6 +36,14 @@ export function PaperclipIcon() {
   return <Icon><path d="m8.5 12.5 6.8-6.8a3 3 0 0 1 4.2 4.2l-8.3 8.3a5 5 0 0 1-7.1-7.1l8.1-8.1" {...stroke} /></Icon>;
 }
 
+export function CameraIcon() {
+  return <Icon size={16}><path d="M4 8.5A1.5 1.5 0 0 1 5.5 7h1.7l1.4-2h6.8l1.4 2h1.7A1.5 1.5 0 0 1 19 8.5v9A1.5 1.5 0 0 1 17.5 19h-12A1.5 1.5 0 0 1 4 17.5Z" {...stroke} /><circle cx="11.5" cy="13" r="3" {...stroke} /></Icon>;
+}
+
+export function ImageIcon() {
+  return <Icon size={16}><rect x="4" y="5" width="16" height="14" rx="1.5" {...stroke} /><path d="m5 17 4.5-5 3.5 4 2.5-2.5 3.5 3.5" {...stroke} /><circle cx="9" cy="9.5" r="1.5" {...stroke} /></Icon>;
+}
+
 export function SendIcon() {
   return <Icon size={17}><path d="m4 4 17 8-17 8 3-8-3-8ZM7 12h14" {...stroke} /></Icon>;
 }

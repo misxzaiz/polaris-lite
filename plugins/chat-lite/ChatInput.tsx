@@ -18,6 +18,7 @@ import {
   type Attachment, validateFile, validateBatch, fileToAttachment, acceptAttr, isImageMime,
 } from './attachments';
 import { AttachmentStrip } from './AttachmentStrip';
+import { AttachMenu } from './AttachMenu';
 import { useSessionSwipe } from './useSessionSwipe';
 import { SwipeIndicator } from './SwipeIndicator';
 import { PaperclipIcon, SendIcon, StopIcon, QueueIcon, PlusIcon } from './icons';
@@ -97,6 +98,10 @@ export function ChatInput() {
   const panelEscRef = useRef<() => boolean>(() => false);
   const taRef = useRef<HTMLTextAreaElement>(null);
   const fileRef = useRef<HTMLInputElement>(null);
+  /** 附件菜单（P1 入口改造）： 点击展开上拉抽屉——拍照/相册/文件/指定位置 */
+  const [attachMenuPos, setAttachMenuPos] = useState<{ left: number; bottom: number; width: number } | null>(null);
+  /** 图片专用选择器（相册入口）：与通用 fileRef 分开，accept 只放图片 */
+  const imageFileRef = useRef<HTMLInputElement>(null);
   const draftTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const interruptTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -142,6 +147,18 @@ export function ChatInput() {
     // 浮层关闭（完成 / 点外面 / Esc）即回到面板继续调其余设置
     setPickerPos(computePickerPos());
   }, [computePickerPos]);
+
+  /** 附件菜单定位：贴输入条上方、左对齐（与工作目录浮层同槽位逻辑，宽度小一号） */
+  const computeAttachMenuPos = useCallback(() => {
+    const el = barRef.current;
+    if (!el) return null;
+    const r = el.getBoundingClientRect();
+    return {
+      left: Math.max(8, r.left),
+      bottom: Math.max(8, window.innerHeight - r.top + 8),
+      width: Math.min(280, r.width),
+    };
+  }, []);
 
   const closePicker = useCallback(() => setPickerPos(null), []);
   const pickerOpen = pickerPos !== null;
@@ -231,6 +248,21 @@ export function ChatInput() {
     e.preventDefault();
     const files = [...e.dataTransfer.files];
     if (files.length > 0) void addFiles(files);
+  }, [addFiles]);
+
+  // 拍照（AttachMenu 相机模式）：截帧 File 走统一校验管道
+  const handleShotFile = useCallback((f: File) => { void addFiles([f]); }, [addFiles]);
+
+  // 指定位置：路径作为文本插入草稿（AI 拿路径用 files/look 工具自行读取）
+  const insertPath = useCallback((path: string) => {
+    setText((cur) => (cur.trim() ? `${cur}
+${path}` : path));
+  }, []);
+
+  const handleImagePicker = useCallback((e: React.ChangeEvent<HTMLInputElement>) => {
+    const files = [...(e.target.files ?? [])];
+    if (files.length > 0) void addFiles(files);
+    e.target.value = '';
   }, [addFiles]);
 
   // 附件三通道之三：选择器
@@ -498,6 +530,14 @@ export function ChatInput() {
           style={{ display: 'none' }}
           onChange={handleFilePicker}
         />
+        <input
+          ref={imageFileRef}
+          type="file"
+          multiple
+          accept="image/*"
+          style={{ display: 'none' }}
+          onChange={handleImagePicker}
+        />
         {/* 会话设置面板（浮层形态，方案提交 2/4）：portal 到 body、锚在输入条上方，用消息区
             空间完整展示——内联抽屉会被 .shell-input 42dvh 上限 + overflow:hidden 裁剪
             （2026-11-22 冒烟实测盖住发送按钮/压成内滚小窗）。内容在 SessionSettingsPanel：
@@ -566,7 +606,7 @@ export function ChatInput() {
           {/* 附件留在按钮条（v2 结论：高频即时操作，与面板里的低频配置分开） */}
           <button
             className="chat-send attach"
-            onClick={() => fileRef.current?.click()}
+            onClick={() => setAttachMenuPos(computeAttachMenuPos())}
             disabled={streaming}
             title="添加附件"
             aria-label="添加附件"
@@ -607,6 +647,18 @@ export function ChatInput() {
       </div>
       {/* 工作目录选择浮层：portal 到 body（输入槽 overflow:hidden 会裁掉内联面板）。
           用 absolute 而非 fixed——插件 CSS 门禁禁止 fixed，且这里只需要贴住输入条。 */}
+      {attachMenuPos && createPortal(
+        <AttachMenu
+          pos={attachMenuPos}
+          disabled={streaming}
+          onPickImages={() => imageFileRef.current?.click()}
+          onPickFiles={() => fileRef.current?.click()}
+          onShot={handleShotFile}
+          onInsertPath={insertPath}
+          onClose={() => setAttachMenuPos(null)}
+        />,
+        document.body,
+      )}
       {pickerPos && createPortal(
         <div
           ref={popRef}

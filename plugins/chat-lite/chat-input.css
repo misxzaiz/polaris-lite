@@ -878,3 +878,32 @@
 .chat-setpage-list .chat-model-row { padding: 8px 12px; }
 .chat-setpage-ws { padding: 6px; }
 .chat-setpage-hint { font-size: 10.5px; color: var(--text-dim); padding: 4px 2px 6px; line-height: 1.5; }
+
+/* ── 附件上拉抽屉（P1 入口改造 2026-11-29）：portal 浮层贴输入条上方，宽度小一号 ── */
+.chat-attach-menu { padding: 6px; }
+.chat-attach-menu-list { display: flex; flex-direction: column; gap: 2px; }
+.chat-attach-menu-item {
+  display: flex; align-items: center; gap: 10px;
+  padding: 10px 12px; border: none; background: none; border-radius: 7px;
+  color: var(--text); font-size: 13px; cursor: pointer; text-align: left; width: 100%;
+}
+.chat-attach-menu-item:hover:not(:disabled) { background: var(--accent-soft); color: var(--accent-bright); }
+.chat-attach-menu-item:disabled { opacity: 0.45; cursor: not-allowed; }
+.chat-attach-menu-item svg { color: var(--accent); flex: none; }
+
+.chat-attach-camera-video { width: 100%; border-radius: 7px; background: #000; max-height: 40vh; object-fit: contain; }
+.chat-attach-camera-err { padding: 18px 12px; color: var(--plite-danger); font-size: 12px; }
+.chat-attach-camera-bar { display: flex; gap: 8px; margin-top: 8px; align-items: center; }
+.chat-attach-shot {
+  flex: 1; padding: 10px; border: 1px solid var(--border-strong); border-radius: 8px;
+  background: var(--accent); color: var(--bg, #fff); font-size: 13px; cursor: pointer;
+}
+.chat-attach-shot:disabled { opacity: 0.5; cursor: not-allowed; }
+
+.chat-attach-path-tip { padding: 4px 12px 8px; color: var(--text-faint); font-size: 11px; line-height: 1.5; }
+.chat-attach-path-input {
+  width: 100%; box-sizing: border-box; padding: 9px 12px;
+  border: 1px solid var(--border-strong); border-radius: 7px;
+  background: var(--bg-raised); color: var(--text); font-size: 13px; outline: none;
+}
+.chat-attach-path-input:focus { border-color: var(--accent); }
