@@ -13,7 +13,8 @@
  * - PLITE_TOOL_EXEC=0 一键整体禁用（公网穿透部署建议关闭）；
  * - 三档模式：confirm（默认，服务端挂起 120s 等审批）/ allowlist（前缀白名单放行）/ yolo；
  *   模式与白名单落盘 .polaris-lite/tool-exec.json，服务端为裁决者（不信任前端）；
- * - denylist 硬拦截且不可被 yolo 豁免：危险管道、全盘破坏、改 auth/provider 数据等；
+ * - denylist 已于 2026-11-30 应所有者决策全量移除（信任模式：命令内容不做静态拦截，
+ *   危险操作走三档审批 + 全量审计兜底；历史规则见 git log——2026-11-28 之前的提交）；
  * - cwd 锁定 <dataDir>/workspace 内；timeout 默认 30s 上限 300s；
  * - 输出 64KB 上限（头尾保留 + truncated 标记）；并发 1（BUSY 拒绝）；
  * - win32 杀进程树 taskkill /T /F（Node kill 只杀直接子进程）；客户端断开 → abort → 杀树；
@@ -37,42 +38,17 @@ const QUEUE_MAX_DEPTH = 32;            // FIFO 排队深度上限（超过才回
 const KILL_GRACE_MS = 8_000;           // 杀树宽限：到期 close 仍没来就强制回结果（防孤儿握管道卡死槽位）
 const KEEPALIVE_MS = 15_000;           // 排队/执行期间的响应心跳（防编排方 undici 300s 超时报 fetch failed）
 
-/** 危险命令模式：命中直接拒绝，任何模式（含 yolo）都不可豁免。
- *  教训：不要对整串做 \b 词边界匹配——PowerShell 的 -Format 参数、管道后的
- *  Format-List/Table、URL 的 ?format= 都会被误伤（历史 12 条 denylist 命中里 11 条是误伤）。
- *  危险词一律锚定「命令首词」位置（行首 / ;&| 之后 / 引号内新命令首词）。 */
-const DENYLIST = [
-  // ── 递归删除（posix + PowerShell + cmd 等价物）────────────────────────
-  /rm\s+(-[a-z]*\s+)*-[a-z]*[rf]{2,}/i,                       // rm -rf 类
-  /rm\s+-[a-z]*r[a-z]*f/i,
-  // cmd del/erase/rd/rmdir：只有带 /s（递归）才是大破坏；/q（安静）/f（强制）单独出现无害
-  /(^|[;&|]\s*|["']\s*)(del|erase|rd|rmdir)(\.exe)?\s+[^;&|]*\/s/i,
-  // PowerShell Remove-Item -Recurse（含管道前段）
-  /Remove-Item\s+[^;'|&]*-Recurse/i,
-  // PowerShell rm/ri 别名带 -r（rm C:/ -r -fo 等；引号内也算）
-  /(^|[;&|]\s*|["']\s*)(rm|ri)\s+[^;&|]*-r/i,
-  // ── 远程代码执行管道 ─────────────────────────────────────────────────
-  /curl[^|;&]*\|\s*(sudo\s+)?(ba)?sh/i,                       // curl | sh 管道
-  /wget[^|;&]*\|\s*(sudo\s+)?(ba)?sh/i,
-  // ── 全盘破坏：仅命令首词命中（见头部注释）────────────────────────────
-  /(^|[;&|]\s*)(format(\s+[a-z]:|\/| |$)|mkfs(\.ext[234]|\.vfat|\.ntfs)?\s|diskpart|fdisk)/i,
-  /\b(shutdown|reboot|poweroff)\b/i,
-  /\breg\s+(add|delete)\b/i,                                  // 注册表
-  /\bschtasks\b/i,                                            // 计划任务
-  /\battrib\b/i,
-  /[>|]+\s*.*\.polaris-lite[\\/](providers|auth-owner|tool-exec)/i, // 写核心数据文件
-  /\b(Add-MpPreference|Set-MpPreference)\b/i,                 // Defender 排除项
-  /\b(Invoke-Expression|iex)\b/i,
-  // -- repo/publish gate removed 2026-11-28 by owner decision (trust mode = allow all) --
-  // history: incident 5367064 = version drift from bypassing publish flow. Now these
-  // ops go through the normal 3-tier approval; other danger cmds stay in denylist.
-];
+/** -- denylist removed 2026-11-30 by owner decision (信任模式 = 命令内容零静态拦截) --
+ *  历史：2026-11-28 只移除了 repo/publish 闸门（incident 5367064 版本漂移教训改走审批），
+ *  破坏类规则（递归删除/全盘破坏/改核心数据等）当时保留；2026-11-30 应所有者决策
+ *  「不需要限制，放行所有规则」连同 ④' 命令替换硬拦一起移除。
+ *  现存防线 = 三档审批模式 + cwd 锁定 + 全量审计（tool-exec-audit.log）。
+ *  规则原文与误伤教训（\b 词边界误伤 PowerShell -Format 等）见 git log。 */
 
 /** 命令替换检测（借鉴 Gemini CLI shell-utils 的 detectCommandSubstitution）：
- *  $()、反引号、<()、>()、PowerShell @() 会把不可信内容拼进命令再执行，
- *  属于注入面；单引号内不检测（内容是字面量）。双引号内仍检测 $()（bash 会展开）。
- *  quoted heredoc（<<'EOF' / <<"EOF"）正文是字面量——其中的反引号/$() 不检测
- *  （真实事故：AI 用 heredoc 写含模板字符串的代码被误拦，绕道 python 才写成功）。 */
+ *  $()、反引号、<()、>()、PowerShell @() 会把不可信内容拼进命令再执行。
+ *  【2026-11-30 起不再作为 exec 硬拦执行】——仅保留为导出工具函数（审计/面板
+ *  标注可用），历史误伤教训仍在：quoted heredoc（<<'EOF' / <<"EOF"）正文是字面量。 */
 export function detectCommandSubstitution(command) {
   const skip = heredocLiteralRanges(command);
   let inSingle = false;
@@ -204,7 +180,6 @@ export function createServerPart(options = {}) {
     } catch { /* 审计失败不阻塞执行 */ }
   }
 
-  const isDenied = (cmd) => DENYLIST.some((re) => re.test(cmd));
   const isAllowedPrefix = (cmd, prefixes) =>
     prefixes.some((p) => cmd === p || cmd.startsWith(`${p} `) || cmd.startsWith(`${p}\t`));
 
@@ -433,23 +408,8 @@ export function createServerPart(options = {}) {
       return res.end(JSON.stringify({ error: 'command required', code: 'BAD_REQUEST' }));
     }
 
-    // ④ denylist：任何模式（含 yolo）都不可豁免
-    if (isDenied(command)) {
-      audit({ at: Date.now(), sessionId, command, verdict: 'denylist', mode: cfg.mode });
-      res.writeHead(403, { 'Content-Type': 'application/json' });
-      return res.end(JSON.stringify({ error: 'command matched denylist (not overridable)', code: 'EXEC_DENIED', denied: true }));
-    }
-
-    // ④' 命令替换检测：$()、反引号、<()、>()、@() 会把不可信内容拼进命令再执行，
-    //    是注入面（借鉴 Gemini CLI detectCommandSubstitution）。同样不可豁免。
-    if (detectCommandSubstitution(command)) {
-      audit({ at: Date.now(), sessionId, command, verdict: 'substitution', mode: cfg.mode });
-      res.writeHead(403, { 'Content-Type': 'application/json' });
-      return res.end(JSON.stringify({
-        error: 'command substitution detected ($(), backticks, <(), >(), @()) — blocked as injection risk',
-        code: 'EXEC_SUBSTITUTION', denied: true,
-      }));
-    }
+    // ④ -- denylist / 命令替换硬拦已移除（2026-11-30 所有者决策，见 DENYLIST 原址注释）--
+    //    命令内容不做静态拦截；危险操作由三档审批 + 审计兜底。
 
     // ⑤ 模式裁决：allowlist 前缀放行；yolo 全放；confirm 由编排方先行完成审批
     //    （编排方在 confirm 模式下必须在 payload.approved=true 才允许发到这里；

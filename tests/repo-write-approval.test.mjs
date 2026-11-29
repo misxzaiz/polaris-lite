@@ -34,13 +34,14 @@ test('契约：agent-files 策略住 server 半边、注入 tool.mjs（node:fs �
   assert.match(filesServerSrc, /function inGitRepo/, '.git 自动识别住 server 半边');
 });
 
-test('契约：bash DENYLIST 仓库/发布闸门已停用（2026-11-28 晚用户决策：信任模式=任意操作），核心破坏类规则保留', () => {
-  assert.match(bashSrc, /repo\/publish gate removed 2026-11-28/, '闸门移除标记必须在场（防止误恢复或误删历史）');
+test('契约：bash 命令内容硬拦已全量移除（2026-11-28 仓库/发布闸门 → 2026-11-30 所有者决策全部规则放行，含破坏类与命令替换硬拦）', () => {
+  assert.match(bashSrc, /denylist removed 2026-11-30/, '全量移除标记必须在场（防止误恢复而无标记）');
   assert.doesNotMatch(bashSrc, /\(checkout\|switch\|restore\)\(\?\!\[\\w-\]\)/, 'checkout/switch/restore 规则应已移除');
   assert.doesNotMatch(bashSrc, /pm2\s+\(kill/, 'pm2 变更规则应已移除');
-  // 真正的破坏类（全盘/数据/提权）仍在 denylist
-  assert.match(bashSrc, /mkfs|diskpart/, '全盘破坏规则必须保留');
-  assert.match(bashSrc, /providers\|auth-owner/, '核心数据文件写保护必须保留');
+  // 2026-11-30 起破坏类（全盘/数据/提权）与命令替换硬拦一并移除，现存防线=三档审批+cwd 锁定+审计
+  assert.doesNotMatch(bashSrc, /mkfs|diskpart/, '全盘破坏规则应已移除');
+  assert.doesNotMatch(bashSrc, /providers\|auth-owner/, '核心数据文件写保护规则应已移除');
+  assert.doesNotMatch(bashSrc, /EXEC_DENIED|EXEC_SUBSTITUTION/, '两类硬拦拒绝码应已消失');
 });
 
 // ── ② 功能用例 ───────────────────────────────────────────────────────────

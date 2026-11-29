@@ -3,10 +3,10 @@
  *
  * 职责（工具插件只做两件事，不做编排）：
  * 1. 向 agent-loop 提供**工具描述**（describe 动作），供模型 tools 数组；
- * 2. 执行：loop 传参 → 服务端 /api/tool/exec（会话 cookie 门禁 + denylist + 审计）→ 回传结果。
+ * 2. 执行：loop 传参 → 服务端 /api/tool/exec（会话 cookie 门禁 + 审计）→ 回传结果。
  *
  * 安全约定：
- * - 服务端是裁决者（模式/denylist/审计），本插件不做本地放行决策；
+ * - 服务端是裁决者（模式/审计），本插件不做本地放行决策；
  * - 模式配置与「总是允许该前缀」持久化在服务端 .polaris-lite/tool-exec.json；
  * - 面板提供模式切换与白名单管理（panel 插槽）。
  *

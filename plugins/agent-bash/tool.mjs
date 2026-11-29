@@ -1,6 +1,6 @@
 /**
  * agent-bash 在服务端执行域的工具声明（runner 只查表派发，不认识 bash）。
- * 执行仍走本插件自己的 /api/tool/exec（模式/denylist/审计原样生效）。
+ * 执行仍走本插件自己的 /api/tool/exec（模式/审计原样生效；denylist 已于 2026-11-30 移除）。
  *
  * 超时透明化：exec 服务端到点杀树后返回 timedOut:true，但历史上这里把字段丢掉，
  * 模型只看到裸 stdout/exitCode=-1，把超时当普通失败死倔重试（9826 实证：两条

@@ -21,7 +21,7 @@
  * 安全模型：
  * - 会话 cookie 硬门禁（未登录 401）；PLITE_AGENT_RUNNER=0 一键禁用；
  * - runId/sessionId 匹配 ^[A-Za-z0-9_-]{1,64}$（防路径穿越）；
- * - 工具执行沿用 agent-bash 的 mode/denylist/审计裁决（approved 标记由本编排器
+ * - 工具执行沿用 agent-bash 的 mode/审计裁决（denylist 已移除 2026-11-30；approved 标记由本编排器
  *   在审批通过后携带，服务端二次校验语义不变）；
  * - 事件日志按 run 落盘，run 结束保留（UI 重放需要），由 GC 按 TTL 清理。
  */
@@ -104,7 +104,7 @@ export function createServerPart(options = {}) {
   // ---- 系统级临时凭证（工具 server 半边的 Bearer 门禁；仅 loopback） ----
   // tempTokens 是「token → {expiresAt, owner}」Map（auth-session 注入），verifyTempToken
   // 校验 owner=注册人用户名。编排器在首次需要时自签一个 owner=注册人的系统 token
-  //（TTL 24h，续期懒触发）——工具 server 半边的 denylist/mode/审计裁决原样生效，
+  //（TTL 24h，续期懒触发）——工具 server 半边的 mode/审计裁决原样生效，
   // Bearer 只表达「本地系统调用已审批」这一既有语义（与 auth-session 文档一致）。
   const verifyTempToken = options.verifyTempToken;
   const tempTokens = options.tempTokens;
@@ -489,7 +489,7 @@ function syncUserMessage(run, prompt, createdAt, userId, attachments) {
   }
 
   /** 服务端直调工具端点（loopback）。带系统 Bearer + approved 标记；
-   *  agent-bash 的 mode/denylist/审计裁决原样生效（我们不绕过）。
+   *  agent-bash 的 mode/审计裁决原样生效（我们不绕过）。
    *  端口：宿主进程自身监听口（PORT env，prod-server 直跑时设置；缺省 5000=开发档）。 */
   const selfPort = Number(process.env.PORT ?? 5000);
 
