@@ -946,6 +946,7 @@ export function createServerPart(options = {}) {
       // ---- 元数据补丁（POST /:id/meta）----
       // 改名/置顶/绑定工作区/模型引用等元操作：浅覆盖提供的字段（undefined 字段
       // 不动）；会话不存在时建壳（新建会话的落档入口——此后消息走 /messages）。
+      // forkFromSessionId/forkAtMsgId：分叉溯源字段（chat-lite forkSession 推送）。
       const mMeta = pathname.match(/^\/api\/chat\/sessions\/([A-Za-z0-9_-]{1,64})\/meta$/);
       if (mMeta && req.method === 'POST') {
         const id = mMeta[1];
@@ -959,7 +960,7 @@ export function createServerPart(options = {}) {
         }
         // 字段白名单：只接受会话元字段（title/pinned/workspaceId/linkedWorkspaceIds/
         // modelRef/lastActiveAt）；messages 不许从这进（防止绕过 /messages 的校验）
-        const ALLOWED = ['title', 'pinned', 'workspaceId', 'linkedWorkspaceIds', 'modelRef', 'lastActiveAt'];
+        const ALLOWED = ['title', 'pinned', 'workspaceId', 'linkedWorkspaceIds', 'modelRef', 'lastActiveAt', 'forkFromSessionId', 'forkAtMsgId'];
         const clean = {};
         for (const k of ALLOWED) {
           if (patch[k] !== undefined) clean[k] = patch[k];

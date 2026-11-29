@@ -93,6 +93,10 @@ export type ChatSessionShape = Omit<ChatSession, 'messages'> & {
   lastActiveAt?: number;
   /** 置顶标记（置顶组常驻列表顶部；随会话 JSON 上云，多端一致） */
   pinned?: boolean;
+  /** 分叉溯源：从哪个会话分叉而来（缺省=原始会话）。forkAtMsgId 是分叉点的源
+   *  消息 id——仅作溯源展示，无运行时引用（分叉=复制语义，原会话零改动）。 */
+  forkFromSessionId?: string;
+  forkAtMsgId?: string;
 };
 
 /** 会话列表排序口径（唯一权威）：按创建时间倒序（最新创建在前）。
@@ -145,6 +149,9 @@ interface SessionState {
   /** 局部更新会话级 modelRef（undefined 字段=删除该键，回到跟随全局默认）。
    *  一个入口覆盖引擎/供应商/模型/自带变体，新增引擎不再新增专属 setter。 */
   setSessionModelRef: (id: string, patch: Partial<ModelRef>) => void;
+  /** 分叉：复制 msgId（含）之前的全部历史为新会话（继承工作区/模型/关联目录绑定），
+   *  原会话零改动。返回新会话 id；分叉溯源字段随 meta 上云。 */
+  forkSession: (sessionId: string, msgId: string, title?: string) => string | null;
   deleteSession: (id: string) => void;
   appendMessage: (sessionId: string, msg: StoreMessage) => void;
   updateMessage: (sessionId: string, msgId: string, patch: Partial<StoreMessage>) => void;
@@ -402,6 +409,46 @@ export const useSessionStore = create<SessionState>((set, get) => ({
     versions[id] = versions[id] ?? 0;
     // 新建会话落档：meta 端点建壳（服务端 upsert）；消息此后走 /messages 增量
     pushMetaNow(id, { title: session.title, ...(session.workspaceId ? { workspaceId: session.workspaceId } : {}), ...(session.modelRef ? { modelRef: session.modelRef } : {}) });
+    return id;
+  },
+
+  forkSession: (sessionId, msgId, title) => {
+    const st = get();
+    const src = st.sessions.find((s) => s.id === sessionId);
+    if (!src) return null;
+    const idx = src.messages.findIndex((m) => m.id === msgId);
+    if (idx < 0) return null;
+    const id = `s-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
+    // 复制语义：深拷贝分叉点前的全部消息（含工具卡/块），streaming 复位
+    const msgs = src.messages.slice(0, idx + 1).map((m) => ({ ...m, streaming: false }));
+    const session = touch({
+      ...src,
+      id,
+      title: title?.trim() || `${src.title} · 分叉`,
+      messages: msgs,
+      createdAt: Date.now(),
+      lastActiveAt: Date.now(),
+      pinned: undefined, // 分叉不继承置顶：置顶是人工表态，新会话自己重新挣
+      forkFromSessionId: src.id,
+      forkAtMsgId: msgId,
+    });
+    set((cur) => ({ sessions: sortSessions([session, ...cur.sessions]) }));
+    saveActiveHint(id);
+    versions[id] = versions[id] ?? 0;
+    // 落档：meta 建壳（含溯源字段）+ 全量消息推（分叉的消息 id 与源一致，
+    // 服务端 /messages 键=消息 id 幂等，各会话档独立存储，跨会话不冲突）
+    pushMetaNow(id, {
+      title: session.title,
+      ...(session.workspaceId ? { workspaceId: session.workspaceId } : {}),
+      ...(session.linkedWorkspaceIds?.length ? { linkedWorkspaceIds: session.linkedWorkspaceIds } : {}),
+      ...(session.modelRef ? { modelRef: session.modelRef } : {}),
+      forkFromSessionId: src.id,
+      forkAtMsgId: msgId,
+    });
+    void pushMessages(id, session.messages).then((res) => {
+      if (res.ok) { versions[id] = res.data.version; markPushed(id, session.messages); }
+      else dirty.add(id); // 失败保 dirty，下轮 flushDirty 增量重推
+    }).catch(() => { dirty.add(id); });
     return id;
   },
 

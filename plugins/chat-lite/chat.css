@@ -116,6 +116,58 @@
 /* 置顶（2026-11-27）：行首图钉常驻可见（非 hover 态也有）；图钉按钮 hover 用 accent 而非 danger */
 .chat-session-item.pinned .chat-session-pinmark { display: inline-flex; color: var(--accent-bright); flex: 0 0 auto; }
 .chat-session-pinmark svg { width: 12px; height: 12px; opacity: 0.9; }
+/* 分叉会话溯源徽标（forkFromSessionId 非空时显示） */
+.chat-session-forkmark {
+  display: inline-flex;
+  align-items: center;
+  flex: 0 0 auto;
+  font-size: 11px;
+  line-height: 1;
+  color: var(--warn, #d9a441);
+  opacity: 0.9;
+}
+
+/* 分叉确认弹窗（MessageStream portal 到 overlay-root；复用 sheet 遮罩，居中卡形态） */
+.fork-dialog {
+  width: min(400px, calc(100vw - 48px));
+  margin: auto;
+  padding: 18px 18px 16px;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  background: var(--bg-panel);
+  box-shadow: 0 18px 50px rgba(0, 0, 0, 0.45);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.fork-dialog h4 { margin: 0; font-size: 15px; font-weight: 600; }
+.fork-sub { margin: 0; font-size: 12px; line-height: 1.6; color: var(--text-dim); }
+.fork-quote {
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--text-dim);
+  background: var(--bg-hover);
+  border-left: 3px solid var(--accent, #6c8cff);
+  border-radius: 0 6px 6px 0;
+  padding: 8px 10px;
+  max-height: 64px;
+  overflow: hidden;
+  word-break: break-all;
+}
+.fork-btns { display: flex; gap: 8px; justify-content: flex-end; flex-wrap: wrap; }
+.fork-btns button {
+  min-height: 36px;
+  padding: 0 14px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text-dim);
+  font-size: 13px;
+  cursor: pointer;
+}
+.fork-btns button:hover { background: var(--bg-hover); color: var(--text); }
+.fork-btns button.primary { background: var(--accent, #6c8cff); border-color: transparent; color: #fff; }
+.fork-btns button.primary:hover { filter: brightness(1.1); }
 .chat-session-act.chat-session-pin:hover { background: var(--accent-soft); color: var(--accent-bright); }
 .chat-session-confirm { display: flex; align-items: center; gap: 5px; flex: 1; justify-content: flex-end; }
 .chat-session-confirm span { font-size: 10px; color: var(--plite-danger); white-space: nowrap; }

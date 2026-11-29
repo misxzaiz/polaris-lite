@@ -7,7 +7,7 @@ import { useSessionStore, isToolCard, hasBlocks, type StoreMessage, type ToolCar
 import { EmptyState } from './EmptyState';
 import { Markdown } from './markdown';
 import { ToolCard } from './ToolCard';
-import { PolarisMark, UserIcon, CopyIcon, CheckIcon, EditIcon, ResendIcon, RegenIcon, JumpIcon, BackfillIcon, CloseIcon } from './icons';
+import { PolarisMark, UserIcon, CopyIcon, CheckIcon, EditIcon, ResendIcon, RegenIcon, JumpIcon, BackfillIcon, CloseIcon, ForkIcon } from './icons';
 import { onStreamRetry, resumeTruncated, requestCompose, resendMessage, editResendLast, regenerateLast, assistantVisibleText } from './index';
 import { renderBlocks } from './BlockGroup';
 import { fmtMsgTime, fmtDur } from './time-fmt';
@@ -104,7 +104,7 @@ function MsgMeta({ m }: { m: StoreMessage }) {
   );
 }
 
-function MessageRow({ m, sid, isLastUser, isLast, isLong, sessionStreaming, editing, setEditing, onConfirm }: {
+function MessageRow({ m, sid, isLastUser, isLast, isLong, sessionStreaming, editing, setEditing, onConfirm, onFork }: {
   m: StoreMessage;
   sid: string;
   isLastUser: boolean;
@@ -114,6 +114,7 @@ function MessageRow({ m, sid, isLastUser, isLast, isLong, sessionStreaming, edit
   editing: EditState | null;
   setEditing: (v: EditState | null) => void;
   onConfirm: (msgId: string, draft: string) => void;
+  onFork: (msgId: string) => void;
 }) {
   const [copied, setCopied] = useState(false);
   const [sheetOpen, setSheetOpen] = useState(false);
@@ -180,6 +181,13 @@ function MessageRow({ m, sid, isLastUser, isLast, isLong, sessionStreaming, edit
         run: () => requestCompose(m.content),
       });
     }
+    specs.push({
+      key: 'fork',
+      short: '分叉',
+      label: '分叉：复制此前的对话历史为新会话，本会话不受影响',
+      icon: <ForkIcon />,
+      run: () => onFork(m.id),
+    });
     specs.push({
       key: 'resend',
       short: '重发',
@@ -351,6 +359,16 @@ export function MessageStream() {
   const prevCountRef = useRef<{ sid: string | null; count: number }>({ sid: null, count: 0 });
   const [longMsgIds, setLongMsgIds] = useState<Set<string>>(new Set());
   const [editing, setEditing] = useState<EditState | null>(null);
+  // 分叉弹窗（msgId + 预填名）；确认后调 store.forkSession 并按需切换
+  const [forking, setForking] = useState<{ msgId: string; quote: string } | null>(null);
+  const forkSession = useSessionStore((st) => st.forkSession);
+  const setActive = useSessionStore((st) => st.setActive);
+  const forkNow = (jump: boolean) => {
+    if (!forking || !session) return;
+    const newId = forkSession(session.id, forking.msgId);
+    setForking(null);
+    if (newId && jump) setActive(newId);
+  };
   // 断流自动重试提示（瞬态，不进 store/历史）：引擎每次重试推送 {attempt, max, chars}，
   // 流正常结束/报错时隐藏（retry 由引擎发完最后一次后必然跟着 done/error）
   const [retrying, setRetrying] = useState<{ attempt: number; max: number } | null>(null);
@@ -530,11 +548,34 @@ export function MessageStream() {
                   editing={editing}
                   setEditing={setEditing}
                   onConfirm={(msgId, draft) => void editResendLast(session.id, msgId, draft)}
+                  onFork={(msgId) => {
+                    const mm = session.messages.find((x) => x.id === msgId);
+                    const quote = mm ? (mm.role === 'user' ? mm.content : assistantVisibleText(mm)).slice(0, 80) : '';
+                    setForking({ msgId, quote });
+                  }}
                 />
               </MessageBoundary>
             ),
           )}
           <div ref={bottomRef} />
+          {forking && (() => {
+            const root = overlayRoot();
+            return root ? createPortal(
+              <div className="chat-sheet-mask" onClick={() => setForking(null)}>
+                <div className="fork-dialog" role="dialog" aria-label="从此消息分叉" onClick={(e) => e.stopPropagation()}>
+                  <h4>⑂ 从这条消息分叉</h4>
+                  <p className="fork-sub">复制该消息（含）之前的全部历史为新会话；当前会话不做任何改动。</p>
+                  <div className="fork-quote">{forking.quote}…</div>
+                  <div className="fork-btns">
+                    <button type="button" onClick={() => setForking(null)}>取消</button>
+                    <button type="button" onClick={() => forkNow(false)}>创建（留在本会话）</button>
+                    <button type="button" className="primary" onClick={() => forkNow(true)}>创建并切换</button>
+                  </div>
+                </div>
+              </div>,
+              root,
+            ) : null;
+          })()}
           {retrying && (
             <div className="stream-retry-banner" role="status">
               <span className="stream-retry-spinner" aria-hidden="true" />

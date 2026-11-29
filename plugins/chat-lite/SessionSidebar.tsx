@@ -243,6 +243,7 @@ export function SessionSidebar() {
         onContextMenu={(e) => e.preventDefault()}
       >
         {s.pinned && <span className="chat-session-pinmark" title="已置顶" aria-hidden="true"><PinIcon filled /></span>}
+        {s.forkFromSessionId && <span className="chat-session-forkmark" title={`分叉自：${s.forkFromSessionId}`}>⑂</span>}
         <span className="title" onDoubleClick={() => startRename(s.id)}>
           {isRenaming ? (
             <input

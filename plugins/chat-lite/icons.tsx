@@ -108,6 +108,11 @@ export function RegenIcon() {
   return <Icon size={13}><path d="M20 12a8 8 0 1 1-2.34-5.66" {...stroke} /><path d="M20 4v4h-4" {...stroke} /></Icon>;
 }
 
+/** 分叉（一分为二：从本条消息岔出新会话） */
+export function ForkIcon() {
+  return <Icon size={13}><circle cx="6" cy="6" r="2.2" {...stroke} /><circle cx="6" cy="18" r="2.2" {...stroke} /><circle cx="18" cy="12" r="2.2" {...stroke} /><path d="M8.2 6H12a4 4 0 0 1 4 4v1.8M8.2 18H12a4 4 0 0 0 4-4v-1.8" {...stroke} /></Icon>;
+}
+
 /** 回填输入框（下箭头入托盘） */
 export function BackfillIcon() {
   return <Icon size={13}><path d="M12 4v10m0 0 4-4m-4 4-4-4" {...stroke} /><path d="M5 19h14" {...stroke} /></Icon>;
