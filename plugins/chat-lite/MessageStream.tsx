@@ -227,6 +227,13 @@ function MessageRow({ m, sid, isLastUser, isLast, isLong, sessionStreaming, edit
         },
       });
     }
+    specs.push({
+      key: 'fork',
+      short: '分叉',
+      label: '分叉：复制此前的对话历史为新会话，本会话不受影响',
+      icon: <ForkIcon />,
+      run: () => onFork(m.id),
+    });
   }
 
   return (
