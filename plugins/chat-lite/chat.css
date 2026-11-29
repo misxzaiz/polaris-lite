@@ -1503,8 +1503,9 @@
   .to-top { right: 12px; bottom: 10px; }
 }
 
-/* ---------- 内嵌面板（open_panel 通用化，2026-11-29） ---------- */
-/* 右侧面板组件按 320px 栏宽设计，消息流宽度不同：外层限宽滚动防横向溢出 */
+/* ---------- 内嵌面板（open_panel 通用化，2026-11-29；下午升级三档动作） ---------- */
+/* 右侧面板组件按 320px 栏宽设计，消息流宽度不同：内容限宽 420px 居中（可读性最佳带宽），
+   超宽内容横向滚动兜底；窄屏（≤600px）铺满气泡。标题栏三档：折叠/转右栏/全屏。 */
 .tc-embedded-panel {
   margin: 8px 0;
   border: 1px solid var(--border);
@@ -1513,15 +1514,80 @@
   background: var(--bg, #fff);
 }
 .tc-embedded-panel-title {
-  padding: 6px 12px;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 4px 6px 4px 12px;
   font-size: 12px;
   color: var(--fg-muted, #888);
   border-bottom: 1px solid var(--border);
   background: var(--bg-muted, #fafafa);
 }
+.tc-embedded-panel-name {
+  flex: 1;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* 标题栏动作钮：无背景轻按钮，触控目标 ≥34px（窄屏加大） */
+.tc-ep-act {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  min-width: 34px;
+  min-height: 30px;
+  padding: 3px 8px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--fg-muted, #888);
+  font-size: 12px;
+  cursor: pointer;
+}
+.tc-ep-act:hover { background: rgba(128, 128, 128, .14); color: var(--fg, #222); }
+.tc-ep-act:focus-visible { outline: 1px solid var(--accent, #4a7dff); outline-offset: 1px; }
+.tc-ep-chev { display: inline-block; transition: transform .2s; }
+.tc-embedded-panel.collapsed .tc-ep-chev { transform: rotate(-90deg); }
 .tc-embedded-panel-body {
   max-height: 560px;
   overflow: auto;
-  /* 面板本体多数自适应宽度；超宽内容横向滚动而不是撑破气泡 */
-  overflow-x: auto;
+  transition: max-height .25s ease;
+}
+.tc-embedded-panel.collapsed .tc-embedded-panel-body { max-height: 0; }
+.tc-embedded-panel-fit {
+  width: min(420px, 100%);
+  margin: 0 auto;
+}
+
+/* 全屏浮层：portal 到宿主 #plite-overlay-root；fixed/inset/z-index 由宿主
+   styles.css 的 .tc-embedded-panel-fs 提供（插件 CSS 禁 position:fixed，构建门禁）。 */
+.tc-embedded-panel-fs {
+  background: var(--bg, #fff);
+  display: flex;
+  flex-direction: column;
+}
+.tc-embedded-panel-fs-title {
+  display: flex;
+  align-items: center;
+  padding: 10px 14px;
+  padding-top: max(10px, env(safe-area-inset-top));
+  border-bottom: 1px solid var(--border);
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--fg, #222);
+}
+.tc-embedded-panel-fs-title span:first-child { flex: 1; }
+.tc-embedded-panel-fs-body { flex: 1; overflow: auto; }
+
+/* 窄屏：动作钮收成图标并加大触控目标、内容铺满 */
+@media (max-width: 600px) {
+  .tc-ep-act { min-width: 42px; min-height: 40px; font-size: 14px; }
+  .tc-ep-lbl { display: none; }
+  .tc-embedded-panel-fit { width: 100%; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .tc-embedded-panel-body { transition: none; }
+  .tc-ep-chev { transition: none; }
 }

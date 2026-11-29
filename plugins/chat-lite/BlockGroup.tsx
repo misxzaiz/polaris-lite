@@ -14,11 +14,25 @@
  */
 import { Component } from 'react';
 import { Fragment, useEffect, useState } from 'react';
-import { CHANNEL_ARTIFACT_RENDERERS, CHANNEL_ARTIFACT_TOOL_NAMES, CHANNEL_HOST_COMPONENT_RESOLVER } from '@sdk';
+import { createPortal } from 'react-dom';
+import {
+  CHANNEL_ARTIFACT_RENDERERS, CHANNEL_ARTIFACT_TOOL_NAMES, CHANNEL_HOST_COMPONENT_RESOLVER,
+  CHANNEL_DRAWER_STATE, CHANNEL_DRAWER_EVENT, CHANNEL_PANEL_INTENT,
+} from '@sdk';
 import { Markdown } from './markdown';
 import type { AsstBlock, ArtifactCardData, ToolCardData, ToolCardMessage } from './store';
 import { ToolCard } from './ToolCard';
 import { InteractiveCard } from './InteractiveCard';
+
+/** 面板直达：展开右栏抽屉并派发面板意图（宿主 SlotOutlet 按 title 切激活 tab）。
+ *  与 SessionSettingsPanel.openPanelDirect / notification-center requestPanel 同一链路
+ *  （@sdk CHANNEL_PANEL_INTENT），内嵌面板「转右栏」动作零新协议。 */
+function openPanelDirect(title: string): void {
+  const w = window as unknown as Record<string, unknown>;
+  w[CHANNEL_DRAWER_STATE] = 'panel';
+  window.dispatchEvent(new CustomEvent(CHANNEL_DRAWER_EVENT, { detail: 'panel' }));
+  window.dispatchEvent(new CustomEvent(CHANNEL_PANEL_INTENT, { detail: { slot: 'panel', title } }));
+}
 
 /**
  * 单卡渲染隔离罩（六层保底第 3 层，2026-11-28）：一张毒卡只降级一张卡，
@@ -338,6 +352,55 @@ export function renderBlocks(
 /** 产物渲染器类型（window 桥；组件由 html-preview 等产物插件在 setup 时登记） */
 type ArtifactRenderer = (props: { callId: string; title: string; data: Record<string, unknown> }) => React.ReactNode;
 
+/** 内嵌面板壳（2026-11-29）：标题栏三档动作——折叠 / 转右栏 / 全屏。
+ *  - 折叠：收起内容只留标题条，长对话不占地方；
+ *  - 转右栏：openPanelDirect 深链（宿主切 tab + 开抽屉），正经操作场景；
+ *  - 全屏：portal 到宿主 #plite-overlay-root（插件 CSS 禁 fixed，浮层走宿主根合规），
+ *    Esc 关闭；面板本体在两处独立挂载（右栏实例不受影响，内嵌态与全屏态 state 不互通）。
+ *  内容限宽 420px 居中（面板按 320px 右栏设计），窄屏铺满（chat.css 媒体查询）。 */
+function EmbeddedPanel({ title, panelComp: PanelComp, dataPanel }: {
+  title: string; panelComp: React.ComponentType; dataPanel: string;
+}): React.ReactNode {
+  const [collapsed, setCollapsed] = useState(false);
+  const [fs, setFs] = useState(false);
+  useEffect(() => {
+    if (!fs) return;
+    const onKey = (e: KeyboardEvent): void => { if (e.key === 'Escape') setFs(false); };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [fs]);
+  const overlayRoot = typeof document !== 'undefined' ? document.getElementById('plite-overlay-root') : null;
+  return (
+    <div className={`tc-embedded-panel${collapsed ? ' collapsed' : ''}`} data-panel={dataPanel}>
+      <div className="tc-embedded-panel-title">
+        <span className="tc-embedded-panel-name">{title}</span>
+        <button className="tc-ep-act" onClick={() => setCollapsed(!collapsed)} title={collapsed ? '展开' : '折叠'}>
+          <svg className="tc-ep-chev" viewBox="0 0 16 16" width="12" height="12" aria-hidden><path d="M3 6l5 5 5-5" fill="none" stroke="currentColor" strokeWidth="1.5"/></svg><span className="tc-ep-lbl">{collapsed ? '展开' : '折叠'}</span>
+        </button>
+        <button className="tc-ep-act" onClick={() => openPanelDirect(title)} title="转到右侧面板">
+          <span className="tc-ep-lbl">右栏</span>
+        </button>
+        <button className="tc-ep-act" onClick={() => setFs(true)} title="全屏"><svg viewBox="0 0 16 16" width="13" height="13" aria-hidden><path d="M2 6V2h4M2 2l4.5 4.5M14 10v4h-4M14 14l-4.5-4.5M14 6V2h-4M14 2L9.5 6.5M2 10v4h4M2 14l4.5-4.5" fill="none" stroke="currentColor" strokeWidth="1.5"/></svg></button>
+      </div>
+      <div className="tc-embedded-panel-body">
+        <div className="tc-embedded-panel-fit"><PanelComp /></div>
+      </div>
+      {fs && (overlayRoot
+        ? createPortal(
+            <div className="tc-embedded-panel-fs">
+              <div className="tc-embedded-panel-fs-title">
+                <span>{title}</span>
+                <button className="tc-ep-act" onClick={() => setFs(false)} title="关闭全屏"><svg viewBox="0 0 16 16" width="13" height="13" aria-hidden><path d="M4 4l8 8M12 4l-8 8" fill="none" stroke="currentColor" strokeWidth="1.5"/></svg></button>
+              </div>
+              <div className="tc-embedded-panel-fs-body"><PanelComp /></div>
+            </div>,
+            overlayRoot,
+          )
+        : null)}
+    </div>
+  );
+}
+
 function ArtifactSlot({ card }: { card: ArtifactCardData }): React.ReactNode {
   const registry = (window as unknown as Record<string, unknown>)[CHANNEL_ARTIFACT_RENDERERS] as
     | Record<string, ArtifactRenderer>
@@ -345,11 +408,10 @@ function ArtifactSlot({ card }: { card: ArtifactCardData }): React.ReactNode {
   const Renderer = card.rendererType ? registry?.[card.rendererType] : undefined;
   if (Renderer) return <Renderer callId={card.callId} title={card.title} data={card.data} />;
 
-  // 通用面板兜底（2026-11-29 open_panel 通用化）：rendererType 形如
-  // `<pluginId>.<component>`（panels.json 的面板 id）时，经宿主组件解析桥取右侧
-  // 面板本体组件渲染在消息流里——面板插件无需各自登记 artifact 渲染器。
-  // 分隔符约定：组件名是 PascalCase，取最后一个 '.' 前后拆 pluginId/component，
-  // 兼容插件 id 本身含 '.' 的情况。
+  // 通用面板兜底（2026-11-29 open_panel 通用化；11-29 下午升级三档动作）：
+  // rendererType 形如 `<pluginId>.<component>`（panels.json 面板 id）时，经宿主组件
+  // 解析桥取右侧面板本体组件渲染在消息流里。取最后一个 '.' 前后拆 pluginId/component，
+  // 兼容插件 id 含 '.'。标题栏三档：折叠 | 转右栏（深链直达 tab）| 全屏（宿主 overlay 根 portal）。
   const hostResolver = (window as unknown as Record<string, unknown>)[CHANNEL_HOST_COMPONENT_RESOLVER] as
     | ((pluginId: string, component: string) => React.ComponentType | undefined)
     | undefined;
@@ -360,14 +422,7 @@ function ArtifactSlot({ card }: { card: ArtifactCardData }): React.ReactNode {
     const component = rt.slice(dot + 1);
     const PanelComp = hostResolver(pluginId, component);
     if (PanelComp) {
-      return (
-        <div className="tc-embedded-panel" data-panel={rt}>
-          <div className="tc-embedded-panel-title">{card.title}</div>
-          <div className="tc-embedded-panel-body">
-            <PanelComp />
-          </div>
-        </div>
-      );
+      return <EmbeddedPanel title={card.title} panelComp={PanelComp} dataPanel={rt} />;
     }
   }
 

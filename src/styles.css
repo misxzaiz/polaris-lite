@@ -578,3 +578,13 @@ body.ws-dragging-tab { cursor: grabbing; }
 
 
 
+
+/* ===== 内嵌面板全屏浮层锚点（chat-lite EmbeddedPanel，2026-11-29） =====
+ * 插件经 createPortal 把全屏面板挂进 #plite-overlay-root，fixed/inset 由宿主持有
+ * （与 .slot-overlay-root 同一合规范式：插件 CSS 禁 position:fixed）。外观（配色/
+ * 边框/内距）在 chat-lite chat.css，这里只管锚定与栈位。z-index 低于宿主 toast。 */
+.tc-embedded-panel-fs {
+  position: fixed;
+  inset: 0;
+  z-index: 70;
+}
