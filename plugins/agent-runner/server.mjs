@@ -1417,11 +1417,11 @@ function syncUserMessage(run, prompt, createdAt, userId, attachments) {
     // 登录门禁
     const session = getSession?.(req);
     if (!session) return send(res, 401, { error: 'unauthorized', code: 'SESSION_REQUIRED' });
-    if (hardOff) return send(res, 403, { error: 'agent runner disabled (PLITE_AGENT_RUNNER=0)', code: 'RUNNER_DISABLED' });
 
     // ---- POST /api/agent/attachments/persist：直连兜底落盘（chat-lite 回落通道专用） ----
     // runner 拒发（体超限/并发满/暂不可达）时，前端在回落直连前把附件落盘收件箱，
     // 保证「至少保存到临时文件」不依赖通道。幂等性靠随机后缀（不重跑 /start 就不会重复）。
+    // 注意：排在 hardOff 之前——PLITE_AGENT_RUNNER=0 只是关编排，不该关掉兜底落盘。
     if (pathname === '/api/agent/attachments/persist' && req.method === 'POST') {
       let body;
       try { body = JSON.parse((await readBody(req, START_BODY_LIMIT)) || '{}'); }
@@ -1433,6 +1433,8 @@ function syncUserMessage(run, prompt, createdAt, userId, attachments) {
       audit({ op: 'attachments-persist', sessionId: String(body.sessionId ?? ''), count: files.length, channel: 'fallback' });
       return send(res, 200, { ok: true, files });
     }
+
+    if (hardOff) return send(res, 403, { error: 'agent runner disabled (PLITE_AGENT_RUNNER=0)', code: 'RUNNER_DISABLED' });
 
     // ---- POST /api/agent/start：发起/续跑编排 ----
     if (pathname === '/api/agent/start' && req.method === 'POST') {

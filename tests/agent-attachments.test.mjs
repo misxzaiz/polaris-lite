@@ -85,6 +85,34 @@ test('/start 体上限 32MB：上限内过解析（sessionId invalid），超限
   assert.ok(auditLog.some((l) => l.includes('"op":"start-reject"')), '超限拒发有审计留痕');
 });
 
+test('attachments/persist：PLITE_AGENT_RUNNER=0（hardOff）下兜底落盘仍可用', async (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'plite-att-'));
+  const dataDir = join(root, 'data');
+  mkdirSync(dataDir, { recursive: true });
+  t.after(() => { try { rmSync(root, { recursive: true, force: true }); } catch { /* 忽略 */ } });
+  const prev = process.env.PLITE_AGENT_RUNNER;
+  process.env.PLITE_AGENT_RUNNER = '0';
+  try {
+    const mw = createServerPart({ getSession: () => ({ user: { name: 'tester' } }), dataDir });
+    const chunks = [Buffer.from(JSON.stringify({ sessionId: 's-hardoff', attachments: [{ name: 'a.txt', mime: 'text/plain', textContent: 'survives hardoff' }] }))];
+    const req = { url: '/api/agent/attachments/persist', method: 'POST', headers: {}, async *[Symbol.asyncIterator]() { for (const c of chunks) yield c; } };
+    const res = { code: 0, body: '', writeHead(c) { this.code = c; return this; }, end(b) { this.body = b ?? ''; } };
+    await mw(req, res, () => {});
+    const j = JSON.parse(res.body);
+    assert.equal(res.code, 200, 'hardOff 不影响兜底落盘');
+    assert.equal(j.files.length, 1);
+    assert.ok(existsSync(j.files[0].abs));
+    // 而 /start 在 hardOff 下仍应 403（编排真被关掉）
+    const chunks2 = [Buffer.from(JSON.stringify({ sessionId: 's-hardoff', prompt: 'x' }))];
+    const req2 = { url: '/api/agent/start', method: 'POST', headers: {}, async *[Symbol.asyncIterator]() { for (const c of chunks2) yield c; } };
+    const res2 = { code: 0, body: '', writeHead(c) { this.code = c; return this; }, end(b) { this.body = b ?? ''; } };
+    await mw(req2, res2, () => {});
+    assert.equal(res2.code, 403);
+  } finally {
+    if (prev === undefined) delete process.env.PLITE_AGENT_RUNNER; else process.env.PLITE_AGENT_RUNNER = prev;
+  }
+});
+
 test('attachments/persist：未登录 401；空附件返回空清单', async (t) => {
   const root = mkdtempSync(join(tmpdir(), 'plite-att-'));
   const dataDir = join(root, 'data');
