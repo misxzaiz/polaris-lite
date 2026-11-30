@@ -13,6 +13,14 @@
 import { CHANNEL_PET_CHAT } from '@sdk';
 import { useSessionStore, isToolCard } from './store';
 import type { StoreMessage } from './store';
+import { SRV } from './serverApi';
+
+/** 可选工作区（服务端 /api/fs/roots 的登记根，只取可用项） */
+export interface PetWorkspace {
+  id: string;
+  label: string;
+  path: string;
+}
 
 /** 气泡渲染用的单条消息（纯文本口径，工具卡/思考流不进正文） */
 export interface PetChatMessage {
@@ -37,6 +45,10 @@ export interface PetChatBridge {
   setMemoryScope(sessionId: string, scope: string): void;
   /** 设置该会话模型（providerId|modelId；空=跟随全局默认） */
   setModel(sessionId: string, providerId: string, modelId: string): void;
+  /** 设置该会话工作区 root id（空=跟随全局默认；随 meta 上云） */
+  setWorkspace(sessionId: string, workspaceId: string): void;
+  /** 可选工作区列表（复用 file-browser 的登记根，不在桌宠侧重造） */
+  workspaces(): Promise<PetWorkspace[]>;
   /** 该会话是否仍在流式输出 */
   isStreaming(sessionId: string): boolean;
 }
@@ -102,6 +114,24 @@ export function installPetBridge(deps: {
     isStreaming(sessionId) {
       const session = useSessionStore.getState().sessions.find((s) => s.id === sessionId);
       return !!session?.messages.some((m) => !isToolCard(m) && (m as { streaming?: boolean }).streaming);
+    },
+    setWorkspace(sessionId, workspaceId) {
+      useSessionStore.getState().setSessionWorkspace(sessionId, workspaceId || undefined);
+    },
+    async workspaces() {
+      // 端点经 SRV 登记（本文件是 chat-lite 的唯一跨插件 HTTP 出处）
+      try {
+        const r = await fetch(`${SRV.fs}/roots`, { credentials: 'include' });
+        const j = (await r.json().catch(() => null)) as {
+          roots?: Array<{ id?: string; label?: string; path?: string; missing?: boolean }>;
+        } | null;
+        return (j?.roots ?? [])
+          .filter((x): x is { id: string; label: string; path: string } =>
+            !!x && typeof x.id === 'string' && typeof x.path === 'string' && !x.missing)
+          .map((x) => ({ id: x.id, label: x.label || x.path, path: x.path }));
+      } catch {
+        return [];
+      }
     },
   };
   (window as unknown as Record<string, unknown>)[CHANNEL_PET_CHAT] = bridge;

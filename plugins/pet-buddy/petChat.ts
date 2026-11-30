@@ -17,6 +17,13 @@ export interface PetChatMessage {
   streaming: boolean;
 }
 
+/** 可选对话工作区（服务端登记根） */
+export interface PetWorkspace {
+  id: string;
+  label: string;
+  path: string;
+}
+
 interface PetChatBridge {
   ensure(petId: string, title: string, memoryScope?: string): string;
   send(sessionId: string, text: string): Promise<void>;
@@ -24,6 +31,8 @@ interface PetChatBridge {
   subscribe(sessionId: string, cb: () => void): () => void;
   setMemoryScope(sessionId: string, scope: string): void;
   setModel(sessionId: string, providerId: string, modelId: string): void;
+  setWorkspace(sessionId: string, workspaceId: string): void;
+  workspaces(): Promise<PetWorkspace[]>;
   isStreaming(sessionId: string): boolean;
 }
 
@@ -45,18 +54,25 @@ export function ensurePetChat(
   persona: string,
   memoryScope: string,
   modelId: string,
+  workspaceId: string,
 ): string | null {
   const b = bridge();
   if (!b) return null;
   const sid = b.ensure(petId, title, memoryScope);
   if (!sid) return null;
-  // 记忆域/模型可能变化（面板切换），每次 ensure 都同步一次（幂等）
+  // 记忆域/模型/工作区可能变化（面板切换），每次 ensure 都同步一次（幂等）
   b.setMemoryScope(sid, memoryScope);
   const [providerId, mid] = modelId.split('|');
   b.setModel(sid, providerId || '', mid || '');
+  b.setWorkspace(sid, workspaceId);
   // 角色卡写 system-prompt 会话覆盖段；空角色卡用内置见夏/见晚人设
   writePersona(api, sid, persona || defaultPersona(petId));
   return sid;
+}
+
+/** 可选工作区列表（桥不可用返回空） */
+export function listPetWorkspaces(): Promise<PetWorkspace[]> {
+  return bridge()?.workspaces() ?? Promise.resolve([]);
 }
 
 function defaultPersona(petId: string): string {

@@ -1,20 +1,23 @@
 /**
- * PetSettingsPanel：桌宠管理面板（形象大小 / 随机游走 / 显隐 / 对话后回应 / 动作列表 /
- * 归位 / 形象切换 / 记忆模式 / 角色卡 / 模型）。
+ * PetSettingsPanel：桌宠管理面板（2026-11-30 多实例版）。
+ *
+ * 结构：形象切换 chips（见夏/见晚） → 选中形象的独立设置 → 全局设置 → 动作表 → 归位。
+ * 每个形象独立持有：同屏显隐 / 尺寸 / 游走 / 层次 / 记忆 / 模型 / 工作区 / 角色卡；
+ * 全局持有：对话后自动回应 / 世界场景 / 躲猫猫得分。
  *
  * 与桌宠 overlay 共用 store.ts 的 apiRef（setup 里 setPetApi 注入），
  * 配置落 cap.kv 跨设备同步、进程内订阅即时通知桌宠重渲染。
  * 移动端适配（用户手机端为主）：滑块满宽、开关 44px 触达、单列卡片。
- * 图标用 SVG 细线（项目纪律：不用 emoji/符号字符）。
  */
 import { useEffect, useState } from 'react';
 import { fetchActions, type PetAction } from './actions';
+import { listPetWorkspaces } from './petChat';
 import {
-  DEFAULT_CONFIG, getPetApi, loadConfig, saveConfig, resetPosition, type PetConfig, type MemoryMode,
+  createDefaultConfig, getPetApi, instanceOf, loadConfig, saveConfig, resetPosition,
+  petNameOf, type MemoryMode, type PetConfig, type PetInstance, type PetLayer, type WorldId,
 } from './store';
 import './panel.css';
 
-/** 细线 SVG 图标（24 viewBox，stroke 风） */
 function PetIcon() {
   return (
     <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
@@ -40,15 +43,33 @@ const MEMORY_LABEL: Record<MemoryMode, string> = {
   off: '隔离（不记录）',
 };
 
+const LAYER_LABEL: Record<PetLayer, string> = {
+  front: '最上层（浮在内容上）',
+  behind: '藏到文字后（半掩）',
+};
+
+const WORLD_LABEL: Record<WorldId, string> = {
+  desk: '桌面（散落在应用各处）',
+  room: '房间',
+  seaside: '海边',
+};
+
 export function PetSettingsPanel() {
-  const [cfg, setCfg] = useState<PetConfig>({ ...DEFAULT_CONFIG });
+  const [cfg, setCfg] = useState<PetConfig>(createDefaultConfig);
   const [loaded, setLoaded] = useState(false);
+  const [selected, setSelected] = useState<string>('jianxia');
   const [actions, setActions] = useState<PetAction[]>([]);
   const [models, setModels] = useState<{ value: string; label: string }[]>([]);
+  const [workspaces, setWorkspaces] = useState<{ id: string; label: string }[]>([]);
 
   useEffect(() => {
-    void loadConfig().then((c) => { setCfg(c); setLoaded(true); });
+    void loadConfig().then((c) => {
+      setCfg(c);
+      setLoaded(true);
+      if (!instanceOf(c, selected) && c.instances[0]) setSelected(c.instances[0].id);
+    });
     void fetchActions(getPetApi()).then(setActions);
+    void listPetWorkspaces().then((ws) => setWorkspaces(ws.map((w) => ({ id: w.id, label: w.label }))));
     // 模型列表（cap.model.admin，masked；失败静默留空=跟随全局默认）
     const api = getPetApi();
     if (api) {
@@ -64,18 +85,19 @@ export function PetSettingsPanel() {
         })
         .catch(() => undefined);
     }
-  }, []);
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const patch = (next: Partial<PetConfig>): void => {
-    setCfg((prev) => {
-      const merged = { ...prev, ...next };
-      void saveConfig(merged);
-      return merged;
-    });
+  const save = (next: PetConfig): void => { setCfg(next); void saveConfig(next); };
+
+  const patchGlobal = (next: Partial<PetConfig>): void => save({ ...cfg, ...next });
+
+  const patchInst = (id: string, next: Partial<PetInstance>): void => {
+    save({ ...cfg, instances: cfg.instances.map((i) => (i.id === id ? { ...i, ...next } : i)) });
   };
 
-  const [providerId, modelId] = cfg.modelId.split('|');
-  const modelValue = cfg.modelId ? `${providerId}|${modelId}` : '';
+  const current = instanceOf(cfg, selected) ?? cfg.instances[0];
+  const [providerId, modelId] = (current?.modelId ?? '').split('|');
+  const modelValue = current?.modelId ? `${providerId}|${modelId}` : '';
 
   return (
     <div className="pet-panel">
@@ -83,97 +105,182 @@ export function PetSettingsPanel() {
 
       {!loaded && <div className="pet-panel-hint">加载中…</div>}
 
-      <div className="pet-field">
-        <div className="pet-field-head">
-          <label htmlFor="pet-size">形象大小</label>
-          <span className="pet-field-val">{cfg.size} px</span>
-        </div>
-        <input
-          id="pet-size"
-          className="pet-range"
-          type="range"
-          min={48}
-          max={200}
-          step={4}
-          value={cfg.size}
-          onChange={(e) => patch({ size: Number(e.target.value) })}
-        />
-        <div className="pet-range-scale"><span>小</span><span>大</span></div>
+      {/* 形象切换 chips：点谁编辑谁；圆点表示是否同屏 */}
+      <div className="pet-chips" role="tablist" aria-label="选择要设置的形象">
+        {cfg.instances.map((i) => (
+          <button
+            key={i.id}
+            type="button"
+            role="tab"
+            aria-selected={i.id === current?.id}
+            className={`pet-chip${i.id === current?.id ? ' on' : ''}${i.shown ? '' : ' off'}`}
+            onClick={() => setSelected(i.id)}
+          >
+            <span className="pet-chip-dot" aria-hidden="true" />
+            {petNameOf(i.id)}
+          </button>
+        ))}
       </div>
 
+      {current && (
+        <>
+          <label className="pet-toggle-row">
+            <span className="pet-toggle-label">{petNameOf(current.id)}·同屏显示</span>
+            <input
+              type="checkbox"
+              checked={current.shown}
+              onChange={(e) => patchInst(current.id, { shown: e.target.checked })}
+            />
+            <span className="pet-switch" aria-hidden="true" />
+          </label>
+
+          <div className="pet-field">
+            <div className="pet-field-head">
+              <label htmlFor="pet-size">形象大小</label>
+              <span className="pet-field-val">{current.size} px</span>
+            </div>
+            <input
+              id="pet-size"
+              className="pet-range"
+              type="range"
+              min={48}
+              max={200}
+              step={4}
+              value={current.size}
+              onChange={(e) => patchInst(current.id, { size: Number(e.target.value) })}
+            />
+            <div className="pet-range-scale"><span>小</span><span>大</span></div>
+          </div>
+
+          <div className="pet-field">
+            <div className="pet-field-head"><label htmlFor="pet-layer">显示层次</label></div>
+            <select
+              id="pet-layer"
+              className="pet-select"
+              value={current.layer}
+              onChange={(e) => patchInst(current.id, { layer: e.target.value as PetLayer })}
+            >
+              <option value="front">{LAYER_LABEL.front}</option>
+              <option value="behind">{LAYER_LABEL.behind}</option>
+            </select>
+            <div className="pet-panel-hint">「藏到文字后」= 磨砂横条压在下半身，视觉上被内容挡住</div>
+          </div>
+
+          <div className="pet-field">
+            <div className="pet-field-head"><label htmlFor="pet-memory">记忆模式</label></div>
+            <select
+              id="pet-memory"
+              className="pet-select"
+              value={current.memoryMode}
+              onChange={(e) => patchInst(current.id, { memoryMode: e.target.value as MemoryMode })}
+            >
+              <option value="private">{MEMORY_LABEL.private}</option>
+              <option value="shared">{MEMORY_LABEL.shared}</option>
+              <option value="off">{MEMORY_LABEL.off}</option>
+            </select>
+          </div>
+
+          <div className="pet-field">
+            <div className="pet-field-head"><label htmlFor="pet-model">对话模型</label></div>
+            <select
+              id="pet-model"
+              className="pet-select"
+              value={modelValue}
+              onChange={(e) => patchInst(current.id, { modelId: e.target.value })}
+            >
+              <option value="">跟随全局默认</option>
+              {models.map((m) => <option key={m.value} value={m.value}>{m.label}</option>)}
+            </select>
+            <div className="pet-panel-hint">选后立即对该桌宠会话生效</div>
+          </div>
+
+          <div className="pet-field">
+            <div className="pet-field-head"><label htmlFor="pet-workspace">对话工作区</label></div>
+            <select
+              id="pet-workspace"
+              className="pet-select"
+              value={current.workspaceId}
+              onChange={(e) => patchInst(current.id, { workspaceId: e.target.value })}
+            >
+              <option value="">跟随全局默认</option>
+              {workspaces.map((w) => <option key={w.id} value={w.id}>{w.label}</option>)}
+            </select>
+            <div className="pet-panel-hint">
+              {workspaces.length ? '她本次对话读写的目录（随会话上云）' : '暂无登记目录，可在文件面板添加'}
+            </div>
+          </div>
+
+          <div className="pet-field">
+            <div className="pet-field-head">
+              <label htmlFor="pet-persona">角色卡 / 提示词</label>
+              <span className="pet-field-val">{current.persona.length}/4000</span>
+            </div>
+            <textarea
+              id="pet-persona"
+              className="pet-textarea"
+              value={current.persona}
+              placeholder={`留空=用内置人设（${petNameOf(current.id)}）`}
+              onChange={(e) => patchInst(current.id, { persona: e.target.value })}
+            />
+          </div>
+
+          <label className="pet-toggle-row">
+            <span className="pet-toggle-label">随机游走</span>
+            <input
+              type="checkbox"
+              checked={current.walk}
+              onChange={(e) => patchInst(current.id, { walk: e.target.checked })}
+            />
+            <span className="pet-switch" aria-hidden="true" />
+          </label>
+        </>
+      )}
+
+      {/* ---- 全局 ---- */}
       <div className="pet-field">
-        <div className="pet-field-head"><label htmlFor="pet-avatar">形象</label></div>
+        <div className="pet-field-head"><label htmlFor="pet-world">世界场景</label></div>
         <select
-          id="pet-avatar"
+          id="pet-world"
           className="pet-select"
-          value={cfg.petId}
-          onChange={(e) => patch({ petId: e.target.value })}
+          value={cfg.world}
+          onChange={(e) => patchGlobal({ world: e.target.value as WorldId })}
         >
-          <option value="jianxia">见夏（姐姐 · 傲娇）</option>
-          <option value="jianwan">见晚（妹妹 · 活泼）</option>
+          <option value="desk">{WORLD_LABEL.desk}</option>
+          <option value="room">{WORLD_LABEL.room}</option>
+          <option value="seaside">{WORLD_LABEL.seaside}</option>
         </select>
-        <div className="pet-panel-hint">切换形象=换对应会话与角色卡（多桌宠地基）</div>
+        <div className="pet-panel-hint">进入房间/海边后，点小人依旧可以就地聊天</div>
       </div>
-
-      <div className="pet-field">
-        <div className="pet-field-head"><label htmlFor="pet-memory">记忆模式</label></div>
-        <select
-          id="pet-memory"
-          className="pet-select"
-          value={cfg.memoryMode}
-          onChange={(e) => patch({ memoryMode: e.target.value as MemoryMode })}
-        >
-          <option value="private">{MEMORY_LABEL.private}</option>
-          <option value="shared">{MEMORY_LABEL.shared}</option>
-          <option value="off">{MEMORY_LABEL.off}</option>
-        </select>
-      </div>
-
-      <div className="pet-field">
-        <div className="pet-field-head"><label htmlFor="pet-model">对话模型</label></div>
-        <select
-          id="pet-model"
-          className="pet-select"
-          value={modelValue}
-          onChange={(e) => patch({ modelId: e.target.value })}
-        >
-          <option value="">跟随全局默认</option>
-          {models.map((m) => <option key={m.value} value={m.value}>{m.label}</option>)}
-        </select>
-        <div className="pet-panel-hint">选后立即对该桌宠会话生效</div>
-      </div>
-
-      <div className="pet-field">
-        <div className="pet-field-head">
-          <label htmlFor="pet-persona">角色卡 / 提示词</label>
-          <span className="pet-field-val">{cfg.persona.length}/4000</span>
-        </div>
-        <textarea
-          id="pet-persona"
-          className="pet-textarea"
-          value={cfg.persona}
-          placeholder="留空=用内置人设（见夏傲娇 / 见晚活泼）"
-          onChange={(e) => patch({ persona: e.target.value })}
-        />
-      </div>
-
-      <label className="pet-toggle-row">
-        <span className="pet-toggle-label">随机游走</span>
-        <input type="checkbox" checked={cfg.walk} onChange={(e) => patch({ walk: e.target.checked })} />
-        <span className="pet-switch" aria-hidden="true" />
-      </label>
-
-      <label className="pet-toggle-row">
-        <span className="pet-toggle-label">显示桌宠</span>
-        <input type="checkbox" checked={cfg.shown} onChange={(e) => patch({ shown: e.target.checked })} />
-        <span className="pet-switch" aria-hidden="true" />
-      </label>
 
       <label className="pet-toggle-row">
         <span className="pet-toggle-label">对话后自动回应</span>
-        <input type="checkbox" checked={cfg.autoReact} onChange={(e) => patch({ autoReact: e.target.checked })} />
+        <input type="checkbox" checked={cfg.autoReact} onChange={(e) => patchGlobal({ autoReact: e.target.checked })} />
         <span className="pet-switch" aria-hidden="true" />
       </label>
+
+      <div className="pet-field">
+        <div className="pet-field-head">
+          <span>躲猫猫</span>
+          <span className="pet-field-val">已找到 {cfg.foundScore} 次</span>
+        </div>
+        <div className="pet-inline-actions">
+          <button
+            type="button"
+            className="pet-mini-btn"
+            onClick={() => patchGlobal({ foundScore: 0 })}
+            disabled={cfg.foundScore === 0}
+          >清零</button>
+          <button
+            type="button"
+            className="pet-mini-btn"
+            onClick={() => patchGlobal({ world: 'desk' })}
+            disabled={cfg.world === 'desk'}
+          >回桌面</button>
+        </div>
+        <div className="pet-panel-hint">
+          躲猫猫入口在小人头顶 ··· 菜单；开启后她俩会缩小伪装，点中就得分。
+        </div>
+      </div>
 
       <div className="pet-field">
         <div className="pet-field-head">
@@ -199,10 +306,12 @@ export function PetSettingsPanel() {
           <path d="M3 12a9 9 0 1 0 2.6-6.4L3 8" />
           <path d="M3 3v5h5" />
         </svg>
-        归位
+        全部归位
       </button>
 
-      <p className="pet-panel-foot">拖动小人换位置 · 点头顶 ··· 就地对话 · AI 回复结束自动回应 · 设置自动保存</p>
+      <p className="pet-panel-foot">
+        拖动小人换位置 · 点小人就地对话 · 头顶 ··· 可躲猫猫/进房间 · 设置自动保存
+      </p>
     </div>
   );
 }

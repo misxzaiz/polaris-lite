@@ -1,4 +1,6 @@
-/* pet-buddy：全局桌宠样式（禁 fixed——overlay-global 容器由宿主 SlotLayout 提供定位上下文） */
+/* pet-buddy：全局桌宠样式（禁 fixed、禁 !important——overlay-global 容器由宿主提供定位上下文） */
+
+/* ===================== 桌宠本体 ===================== */
 
 .pet-buddy {
   position: absolute;
@@ -9,22 +11,27 @@
   align-items: center;
   gap: 2px;
   transition: left 0.7s ease, top 0.7s ease;
+  /* 多实例同屏：容器本身不拦截点击，只有贴图/按钮可点 */
+  pointer-events: none;
 }
+.pet-buddy .pet-menu-anchor,
+.pet-buddy .pet-grab { pointer-events: auto; }
 /* 拖拽中关闭平滑，避免跟手延迟 */
 .pet-buddy.dragging { transition: none; }
 
 .pet-grab {
+  position: relative;
   cursor: grab;
   touch-action: none;
   user-select: none;
   border-radius: 50%;
   padding: 2px;
-  transition: transform 0.15s;
+  transition: transform 0.18s ease, opacity 0.18s ease;
 }
-.pet-grab:active { cursor: grabbing; transform: scale(1.06); }
+.pet-grab:active { cursor: grabbing; }
+.pet-buddy.dragging .pet-grab { transform: scale(1.04); }
 
-/* 头顶 ··· 菜单入口：默认隐身，hover（桌面）/常驻低透明（手机）才浮现；
-   深色半透明圆底 + var(--accent) 细描边，呼应披外套 JK 黑金调性，不贴白膏药 */
+/* 头顶 ··· 菜单入口：默认隐身，hover/focus 才浮现；深色半透明圆底 + 金细描边 */
 .pet-menu-anchor {
   position: relative;
   display: flex;
@@ -44,10 +51,11 @@
   opacity: 0;
   cursor: pointer;
   backdrop-filter: blur(4px);
+  -webkit-backdrop-filter: blur(4px);
   transition: opacity 0.18s ease, transform 0.15s ease;
 }
 .pet-buddy:hover .pet-kebab,
-.pet-kebab:focus-visible { opacity: 0.9; }
+.pet-kebab:focus-visible { opacity: 0.92; }
 .pet-narrow .pet-kebab { opacity: 0.5; }
 .pet-kebab:active { transform: scale(0.9); }
 
@@ -60,13 +68,14 @@
   z-index: 30;
   display: flex;
   flex-direction: column;
-  min-width: 108px;
+  min-width: 118px;
   padding: 4px;
   border: 1px solid var(--accent);
   border-radius: 10px;
   background: rgba(18, 16, 20, 0.94);
   box-shadow: 0 6px 18px rgba(0, 0, 0, 0.35);
   backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
 }
 .pet-menu button {
   display: flex;
@@ -79,39 +88,39 @@
   color: var(--text, #eee);
   font-size: 13px;
   text-align: left;
+  white-space: nowrap;
   cursor: pointer;
 }
 .pet-menu button:hover:not(:disabled) { background: rgba(199, 166, 107, 0.16); }
 .pet-menu button:disabled { opacity: 0.4; cursor: not-allowed; }
 .pet-menu button svg { color: var(--accent); flex: 0 0 auto; }
 
+/* 全部收起后的爪印入口 */
 .pet-dock {
   position: absolute;
-  left: 8px;
-  top: 50%;
-  transform: translateY(-50%);
-  width: 34px;
-  height: 34px;
+  right: 14px;
+  bottom: 96px;
+  z-index: 6;
+  width: 40px;
+  height: 40px;
   border-radius: 50%;
-  border: 1px solid rgba(0, 0, 0, 0.08);
-  background: rgba(255, 255, 255, 0.9);
+  border: 1px solid var(--accent);
+  background: rgba(18, 16, 22, 0.6);
+  color: var(--accent);
   cursor: pointer;
-  font-size: 15px;
-  z-index: 5;
+  font-size: 16px;
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
 }
 
-/* sprite：帧层叠放（opacity 由 JS 控制，引擎步进）。
-   呼吸动画挂在容器本身（不是空叠层）：切帧只改子层 opacity，动画不重置；
-   transform-origin 设在脚底，人物像站着起伏而不是整块飘。 */
+/* sprite：帧层叠放（opacity 由 JS 切换）。呼吸动画挂在容器本身（不是空叠层），
+   transform-origin 在脚底，人物像站着起伏而不是整块飘。 */
 .pet-sprite {
   position: relative;
-  width: 96px;
-  height: 96px;
   animation: pet-breathe 3.2s ease-in-out infinite;
   transform-origin: center bottom;
 }
-/* 去白圈（2026-11-30）：帧为透明底 PNG，直接透在内容上。
-   drop-shadow 只作用于非透明像素，给深格纹人物一圈极淡描边保辨识，不产生方块底 */
+/* 透明帧直接透在内容上；drop-shadow 只作用于非透明像素，保辨识不产生方块底 */
 .pet-frame {
   position: absolute;
   inset: 0;
@@ -127,21 +136,69 @@
   50% { transform: scale(1.035); }
 }
 
-/* 窄屏：与桌面共用 .pet-buddy（透明帧，无白圈），仅按 NARROW_SCALE 缩小尺寸。
-   白圈悬浮球/白底卡片（.pet-fab*）已移除，避免两屏视觉割裂。 */
+/* ---- 层次：藏到文字后 ---- */
+.pet-buddy.behind { z-index: 2; }
+.pet-buddy.behind .pet-sprite { opacity: 0.92; }
+/* 磨砂横条压在下半身前面，视觉上像被一行文字挡住（纯视觉，不挡上半身点击） */
+.pet-occluder {
+  position: absolute;
+  left: -16%;
+  right: -16%;
+  top: 54%;
+  height: 30%;
+  z-index: 3;
+  border-radius: 6px;
+  background: rgba(18, 16, 22, 0.34);
+  backdrop-filter: blur(5px);
+  -webkit-backdrop-filter: blur(5px);
+  pointer-events: none;
+}
 
-/* ---- 就地对话气泡（极简双气泡：半透明玻璃 + 金细边，无背景块，贴桌宠不挡人）----
-   portal 到宿主 overlay.root（视口锚点；禁 fixed，由宿主锚定），位置由 JS 按桌宠实时位置算。 */
+/* ---- 躲猫猫 ---- */
+.pet-buddy.pet-hiding { z-index: 3; }
+.pet-buddy.pet-hiding .pet-grab { transform: scale(0.76); opacity: 0.88; }
+.pet-buddy.pet-hiding .pet-grab:hover { opacity: 1; }
+.pet-buddy.pet-hiding .pet-occluder { background: rgba(18, 16, 22, 0.55); }
+.pet-buddy.pet-hiding .pet-sprite { filter: saturate(0.75); }
+
+/* 世界里的小人盖在场景之上 */
+.pet-buddy.pet-in-world { z-index: 25; }
+
+/* 提示条（找到啦 / 进入房间） */
+.pet-toast {
+  position: absolute;
+  left: 50%;
+  bottom: 104px;
+  transform: translateX(-50%);
+  z-index: 500;
+  padding: 8px 14px;
+  border-radius: 999px;
+  border: 1px solid var(--accent);
+  background: rgba(18, 16, 22, 0.9);
+  color: var(--accent);
+  font-size: 13px;
+  white-space: nowrap;
+  animation: pet-toast-in 0.22s ease both;
+  pointer-events: none;
+}
+@keyframes pet-toast-in {
+  from { opacity: 0; transform: translate(-50%, 6px); }
+  to { opacity: 1; transform: translate(-50%, 0); }
+}
+
+/* ===================== 就地对话气泡 ===================== */
+
+/* 极简双气泡：半透明玻璃 + 金细边，无背景块，贴桌宠不挡人。
+   位置由 JS 按桌宠实时位置算；z-index 高于世界场景（400 > 40）。 */
 .pet-chat {
   position: absolute;
-  z-index: 4; /* 低于桌宠本体 z-index:5：即便计算有偏差也绝不压住她 */
+  z-index: 400;
   display: flex;
   flex-direction: column;
   gap: 7px;
   width: 240px;
   max-width: 74vw;
 }
-/* 回复框：限高可上下滚，不设背景（背景在每条气泡上，减少遮挡面积） */
 .pet-chat-body {
   display: flex;
   flex-direction: column;
@@ -202,7 +259,7 @@
 .pet-chat-input textarea:focus { border-color: var(--accent); }
 .pet-chat-input button {
   flex: 0 0 auto;
-  min-height: 44px; /* 手机触达 */
+  min-height: 44px;
   padding: 0 14px;
   border-radius: 10px;
   border: 1px solid var(--accent);
@@ -218,3 +275,244 @@
   .pet-chat-body { max-height: 150px; }
   .pet-chat-input textarea { font-size: 16px; } /* 防 iOS 聚焦自动缩放 */
 }
+
+/* ===================== 世界场景（房间 / 海边） ===================== */
+
+.pet-world {
+  position: absolute;
+  inset: 0;
+  z-index: 40;
+  overflow: hidden;
+  background: #0d0c11;
+  animation: pet-world-in 0.24s ease both;
+}
+@keyframes pet-world-in { from { opacity: 0; } to { opacity: 1; } }
+
+.pet-world-scenery { position: absolute; inset: 0; pointer-events: none; }
+/* 场景元素统一绝对定位（按 pw- 前缀选中，避免使用全局 * 选择器） */
+.pet-world-scenery > [class^="pw-"] { position: absolute; }
+
+.pet-world-bar {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 60;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 12px 14px calc(12px + env(safe-area-inset-bottom));
+  background: linear-gradient(180deg, transparent, rgba(8, 7, 10, 0.86) 55%);
+}
+.pet-world-title {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text, #eee);
+  min-width: 0;
+}
+.pet-world-title em {
+  font-style: normal;
+  font-size: 11px;
+  font-weight: 400;
+  color: var(--text-dim, #999);
+}
+.pet-world-actions { display: flex; gap: 8px; flex: 0 0 auto; }
+.pet-world-actions button {
+  min-height: 36px;
+  padding: 0 14px;
+  border-radius: 9px;
+  border: 1px solid rgba(199, 166, 107, 0.5);
+  background: rgba(18, 16, 22, 0.6);
+  color: var(--text, #eee);
+  font-size: 12.5px;
+  cursor: pointer;
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
+}
+.pet-world-actions button.primary {
+  border-color: var(--accent);
+  color: var(--accent);
+  background: rgba(199, 166, 107, 0.14);
+}
+
+/* ---- 房间 ---- */
+.pet-world-room { background: #171420; }
+.pw-wall {
+  top: 0; left: 0; right: 0; height: 64%;
+  background:
+    repeating-linear-gradient(90deg, rgba(255, 255, 255, 0.022) 0 2px, transparent 2px 46px),
+    linear-gradient(180deg, #2b2536, #211c2a);
+}
+.pw-wainscot {
+  top: 46%; left: 0; right: 0; height: 18%;
+  background: linear-gradient(180deg, #1d1826, #171320);
+  border-top: 1px solid rgba(199, 166, 107, 0.18);
+  border-bottom: 1px solid rgba(0, 0, 0, 0.4);
+}
+.pw-floor {
+  top: 64%; left: 0; right: 0; bottom: 0;
+  background:
+    repeating-linear-gradient(90deg, rgba(0, 0, 0, 0.16) 0 1px, transparent 1px 64px),
+    linear-gradient(180deg, #33293a, #1b1621);
+}
+.pw-window {
+  top: 8%; right: 9%; width: 28%; height: 27%;
+  border: 3px solid #3a3244;
+  border-radius: 6px;
+  background: linear-gradient(180deg, #1b2b46, #141d30);
+  box-shadow: inset 0 0 26px rgba(120, 160, 220, 0.18);
+  overflow: hidden;
+}
+.pw-moon {
+  top: 14%; right: 18%; width: 26%; aspect-ratio: 1; border-radius: 50%;
+  background: radial-gradient(circle at 35% 35%, #f7f2d8, #d8cfa8);
+  box-shadow: 0 0 18px rgba(247, 242, 216, 0.5);
+}
+.pw-star { width: 3px; height: 3px; border-radius: 50%; background: #fff; opacity: 0.8; }
+.pw-star.s1 { top: 22%; left: 18%; }
+.pw-star.s2 { top: 40%; left: 30%; }
+.pw-star.s3 { top: 14%; left: 44%; }
+.pw-mullion {
+  top: 0; bottom: 0; left: 50%; width: 3px; margin-left: -1.5px;
+  background: #3a3244;
+}
+.pw-bed {
+  left: 4%; bottom: 22%; width: 34%; height: 20%;
+  border-radius: 10px 10px 6px 6px;
+  background: linear-gradient(180deg, #3b3350, #2a2438);
+  border: 1px solid rgba(199, 166, 107, 0.16);
+}
+.pw-bed-head {
+  left: 0; top: 0; width: 8%; height: 100%;
+  border-radius: 10px 0 0 6px;
+  background: #463d5e;
+}
+.pw-pillow {
+  left: 8%; top: 16%; width: 26%; height: 36%;
+  border-radius: 8px; background: #e9e3d6;
+  box-shadow: 0 2px 4px rgba(0, 0, 0, 0.25);
+}
+.pw-quilt {
+  left: 30%; right: 5%; top: 46%; bottom: 10%;
+  border-radius: 8px;
+  background:
+    repeating-linear-gradient(45deg, rgba(199, 166, 107, 0.22) 0 6px, transparent 6px 14px),
+    #4a4160;
+}
+.pw-desk {
+  right: 7%; bottom: 26%; width: 28%; height: 6%;
+  border-radius: 4px;
+  background: linear-gradient(180deg, #5a4a3c, #3f342a);
+  box-shadow: 0 10px 0 -6px #2a2119, 0 26px 0 -22px #2a2119;
+}
+.pw-lamp { right: 12%; bottom: 32%; width: 26px; height: 46px; }
+.pw-lamp span {
+  position: absolute; left: 50%; bottom: 0; width: 2px; height: 28px;
+  margin-left: -1px; background: #6b5a48;
+}
+.pw-lamp::before {
+  content: ''; position: absolute; left: 0; top: 0; width: 100%; height: 20px;
+  border-radius: 12px 12px 3px 3px;
+  background: linear-gradient(180deg, #f0d79a, #c7a66b);
+  box-shadow: 0 0 18px rgba(240, 215, 154, 0.45);
+}
+.pw-chair {
+  right: 26%; bottom: 18%; width: 9%; height: 12%;
+  border-radius: 6px 6px 4px 4px;
+  background: #3d3348;
+  border: 1px solid rgba(255, 255, 255, 0.05);
+}
+.pw-rug {
+  left: 26%; bottom: 6%; width: 46%; height: 13%;
+  border-radius: 50%;
+  background: radial-gradient(ellipse at center, rgba(199, 166, 107, 0.22), rgba(199, 166, 107, 0.06) 70%, transparent 72%);
+}
+.pw-plant { left: 6%; bottom: 26%; width: 44px; height: 62px; }
+.pw-pot {
+  position: absolute; left: 50%; bottom: 0; width: 26px; height: 20px;
+  margin-left: -13px; border-radius: 4px 4px 7px 7px;
+  background: #6b4a3a;
+}
+.pw-leaf {
+  position: absolute; left: 50%; bottom: 18px; width: 10px; height: 26px;
+  margin-left: -5px; border-radius: 50% 50% 40% 40%;
+  background: linear-gradient(180deg, #4d7f5a, #2f5440);
+  transform-origin: center bottom;
+}
+.pw-leaf.l1 { transform: rotate(-32deg); }
+.pw-leaf.l2 { transform: rotate(0deg); height: 32px; }
+.pw-leaf.l3 { transform: rotate(32deg); }
+.pw-frame {
+  left: 10%; top: 12%; width: 12%; height: 15%;
+  border: 2px solid #4a4056;
+  border-radius: 3px;
+  background: linear-gradient(140deg, #3c4a63, #2a3346);
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.35);
+}
+
+/* ---- 海边 ---- */
+.pet-world-seaside { background: #0e1826; }
+.pw-seaside-sky {
+  top: 0; left: 0; right: 0; height: 66%;
+  background: linear-gradient(180deg, #1b2f52, #3d5a80 55%, #c98f6a 88%, #e8b98a);
+}
+.pw-sun {
+  left: 50%; top: 34%; width: 64px; height: 64px; margin-left: -32px;
+  border-radius: 50%;
+  background: radial-gradient(circle at 40% 40%, #fff4c9, #f0b25f 65%, #d77f3d);
+  box-shadow: 0 0 60px rgba(240, 178, 95, 0.55);
+}
+.pw-cloud { height: 18px; border-radius: 999px; background: rgba(255, 255, 255, 0.24); filter: blur(1px); }
+.pw-cloud.c1 { top: 12%; left: 12%; width: 90px; }
+.pw-cloud.c2 { top: 20%; right: 16%; width: 130px; }
+.pw-sea {
+  top: 58%; left: 0; right: 0; bottom: 26%;
+  background: linear-gradient(180deg, #2f5f7d, #1c3d57);
+}
+.pw-wave { height: 2px; left: 8%; right: 8%; background: rgba(255, 255, 255, 0.35); border-radius: 2px; }
+.pw-wave.w1 { top: 63%; }
+.pw-wave.w2 { top: 70%; left: 18%; right: 18%; opacity: 0.6; }
+.pw-sand {
+  bottom: 0; left: 0; right: 0; height: 26%;
+  background: linear-gradient(180deg, #d9bd8e, #b99762);
+}
+.pw-umbrella { right: 14%; bottom: 20%; width: 74px; height: 58px; }
+.pw-umbrella::before {
+  content: ''; position: absolute; left: 0; top: 0; width: 100%; height: 40px;
+  border-radius: 74px 74px 4px 4px;
+  background: repeating-conic-gradient(from -90deg at 50% 100%, #d76a5e 0 18deg, #f2e6d6 18deg 36deg);
+}
+.pw-umbrella-pole {
+  position: absolute; left: 50%; top: 36px; width: 3px; height: 44px;
+  margin-left: -1.5px; background: #8a6a4a;
+}
+.pw-towel {
+  left: 10%; bottom: 6%; width: 26%; height: 7%;
+  border-radius: 4px;
+  background: repeating-linear-gradient(90deg, #e2d3b6 0 14px, #c96f63 14px 28px);
+  opacity: 0.9;
+}
+.pw-starfish {
+  left: 20%; bottom: 15%; width: 18px; height: 18px;
+  background: #e08a6a;
+  clip-path: polygon(50% 0%, 62% 36%, 100% 38%, 70% 60%, 80% 100%, 50% 76%, 20% 100%, 30% 60%, 0% 38%, 38% 36%);
+}
+.pw-palm { right: 6%; bottom: 14%; width: 60px; height: 120px; }
+.pw-trunk {
+  position: absolute; left: 50%; bottom: 0; width: 10px; height: 84px;
+  margin-left: -5px; border-radius: 5px;
+  background: linear-gradient(90deg, #6b4f34, #8a6844);
+}
+.pw-frond {
+  position: absolute; left: 50%; top: 26px; width: 54px; height: 16px;
+  border-radius: 50% 6px 50% 6px;
+  background: linear-gradient(90deg, #2f6b4a, #4f9466);
+  transform-origin: left center;
+}
+.pw-frond.f1 { transform: rotate(-32deg); }
+.pw-frond.f2 { transform: rotate(6deg); }
+.pw-frond.f3 { transform: rotate(38deg); }

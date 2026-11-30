@@ -24,6 +24,7 @@ export interface BubbleProps {
   persona: string;
   memoryScope: string;
   modelId: string;
+  workspaceId: string;
   pos: { x: number; y: number };
   /** 桌宠当前边长（px），用于算避让距离，保证气泡不压本体 */
   size: number;
@@ -36,7 +37,7 @@ const clamp = (v: number, lo: number, hi: number): number => Math.min(hi, Math.m
 
 export function PetChatBubble(props: BubbleProps): JSX.Element | null {
   const {
-    hostApi, overlayRoot, petId, title, persona, memoryScope: scope, modelId,
+    hostApi, overlayRoot, petId, title, persona, memoryScope: scope, modelId, workspaceId,
     pos, size, narrow, onClose,
   } = props;
   const [sid, setSid] = useState<string | null>(null);
@@ -55,7 +56,7 @@ export function PetChatBubble(props: BubbleProps): JSX.Element | null {
   // 建/复用会话 + 订阅消息变化。会话按 petId 定位（kind='pet'），
   // 切换形象只是换一条会话、各自持久化，关气泡再开会读回同一条，不丢记录。
   useEffect(() => {
-    const id = ensurePetChat(hostApi, petId, title, persona, scope, modelId);
+    const id = ensurePetChat(hostApi, petId, title, persona, scope, modelId, workspaceId);
     setSid(id);
     if (!id) return;
     const refresh = (): void => {
@@ -65,7 +66,7 @@ export function PetChatBubble(props: BubbleProps): JSX.Element | null {
     refresh();
     const off = subscribePetChat(id, refresh);
     return () => { off(); };
-  }, [hostApi, petId, title, persona, scope, modelId]);
+  }, [hostApi, petId, title, persona, scope, modelId, workspaceId]);
 
   // 新消息自动滚到底
   useEffect(() => {
