@@ -39,8 +39,10 @@ function safeJoin(root, rel) {
   return p;
 }
 
-/** 递归扫 inbox：返回平铺文件清单（rel 相对 inbox 根，/ 分隔） */
-function scanInbox(root) {
+/** 递归扫 inbox：返回平铺文件清单（rel 相对 inbox 根，/ 分隔）。
+ *  支持排序：sort = mtime|size|name，dir = asc|desc（默认 mtime 新→旧）。
+ *  排序在服务端一次完成，前端翻页拿到的是全局有序切片。 */
+function scanInbox(root, { sort = 'mtime', dir = 'desc' } = {}) {
   const out = [];
   if (!existsSync(root)) return out;
   for (const ym of readdirSync(root, { withFileTypes: true })) {
@@ -63,8 +65,14 @@ function scanInbox(root) {
       }
     }
   }
-  // 新→旧（面板默认最新在前）
-  out.sort((a, b) => b.mtime - a.mtime);
+  const mul = dir === 'asc' ? 1 : -1;
+  out.sort((a, b) => {
+    let c = 0;
+    if (sort === 'size') c = a.size - b.size;
+    else if (sort === 'name') c = String(a.name).localeCompare(String(b.name), 'zh');
+    else c = a.mtime - b.mtime;
+    return c * mul;
+  });
   return out;
 }
 
@@ -153,16 +161,22 @@ export function createServerPart(options = {}) {
 
     const q = new URL(req.url ?? '/', 'http://localhost').searchParams;
 
-    // ---- GET /api/media-inbox/list?offset&limit：分页清单 ----
+    // ---- GET /api/media-inbox/list?offset&limit&sort&dir：分页清单 ----
+    // sort ∈ mtime|size|name，dir ∈ asc|desc。返回 totalPages（便于前端页码导航）。
     if (pathname === '/api/media-inbox/list' && req.method === 'GET') {
-      const all = scanInbox(root);
+      const sort = ['mtime', 'size', 'name'].includes(q.get('sort')) ? q.get('sort') : 'mtime';
+      const dir = q.get('dir') === 'asc' ? 'asc' : 'desc';
+      const all = scanInbox(root, { sort, dir });
       const totalBytes = all.reduce((s, f) => s + f.size, 0);
       const offset = Math.max(0, Number(q.get('offset')) || 0);
       const limit = Math.min(200, Math.max(1, Number(q.get('limit')) || 50));
       const files = all.slice(offset, offset + limit);
+      const totalPages = Math.max(1, Math.ceil(all.length / limit));
       return sendJson(200, {
         ok: true, files, totalBytes, count: all.length,
-        offset, limit, hasMore: offset + files.length < all.length,
+        offset, limit, sort, dir,
+        page: Math.floor(offset / limit) + 1,
+        totalPages, hasMore: offset + files.length < all.length,
       });
     }
 
@@ -228,6 +242,26 @@ export function createServerPart(options = {}) {
       }
       audit({ op: 'media-inbox-delete', rel });
       return sendJson(200, { ok: true, rel });
+    }
+
+    // ---- POST /api/media-inbox/delete-batch：批量删除（多选） ----
+    // body { paths: string[] }。逐个校验 safeJoin；返回 deleted/failed。
+    if (pathname === '/api/media-inbox/delete-batch' && req.method === 'POST') {
+      let body;
+      try { body = JSON.parse((await readBody()) || '{}'); } catch { return sendJson(400, { error: 'bad json', code: 'BAD_REQUEST' }); }
+      const paths = Array.isArray(body.paths) ? body.paths.map((p) => String(p)).filter(Boolean) : [];
+      if (paths.length === 0) return sendJson(400, { error: 'paths 需为非空数组', code: 'BAD_PATHS' });
+      if (paths.length > 500) return sendJson(400, { error: '单次批量删除上限 500', code: 'TOO_MANY' });
+      let deleted = 0; let failed = 0;
+      for (const rel of paths) {
+        const p = safeJoin(root, rel);
+        if (!p) { failed += 1; continue; }
+        try {
+          unlinkSync(p); deleted += 1;
+        } catch { failed += 1; }
+      }
+      audit({ op: 'media-inbox-delete-batch', count: paths.length, deleted, failed });
+      return sendJson(200, { ok: true, deleted, failed });
     }
 
     // ---- POST /api/media-inbox/purge：按天数清理 ----

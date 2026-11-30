@@ -219,12 +219,102 @@
   font-size: 12px;
 }
 
-/* ---- 加载更多 ---- */
+/* ---- 加载更多（保留旧类，向后兼容） ---- */
 .mi-more {
   display: flex;
   justify-content: center;
   padding: 10px 0 16px;
 }
+
+/* ---- 工具行：排序 + 页容量 ---- */
+.mi-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.mi-sort { display: flex; gap: 6px; flex-wrap: wrap; }
+.mi-chip {
+  min-height: 28px;
+  padding: 0 10px;
+  border-radius: 999px;
+  border: 1px solid var(--bd-1, #d0d4dc);
+  background: var(--bg-1, #fff);
+  color: var(--tx-2, #8a8f98);
+  font-size: 12px;
+  cursor: pointer;
+}
+.mi-chip.on { border-color: #3b82f6; color: #3b82f6; background: rgba(59, 130, 246, 0.08); }
+.mi-chip:disabled { opacity: 0.5; cursor: default; }
+.mi-page-size { display: flex; align-items: center; gap: 6px; }
+.mi-lbl { color: var(--tx-2, #8a8f98); font-size: 12px; }
+.mi-select {
+  min-height: 28px;
+  padding: 0 8px;
+  border-radius: 8px;
+  border: 1px solid var(--bd-1, #d0d4dc);
+  background: var(--bg-1, #fff);
+  color: var(--tx-1, #1c1e24);
+  font-size: 12px;
+}
+
+/* ---- 页码导航 ---- */
+.mi-pager {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 10px 0 4px;
+  flex-wrap: wrap;
+}
+.mi-page-btn { min-height: 30px; padding: 0 10px; font-size: 12px; }
+.mi-page-num {
+  min-width: 30px;
+  height: 30px;
+  padding: 0 6px;
+  border-radius: 8px;
+  border: 1px solid var(--bd-1, #d0d4dc);
+  background: var(--bg-1, #fff);
+  color: var(--tx-2, #8a8f98);
+  font-size: 12px;
+  cursor: pointer;
+}
+.mi-page-num.on { border-color: #3b82f6; color: #fff; background: #3b82f6; }
+.mi-page-num:disabled { opacity: 0.5; cursor: default; }
+.mi-page-wrap { display: inline-flex; align-items: center; gap: 4px; }
+.mi-page-ellipsis { color: var(--tx-2, #8a8f98); font-size: 12px; padding: 0 2px; }
+
+/* ---- 批量选择：复选框 + 选中态 + 批量条 ---- */
+.mi-check {
+  flex: none;
+  width: 40px;
+  border: none;
+  background: none;
+  color: var(--tx-2, #8a8f98);
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.mi-check.on { color: #3b82f6; }
+.mi-card.sel { border-color: #3b82f6; background: rgba(59, 130, 246, 0.05); }
+.mi-batchbar {
+  position: sticky;
+  bottom: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  border: 1px solid var(--bd-1, #e2e5ea);
+  background: var(--bg-1, #fff);
+  flex-wrap: wrap;
+  z-index: 2;
+}
+.mi-batchbar .mi-btn { min-height: 30px; padding: 0 10px; font-size: 12px; }
+.mi-batch-info { color: var(--tx-2, #8a8f98); font-size: 12px; margin-right: auto; }
+.mi-btn-icon { display: inline-flex; align-items: center; vertical-align: -2px; margin-right: 3px; }
 
 /* 深色适配 */
 @media (prefers-color-scheme: dark) {
@@ -234,4 +324,11 @@
   .mi-pop-body { background: #26282e; }
   .mi-pop-head { border-bottom-color: #3a3d45; }
   .mi-thumb, .mi-icon { background: #1b1d22; }
+  .mi-chip { background: #26282e; border-color: #3a3d45; }
+  .mi-chip.on { border-color: #3b82f6; background: rgba(59, 130, 246, 0.16); }
+  .mi-select { background: #26282e; border-color: #3a3d45; color: var(--text); }
+  .mi-page-num { background: #26282e; border-color: #3a3d45; }
+  .mi-page-num.on { background: #3b82f6; border-color: #3b82f6; color: #fff; }
+  .mi-card.sel { border-color: #3b82f6; background: rgba(59, 130, 246, 0.1); }
+  .mi-batchbar { background: #26282e; border-color: #3a3d45; }
 }
