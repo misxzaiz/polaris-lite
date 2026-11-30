@@ -37,7 +37,9 @@ export function createServerPart(options = {}) {
 
   function buildCapabilityParams(model) {
     const provider = model.provider;
-    const caps = (provider.models ?? []).find((m) => m.id === provider.activeModel)?.capabilities
+    // 能力参数必须取会话实际选中的模型（model.activeModel），不能取 provider.activeModel：
+    // 两者不一致时（用户手动换模型），按 provider 默认模型的上限发请求会被上游拒（如 131072 > 65536）。
+    const caps = (provider.models ?? []).find((m) => m.id === model.activeModel)?.capabilities
       ?? provider.models?.[0]?.capabilities;
     const out = {};
     out.max_tokens = caps && caps.maxOutputTokens > 0 ? caps.maxOutputTokens : 8192;
