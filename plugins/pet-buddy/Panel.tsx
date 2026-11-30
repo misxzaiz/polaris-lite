@@ -301,12 +301,25 @@ export function PetSettingsPanel() {
               className="pet-range"
               type="range"
               min={48}
-              max={200}
-              step={4}
+              max={3000}
+              step={2}
               value={current.size}
               onChange={(e) => patchInst(current.id, { size: Number(e.target.value) })}
             />
             <div className="pet-range-scale"><span>小</span><span>大</span></div>
+            <input
+              className="pet-size-num"
+              type="number"
+              min={48}
+              max={3000}
+              step={2}
+              value={current.size}
+              aria-label="形象大小（像素）"
+              onChange={(e) => {
+                const v = Number(e.target.value);
+                if (Number.isFinite(v) && v >= 48 && v <= 3000) patchInst(current.id, { size: Math.round(v) });
+              }}
+            />
           </div>
 
           <div className="pet-field">

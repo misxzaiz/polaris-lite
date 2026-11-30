@@ -32,7 +32,7 @@ export interface PetInstance {
   /** 归一化坐标（0~1，相对视口；窄屏/桌面共用） */
   x: number;
   y: number;
-  /** 形象尺寸 px（48~200；窄屏按 NARROW_SCALE 缩放） */
+  /** 形象尺寸 px（48~3000；窄屏按 NARROW_SCALE 缩放） */
   size: number;
   /** 该实例是否随机游走 */
   walk: boolean;
@@ -148,7 +148,7 @@ function sanitizeInstance(raw: unknown, fallbackId: string): PetInstance | null 
     shown: typeof o.shown === 'boolean' ? o.shown : true,
     x: num(o.x, 0.75, 0.05, 0.95),
     y: num(o.y, 0.5, 0.08, 0.92),
-    size: Math.round(num(o.size, 96, 48, 200)),
+    size: Math.round(num(o.size, 96, 48, 3000)),
     walk: typeof o.walk === 'boolean' ? o.walk : true,
     layer: o.layer === 'behind' ? 'behind' : 'front',
     persona: str(o.persona, 4000),

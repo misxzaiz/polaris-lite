@@ -70,10 +70,10 @@
   flex-direction: column;
   min-width: 118px;
   padding: 4px;
-  border: 1px solid var(--accent);
+  border: 1px solid var(--border-strong, var(--accent));
   border-radius: 10px;
-  background: rgba(18, 16, 20, 0.94);
-  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.35);
+  background: color-mix(in srgb, var(--bg-elevated, #1c1c21) 94%, transparent);
+  box-shadow: var(--plite-shadow-2, 0 6px 18px rgba(0, 0, 0, 0.35));
   backdrop-filter: blur(6px);
   -webkit-backdrop-filter: blur(6px);
 }
@@ -91,7 +91,7 @@
   white-space: nowrap;
   cursor: pointer;
 }
-.pet-menu button:hover:not(:disabled) { background: rgba(199, 166, 107, 0.16); }
+.pet-menu button:hover:not(:disabled) { background: var(--accent-soft, rgba(199, 166, 107, 0.16)); }
 .pet-menu button:disabled { opacity: 0.4; cursor: not-allowed; }
 .pet-menu button svg { color: var(--accent); flex: 0 0 auto; }
 
@@ -104,8 +104,8 @@
   width: 40px;
   height: 40px;
   border-radius: 50%;
-  border: 1px solid var(--accent);
-  background: rgba(18, 16, 22, 0.6);
+  border: 1px solid var(--border-strong, var(--accent));
+  background: color-mix(in srgb, var(--bg-elevated, #1c1c21) 82%, transparent);
   color: var(--accent);
   cursor: pointer;
   font-size: 16px;
@@ -120,6 +120,8 @@
   animation: pet-breathe 3.2s ease-in-out infinite;
   transform-origin: center bottom;
 }
+/* 真遮挡蒙版容器：mask-image 由 occlusion.ts 按「她压住的文字行/实底组件」实时写入 */
+.pet-sprite-mask { position: relative; display: block; }
 /* 透明帧直接透在内容上；drop-shadow 只作用于非透明像素，保辨识不产生方块底 */
 .pet-frame {
   position: absolute;
@@ -224,15 +226,15 @@
   color: var(--text, #eee);
   white-space: pre-wrap;
   word-break: break-word;
-  background: rgba(18, 16, 22, 0.42);
-  border: 1px solid rgba(199, 166, 107, 0.5);
+  background: color-mix(in srgb, var(--bg-elevated, #fff) 80%, transparent);
+  border: 1px solid var(--border-strong, rgba(199, 166, 107, 0.5));
   backdrop-filter: blur(7px);
   -webkit-backdrop-filter: blur(7px);
   animation: pet-chat-pop 0.2s ease both;
 }
 .pet-chat-msg.mine .pet-chat-bubble-text {
-  background: rgba(199, 166, 107, 0.16);
-  border-color: rgba(199, 166, 107, 0.75);
+  background: color-mix(in srgb, var(--accent, #c7a66b) 18%, transparent);
+  border-color: var(--accent, rgba(199, 166, 107, 0.75));
 }
 @keyframes pet-chat-pop {
   from { opacity: 0; transform: translateY(5px); }
@@ -240,15 +242,22 @@
 }
 .pet-chat-empty { color: var(--text-dim, #999); font-size: 12px; text-align: center; padding: 4px; }
 .pet-chat-typing { color: var(--text-dim, #999); font-size: 12px; padding-left: 4px; }
-.pet-chat-input { display: flex; gap: 6px; padding-top: 2px; }
+.pet-chat-input {
+  display: flex;
+  gap: 6px;
+  padding-top: 6px;
+  /* 输入区和回复区之间一道金细线：一眼能看出「这里是能打字的地方」 */
+  border-top: 1px solid color-mix(in srgb, var(--accent, #c7a66b) 30%, transparent);
+}
 .pet-chat-input textarea {
   flex: 1 1 auto;
   min-width: 0;
+  min-height: 40px;
   resize: none;
   padding: 8px 10px;
   border-radius: 10px;
-  border: 1px solid rgba(199, 166, 107, 0.45);
-  background: rgba(18, 16, 22, 0.5);
+  border: 1px solid var(--border-strong, rgba(199, 166, 107, 0.45));
+  background: color-mix(in srgb, var(--bg-elevated, #fff) 82%, transparent);
   backdrop-filter: blur(7px);
   -webkit-backdrop-filter: blur(7px);
   color: var(--text, #eee);
@@ -256,6 +265,7 @@
   line-height: 1.5;
   outline: none;
 }
+.pet-chat-input textarea::placeholder { color: var(--text-faint, #858ca0); }
 .pet-chat-input textarea:focus { border-color: var(--accent); }
 .pet-chat-input button {
   flex: 0 0 auto;
@@ -289,6 +299,24 @@
 @keyframes pet-world-in { from { opacity: 0; } to { opacity: 1; } }
 
 .pet-world-scenery { position: absolute; inset: 0; pointer-events: none; }
+/* 场景插画（运行时资产）：压在上面那层 CSS 场景之上；图没加载出来时透明，CSS 场景兜底 */
+.pet-world-art {
+  position: absolute;
+  inset: 0;
+  background-size: cover;
+  background-position: center bottom;
+  background-repeat: no-repeat;
+  pointer-events: none;
+}
+/* 压暗四角 + 底部渐变，让人物和底栏从画里"长出来"，不突兀 */
+.pet-world-vignette {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background:
+    radial-gradient(120% 90% at 50% 42%, transparent 55%, rgba(8, 6, 12, 0.42) 100%),
+    linear-gradient(180deg, transparent 68%, rgba(8, 6, 12, 0.55) 100%);
+}
 /* 场景元素统一绝对定位（按 pw- 前缀选中，避免使用全局 * 选择器） */
 .pet-world-scenery > [class^="pw-"] { position: absolute; }
 

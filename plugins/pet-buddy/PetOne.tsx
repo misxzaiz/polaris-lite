@@ -15,7 +15,7 @@ import type { SlotHostApi } from '@sdk';
 import { playAction, type PetAction } from './actions';
 import { subscribeAutoReact } from './autoBus';
 import { PetChatBubble } from './PetChatBubble';
-import { chatAvailable } from './petChat';
+import { applyOcclusion, clearOcclusion } from './occlusion';
 import { NARROW_SCALE, memoryScopeOf, petNameOf, type PetInstance, type WorldId } from './store';
 import { useFrames, PetSprite } from './sprite';
 
@@ -54,6 +54,9 @@ export function PetOne(props: PetOneProps): JSX.Element {
   const [menuOpen, setMenuOpen] = useState(false);
   const [chatOpen, setChatOpen] = useState(false);
   const [dragging, setDragging] = useState(false);
+  /** 真遮挡生效中（蒙版已挖掉文字/组件重叠区）；false 时用回退磨砂条 */
+  const [masked, setMasked] = useState(false);
+  const maskRef = useRef<HTMLDivElement | null>(null);
 
   const posRef = useRef(pos);
   posRef.current = pos;
@@ -133,6 +136,36 @@ export function PetOne(props: PetOneProps): JSX.Element {
   // 切换形象（实例 id 变化）时帧归位，避免停在上一个形象的动作帧
   useEffect(() => { cancelRef.current?.(); setFrameIdx(0); }, [inst.id]);
 
+  // 真遮挡（层次=藏到内容后）：按她身下实际的文字行/实底组件算 SVG 蒙版。
+  // 320ms 轮询 + 滚动/缩放即时重算；面对面聊天/躲猫猫/世界场景里不做（那里没有文字）。
+  useEffect(() => {
+    const el = maskRef.current;
+    if (!el) return;
+    const active = inst.layer === 'behind' && !inWorld && !hiding;
+    if (!active) {
+      clearOcclusion(el);
+      setMasked(false);
+      return;
+    }
+    let alive = true;
+    const run = (): void => {
+      if (!alive) return;
+      const ok = applyOcclusion(el);
+      setMasked((prev) => (prev === ok ? prev : ok));
+    };
+    run();
+    const timer = setInterval(run, 320);
+    window.addEventListener('scroll', run, true);
+    window.addEventListener('resize', run);
+    return () => {
+      alive = false;
+      clearInterval(timer);
+      window.removeEventListener('scroll', run, true);
+      window.removeEventListener('resize', run);
+      clearOcclusion(el);
+    };
+  }, [inst.layer, inWorld, hiding, pos.x, pos.y, size]);
+
   const toggleHi = (): void => play('hi');
 
   const startDrag = (e: React.PointerEvent): void => {
@@ -168,8 +201,8 @@ export function PetOne(props: PetOneProps): JSX.Element {
     if (justDragged.current) { justDragged.current = false; return; }
     setMenuOpen(false);
     if (hiding) { props.onFound(inst.id); toggleHi(); return; }
-    if (chatAvailable()) setChatOpen((v) => !v);
-    else toggleHi();
+    // 对话引擎没就绪也打开气泡（气泡里会说明），不让点击变成没反应
+    setChatOpen((v) => !v);
   };
 
   const classes = [
@@ -203,8 +236,7 @@ export function PetOne(props: PetOneProps): JSX.Element {
             <div className="pet-menu" onPointerDown={(e) => e.stopPropagation()}>
               <button
                 onClick={() => { setMenuOpen(false); setChatOpen((v) => !v); }}
-                disabled={!chatAvailable()}
-                title={chatAvailable() ? `和${name}对话` : '对话引擎未就绪'}
+                title={`和${name}对话`}
               >
                 <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
                   <path d="M21 11.5a8.4 8.4 0 0 1-9 8.4 9 9 0 0 1-4-.9L3 20l1.1-4.6A8.4 8.4 0 0 1 12 3a8.4 8.4 0 0 1 9 8.5z" />
@@ -248,9 +280,11 @@ export function PetOne(props: PetOneProps): JSX.Element {
           onPointerUp={endDrag}
           onClick={onClickBody}
         >
-          <PetSprite frameIdx={frameIdx} size={size} frames={frames} />
-          {/* 藏到内容后面：一层磨砂横条压在下半身前面，视觉上像被文字行挡住 */}
-          {inst.layer === 'behind' && <div className="pet-occluder" aria-hidden="true" />}
+          <div className="pet-sprite-mask" ref={maskRef}>
+            <PetSprite frameIdx={frameIdx} size={size} frames={frames} />
+          </div>
+          {/* 藏到内容后：蒙版没算出遮挡区时用磨砂条兜底（算出后走真遮挡，不再糊条） */}
+          {inst.layer === 'behind' && !masked && <div className="pet-occluder" aria-hidden="true" />}
         </div>
       </div>
       {chatOpen && (

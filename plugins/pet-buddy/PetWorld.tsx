@@ -83,6 +83,10 @@ const WORLD_TITLE: Record<Exclude<WorldId, 'desk'>, string> = {
   seaside: '海边的午后',
 };
 
+/** 场景插画（运行时资产：<数据目录>/media/pet/world/<scene>.jpg，由服务端端点直出）。
+ *  图没生成/加载失败时自然透明，下面那层 CSS 场景照旧兜底。 */
+const artUrl = (world: 'room' | 'seaside'): string => `/api/pet-buddy/world-art?scene=${world}`;
+
 export function PetWorld(props: PetWorldProps): JSX.Element {
   const { cfg, narrow, actions, overlayRoot, hostApi, hiding, resetSignal, frameCounts } = props;
   const world = cfg.world === 'seaside' ? 'seaside' : 'room';
@@ -94,6 +98,12 @@ export function PetWorld(props: PetWorldProps): JSX.Element {
       <div className="pet-world-scenery" aria-hidden="true">
         {isRoom ? <RoomScene /> : <SeasideScene />}
       </div>
+      <div
+        className="pet-world-art"
+        aria-hidden="true"
+        style={{ backgroundImage: `url("${artUrl(world)}")` }}
+      />
+      <div className="pet-world-vignette" aria-hidden="true" />
 
       {pets.map((inst, idx) => (
         <PetOne

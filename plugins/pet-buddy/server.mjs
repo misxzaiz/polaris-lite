@@ -296,6 +296,27 @@ export function createServerPart(options = {}) {
       return;
     }
 
+    // ---- GET /api/pet-buddy/world-art?scene=room|seaside：场景插画直出 ----
+    // 场景图是运行时资产（<dataDir>/media/pet/world/<scene>.jpg，gitignore 覆盖），
+    // 用 image-gen（agnes 免费档）生成后落盘，不进 git、不随发版覆盖。
+    if (pathname === '/api/pet-buddy/world-art' && req.method === 'GET') {
+      const scene = String(q.get('scene') ?? '');
+      if (scene !== 'room' && scene !== 'seaside') {
+        return sendJson(400, { error: 'scene 只支持 room / seaside', code: 'BAD_SCENE' });
+      }
+      const p = join(dataDir, 'media', 'pet', 'world', `${scene}.jpg`);
+      if (!existsSync(p) || !statSync(p).isFile()) {
+        return sendJson(404, { error: '场景图未生成', code: 'NOT_FOUND' });
+      }
+      res.writeHead(200, {
+        'Content-Type': 'image/jpeg',
+        'Cache-Control': 'private, max-age=86400',
+        'Content-Disposition': 'inline',
+      });
+      createReadStream(p).pipe(res);
+      return;
+    }
+
     // ---- POST /api/pet-buddy/characters：注册形象 ----
     if (pathname === '/api/pet-buddy/characters' && req.method === 'POST') {
       let body;
