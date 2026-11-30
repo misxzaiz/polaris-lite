@@ -67,7 +67,7 @@
   top: calc(100% + 4px);
   left: 50%;
   transform: translateX(-50%);
-  z-index: 30;
+  z-index: 500;
   display: flex;
   flex-direction: column;
   min-width: 118px;
@@ -193,16 +193,38 @@
 /* ===================== 就地对话气泡 ===================== */
 
 /* 极简双气泡：半透明玻璃 + 金细边，无背景块，贴桌宠不挡人。
-   位置由 JS 按桌宠实时位置算；z-index 高于世界场景（400 > 40）。 */
+   位置由 JS 按桌宠实时位置算；z-index 低于桌宠（对话在底，桌宠中间，菜单最上）。 */
 .pet-chat {
   position: absolute;
-  z-index: 400;
+  z-index: 10;
   display: flex;
   flex-direction: column;
   gap: 7px;
   width: 240px;
   max-width: 74vw;
 }
+.pet-chat-close {
+  position: absolute;
+  top: -10px;
+  right: -10px;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  border: 1px solid var(--accent, #c7a66b);
+  background: var(--bg-elevated, rgba(255, 255, 255, 0.95));
+  color: var(--accent, #c7a66b);
+  font-size: 12px;
+  line-height: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.18);
+  padding: 0;
+  transition: transform 0.12s ease, background 0.12s ease;
+}
+.pet-chat-close:hover { transform: scale(1.12); background: var(--accent, #c7a66b); color: #fff; }
+.pet-chat-close:active { transform: scale(0.94); }
 .pet-chat-body {
   display: flex;
   flex-direction: column;
