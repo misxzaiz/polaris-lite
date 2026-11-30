@@ -45,6 +45,18 @@ const EXECUTORS: Record<string, Executor> = {
   notify: async (p) => {
     const title = String(p?.title ?? 'Polaris');
     const body = String(p?.body ?? '');
+    // 手机 WebView 里 Notification API/权限基本拿不到：优先走宿主应用内通知
+    // （toast + 通知中心），失败再退回系统通知，都不行就结构化报错。
+    try {
+      if (hostApiRef) {
+        const r = await hostApiRef.dispatch({
+          target: 'cap.ui.notify',
+          action: 'notify',
+          payload: { title, body, level: 'info', source: 'phone-agent' },
+        });
+        if (r?.ok) return { ok: true, data: 'notified via app' };
+      }
+    } catch { /* 宿主暂无通知能力 → 落到系统通知 */ }
     if (!('Notification' in window)) return { ok: false, error: '此环境不支持通知' };
     let perm = Notification.permission;
     if (perm === 'default') perm = await Notification.requestPermission();
@@ -102,18 +114,47 @@ function notifyChannel() {
   for (const l of channelListeners) l(channelState);
 }
 
+/** 手机才当端点：UA + 粗指针双判（App 自定义 UA 时也不漏判）；桌面只做 AI 侧转发台 */
+const IS_PHONE = typeof navigator !== 'undefined' && (
+  /iPhone|iPad|Android|Mobile/i.test(navigator.userAgent) ||
+  (typeof matchMedia === 'function' && matchMedia('(pointer: coarse)').matches)
+);
+
+/** 设备 ID 持久化：同意一次长期有效，重连不再变孤儿（隐私模式下降级为临时 ID） */
+function getDeviceId(): string {
+  const KEY = 'plite.phone.deviceId';
+  try {
+    const saved = localStorage.getItem(KEY);
+    if (saved && /^dev-[A-Za-z0-9_-]{1,64}$/.test(saved)) return saved;
+    const id = `dev-${(globalThis.crypto?.randomUUID?.() ?? Math.random().toString(16).slice(2)).slice(0, 12)}`;
+    localStorage.setItem(KEY, id);
+    return id;
+  } catch {
+    return `dev-${Math.random().toString(16).slice(2, 14)}`;
+  }
+}
+
 let started = false;
 function startChannel(): void {
-  if (started || typeof window === 'undefined') return;
+  if (started || typeof window === 'undefined' || !IS_PHONE) return;
   started = true;
+  const deviceId = getDeviceId();
+  let es: EventSource | null = null;
+  let reconnectTimer = 0;
+  let lastConnectAt = 0;
 
+  const scheduleReconnect = (ms: number) => {
+    if (reconnectTimer) return;
+    reconnectTimer = window.setTimeout(() => { reconnectTimer = 0; connect(); }, ms);
+  };
   const connect = () => {
-    const es = new EventSource('/api/phone/events');
+    lastConnectAt = Date.now();
+    es = new EventSource(`/api/phone/events?deviceId=${encodeURIComponent(deviceId)}`);
     es.addEventListener('registered', (ev) => {
-      const { deviceId } = JSON.parse((ev as MessageEvent).data) as { deviceId: string };
-      channelState = { deviceId, consented: false, online: true };
+      const { deviceId: id } = JSON.parse((ev as MessageEvent).data) as { deviceId: string };
+      channelState = { deviceId: id, consented: false, online: true };
       notifyChannel();
-      void register(deviceId);
+      void register(id);
     });
     es.addEventListener('command', (ev) => {
       const { commandId, action, payload } = JSON.parse((ev as MessageEvent).data) as {
@@ -150,13 +191,25 @@ function startChannel(): void {
       }).catch(() => undefined);
     });
     es.onerror = () => {
-      es.close();
+      es?.close();
       if (channelState) { channelState = { ...channelState, online: false }; notifyChannel(); }
       // 断线重连（宿主重启/休眠恢复）：10s 退避，不爆炸
-      window.setTimeout(connect, 10_000);
+      scheduleReconnect(10_000);
     };
   };
   connect();
+
+  // 手机切后台时 WebView 冻结，SSE 会在服务端超时判离线；回到前台立即重建通道，
+  // 而不是等 10s 退避（否则每次回前台都要重新点「允许」）。
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState !== 'visible') return;
+    if (Date.now() - lastConnectAt < 3000) return; // 防抖：刚连过就别重复建连
+    window.clearTimeout(reconnectTimer);
+    reconnectTimer = 0;
+    try { es?.close(); } catch { /* 已断 */ }
+    if (channelState) { channelState = { ...channelState, online: false }; notifyChannel(); }
+    connect();
+  });
 }
 
 async function register(deviceId: string): Promise<void> {
@@ -166,7 +219,8 @@ async function register(deviceId: string): Promise<void> {
     credentials: 'include',
     body: JSON.stringify({
       deviceId,
-      name: /iPhone|iPad|Android|Mobile/i.test(navigator.userAgent) ? '手机' : '浏览器',
+      name: IS_PHONE ? '手机' : '浏览器',
+      kind: IS_PHONE ? 'phone' : 'desktop',
       capabilities: DECLARED_CAPS,
     }),
   }).catch(() => null);
@@ -230,7 +284,7 @@ export function PhoneAgentPanel() {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       credentials: 'include',
-      body: JSON.stringify({ deviceId: state.deviceId, allow, name: /iPhone|iPad|Android|Mobile/i.test(navigator.userAgent) ? '手机' : '浏览器' }),
+      body: JSON.stringify({ deviceId: state.deviceId, allow, name: IS_PHONE ? '手机' : '浏览器', kind: IS_PHONE ? 'phone' : 'desktop' }),
     });
     // 重新走 register 让服务端接受能力上报
     await register(state.deviceId);
@@ -243,7 +297,9 @@ export function PhoneAgentPanel() {
         允许后，电脑上的 AI 可以读写本机剪贴板、发送通知、读取当前页面文本（工具 cap.tool.phone）。
         手机需保持应用打开才在线；撤销后 AI 立即失去访问。
       </div>
-      {state?.consented ? (
+      {!IS_PHONE ? (
+        <div className="pa-hint">桌面端只是 AI 侧转发台，不会注册成端点。请在手机 App 打开本面板并点「允许」，设备才会出现在 AI 的可调用列表里。</div>
+      ) : state?.consented ? (
         <div className="pa-consented">
           <div className="pa-ok">已允许 · 设备 {state.deviceId.slice(0, 10)}{state.online ? ' · 在线' : ' · 离线'}</div>
           <button className="pa-btn pa-danger" onClick={() => void consent(false)}>取消允许</button>
@@ -267,7 +323,8 @@ export const phoneAgentPlugin: LitePlugin = {
     id: 'phone-agent',
     name: '手机端点',
     version: '0.1.0',
-    capabilities: ['cap.auth', 'cap.meta'],
+    capabilities: ['cap.auth', 'cap.meta', 'cap.ui.notify'],
+    requires: ['cap.ui.notify'],
     provides: ['cap.tool.phone'],
     events: ['tool-registered', 'auth-changed'],
     contributes: {

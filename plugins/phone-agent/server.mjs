@@ -146,7 +146,10 @@ export function createServerPart(options = {}) {
 
       // ---- SSE 设备通道 ----
       if (pathname === '/api/phone/events' && req.method === 'GET') {
-        const deviceId = `dev-${randomUUID().slice(0, 12)}`;
+        // 设备身份由客户端持久化（localStorage）后用 query 带上：重连沿用同一 ID，
+        // 之前的 consent 才不会变孤儿。无 ID / 非法 ID 仍走旧的随机分配（向后兼容）。
+        const requestedId = new URL(req.url ?? '/', 'http://localhost').searchParams.get('deviceId') ?? '';
+        const deviceId = DEVICE_ID_RE.test(requestedId) ? requestedId : `dev-${randomUUID().slice(0, 12)}`;
         res.writeHead(200, {
           'Content-Type': 'text/event-stream',
           'Cache-Control': 'no-store',
@@ -154,10 +157,20 @@ export function createServerPart(options = {}) {
           'X-Accel-Buffering': 'no',
         });
         const conn = { res, lastSeen: Date.now(), pending: new Map() };
+        // 同一 deviceId 重连（旧 SSE 未及时 close）：旧连接上的挂起指令按离线拒绝，
+        // 连接对象由新连接接管，避免指令打进死流。
+        const stale = conns.get(deviceId);
+        if (stale) {
+          for (const [, p] of stale.pending) {
+            clearTimeout(p.timer);
+            p.reject(new Error('device replaced by new connection'));
+          }
+          stale.pending.clear();
+        }
         conns.set(deviceId, conn);
         sseSend(conn, 'registered', { deviceId, serverTime: Date.now() });
         const ping = setInterval(() => {
-          if (!conns.has(deviceId)) return;
+          if (conns.get(deviceId) !== conn) return;
           conn.lastSeen = Date.now() - HEARTBEAT_SSE_MS > 0 ? conn.lastSeen : conn.lastSeen; // ping 不刷新 lastSeen（客户端心跳才刷）
           sseSend(conn, 'ping', { at: Date.now() });
           // 超时回收：连接对象移除，挂起指令全部按「设备离线」拒绝
@@ -172,6 +185,8 @@ export function createServerPart(options = {}) {
         }, HEARTBEAT_SSE_MS);
         req.on('close', () => {
           clearInterval(ping);
+          // 重连场景下旧连接的 close 可能晚于新连接建立——别把新连接删掉
+          if (conns.get(deviceId) !== conn) return;
           conns.delete(deviceId);
           for (const [, p] of conn.pending) {
             clearTimeout(p.timer);
@@ -188,7 +203,10 @@ export function createServerPart(options = {}) {
         const b = JSON.parse(body || '{}');
         const deviceId = String(b.deviceId ?? '');
         const name = String(b.name ?? '手机');
+        const kind = b.kind === 'desktop' ? 'desktop' : 'phone';
         if (!DEVICE_ID_RE.test(deviceId)) return sendJson(400, { error: 'bad deviceId', code: 'BAD_REQUEST' });
+        // 桌面端是 AI 侧转发台，不是被访问端点——拒绝登记，防抢占手机指令
+        if (kind === 'desktop') return sendJson(403, { error: '桌面端不是手机端点', code: 'DESKTOP_NOT_ENDPOINT' });
         const conn = conns.get(deviceId);
         if (!conn) return sendJson(404, { error: 'device channel not found (connect /api/phone/events first)', code: 'NO_CHANNEL' });
         conn.lastSeen = Date.now();
@@ -198,6 +216,7 @@ export function createServerPart(options = {}) {
           return sendJson(200, { ok: false, consentRequired: true, code: 'CONSENT_REQUIRED' });
         }
         known.name = name;
+        known.kind = 'phone';
         known.capabilities = Array.isArray(b.capabilities) ? b.capabilities.map(String).slice(0, 32) : [];
         known.lastSeen = Date.now();
         writeStore(store);
@@ -210,11 +229,14 @@ export function createServerPart(options = {}) {
         const b = JSON.parse(body || '{}');
         const deviceId = String(b.deviceId ?? '');
         const allow = b.allow === true;
+        const kind = b.kind === 'desktop' ? 'desktop' : 'phone';
         if (!DEVICE_ID_RE.test(deviceId)) return sendJson(400, { error: 'bad deviceId', code: 'BAD_REQUEST' });
+        if (kind === 'desktop') return sendJson(403, { error: '桌面端不是手机端点', code: 'DESKTOP_NOT_ENDPOINT' });
         const store = readStore();
         if (allow) {
           store.devices[deviceId] = {
             ...(store.devices[deviceId] ?? {}),
+            kind: 'phone',
             name: String(b.name ?? '手机'),
             consentedAt: store.devices[deviceId]?.consentedAt ?? Date.now(),
             capabilities: [],
@@ -270,14 +292,16 @@ export function createServerPart(options = {}) {
 
         const store = readStore();
         // 目标设备选择：指定 deviceId（在线优先）或第一个在线设备
-        const consentedIds = Object.keys(store.devices);
+        // 老记录没有 kind 字段，按手机处理（向后兼容）；明确标 desktop 的一律排除
+        const consentedIds = Object.keys(store.devices).filter((id) => store.devices[id]?.kind !== 'desktop');
         if (consentedIds.length === 0) {
           return sendJson(404, { error: '没有已确认的手机设备——请在手机上打开应用并允许 AI 访问', code: 'NO_DEVICE' });
         }
         let target = null;
         if (b.deviceId) {
-          const conn = conns.get(String(b.deviceId));
-          target = isOnline(conn) ? { id: String(b.deviceId), conn } : null;
+          const id = String(b.deviceId);
+          const conn = conns.get(id);
+          target = isOnline(conn) && store.devices[id]?.kind !== 'desktop' ? { id, conn } : null;
         } else {
           for (const id of consentedIds) {
             const conn = conns.get(id);

@@ -229,7 +229,8 @@
     "phone-agent": {
       "capabilities": [
         "cap.auth",
-        "cap.meta"
+        "cap.meta",
+        "cap.ui.notify"
       ],
       "provides": [
         "cap.tool.phone"
