@@ -19,7 +19,6 @@ export interface PetWorldProps {
   actions: PetAction[];
   overlayRoot: HTMLElement | null;
   hostApi: SlotHostApi | null;
-  positions: Record<string, { x: number; y: number }>;
   hiding: boolean;
   resetSignal: number;
   onFound: (id: string) => void;

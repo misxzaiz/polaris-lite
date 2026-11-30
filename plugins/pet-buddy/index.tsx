@@ -105,11 +105,9 @@ function PetBuddy(): JSX.Element {
   };
 
   const toggleHide = (): void => {
-    setHiding((v) => {
-      const next = !v;
-      setToast(next ? '她们藏起来啦，找找看' : '躲猫猫结束');
-      return next;
-    });
+    const next = !hiding;
+    setHiding(next);
+    setToast(next ? '她们藏起来啦，找找看' : '躲猫猫结束');
   };
 
   const setWorld = (w: WorldId): void => {
@@ -129,7 +127,6 @@ function PetBuddy(): JSX.Element {
           actions={actions}
           overlayRoot={overlayRoot}
           hostApi={hostApiRef.current}
-          positions={positions}
           hiding={hiding}
           resetSignal={resetSignal}
           onFound={onFound}
