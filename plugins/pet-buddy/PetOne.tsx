@@ -41,6 +41,8 @@ export interface PetOneProps {
   onHide: (id: string) => void;
   /** 拖动结束落盘 */
   onDrop: (id: string, pos: { x: number; y: number }) => void;
+  /** 双指缩放/菜单加减后落盘尺寸 */
+  onResize: (id: string, size: number) => void;
   /** 世界场景内渲染（提升 z-index，坐标范围收窄在地面上） */
   inWorld?: boolean;
   /** 形象帧数（来自 characters 元数据；动作引用超出时 playAction 夹到最大帧） */
@@ -54,6 +56,8 @@ export function PetOne(props: PetOneProps): JSX.Element {
   const [menuOpen, setMenuOpen] = useState(false);
   const [chatOpen, setChatOpen] = useState(false);
   const [dragging, setDragging] = useState(false);
+  /** 本地尺寸：双指缩放时实时变化，松手/点加减才落盘 */
+  const [sizePx, setSizePx] = useState(inst.size);
   /** 三点菜单是否浮起：默认藏，点击桌宠本体才出现（再点收起） */
   const [kebabOpen, setKebabOpen] = useState(false);
   /** 真遮挡生效中（蒙版已挖掉文字/组件重叠区）；false 时用回退磨砂条 */
@@ -65,8 +69,20 @@ export function PetOne(props: PetOneProps): JSX.Element {
   const drag = useRef<{ startX: number; startY: number; baseX: number; baseY: number; moved: boolean } | null>(null);
   const justDragged = useRef(false);
   const cancelRef = useRef<(() => void) | null>(null);
+  /** 按下的指针（双指缩放需要同时跟踪两个） */
+  const pointers = useRef(new Map<number, { x: number; y: number }>());
+  /** 缩放基准：起始双指距离 + 起始尺寸 */
+  const pinch = useRef<{ dist: number; size: number } | null>(null);
 
-  const size = Math.round(inst.size * (narrow ? NARROW_SCALE : 1));
+  const sizePxRef = useRef(sizePx);
+  sizePxRef.current = sizePx;
+
+  // 面板改尺寸 / 存档更新时同步本地（缩放中不覆盖）
+  useEffect(() => {
+    if (!pinch.current) setSizePx(inst.size);
+  }, [inst.size]);
+
+  const size = Math.round(sizePx * (narrow ? NARROW_SCALE : 1));
   const name = petNameOf(inst.id);
   const frames = useFrames(inst.id, frameCount);
 
@@ -180,11 +196,34 @@ export function PetOne(props: PetOneProps): JSX.Element {
   const toggleHi = (): void => play('hi');
 
   const startDrag = (e: React.PointerEvent): void => {
+    pointers.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    try { (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId); } catch { /* 忽略 */ }
+    // 第二根手指落下 = 进入双指缩放，取消拖动
+    if (pointers.current.size >= 2) {
+      const [a, b] = [...pointers.current.values()];
+      drag.current = null;
+      setDragging(false);
+      pinch.current = { dist: Math.hypot(a.x - b.x, a.y - b.y) || 1, size: sizePxRef.current };
+      justDragged.current = true;
+      return;
+    }
+    pinch.current = null;
     justDragged.current = false;
     drag.current = { startX: e.clientX, startY: e.clientY, baseX: posRef.current.x, baseY: posRef.current.y, moved: false };
-    (e.target as HTMLElement).setPointerCapture(e.pointerId);
   };
   const onDrag = (e: React.PointerEvent): void => {
+    if (!pointers.current.has(e.pointerId)) return;
+    pointers.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    const p = pinch.current;
+    if (p) {
+      const pts = [...pointers.current.values()];
+      if (pts.length < 2) return;
+      const dist = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y) || 1;
+      const next = Math.round(clamp(p.size * (dist / p.dist), 48, 3000));
+      sizePxRef.current = next;
+      setSizePx(next);
+      return;
+    }
     const d = drag.current;
     if (!d) return;
     const dx = e.clientX - d.startX;
@@ -199,13 +238,31 @@ export function PetOne(props: PetOneProps): JSX.Element {
     posRef.current = next;
     setPos(next);
   };
-  const endDrag = (): void => {
+  const endDrag = (e: React.PointerEvent): void => {
+    pointers.current.delete(e.pointerId);
+    if (pinch.current) {
+      if (pointers.current.size < 2) {
+        pinch.current = null;
+        justDragged.current = true;
+        props.onResize(inst.id, sizePxRef.current);
+      }
+      return;
+    }
     const d = drag.current;
     if (!d) return;
     drag.current = null;
     justDragged.current = d.moved;
     setDragging(false);
     if (d.moved) props.onDrop(inst.id, posRef.current);
+  };
+
+  /** 菜单里的加减按钮：按当前档位步进并立即落盘 */
+  const stepSize = (dir: 1 | -1): void => {
+    const step = sizePxRef.current < 200 ? 10 : sizePxRef.current < 500 ? 20 : 50;
+    const next = Math.round(clamp(sizePxRef.current + dir * step, 48, 3000));
+    sizePxRef.current = next;
+    setSizePx(next);
+    props.onResize(inst.id, next);
   };
 
   const onClickBody = (): void => {
@@ -276,6 +333,11 @@ export function PetOne(props: PetOneProps): JSX.Element {
                   房间
                 </button>
               )}
+              <div className="pet-menu-size" onPointerDown={(e) => e.stopPropagation()}>
+                <button type="button" onClick={() => stepSize(-1)} aria-label="缩小" title="缩小">−</button>
+                <span>{sizePx}</span>
+                <button type="button" onClick={() => stepSize(1)} aria-label="放大" title="放大">+</button>
+              </div>
               <button onClick={() => { setMenuOpen(false); setKebabOpen(false); props.onHide(inst.id); }}>
                 <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
                   <path d="M6 9l6 6 6-6" />
@@ -290,6 +352,7 @@ export function PetOne(props: PetOneProps): JSX.Element {
           onPointerDown={startDrag}
           onPointerMove={onDrag}
           onPointerUp={endDrag}
+          onPointerCancel={endDrag}
           onClick={onClickBody}
         >
           <div className="pet-sprite-mask" ref={maskRef}>

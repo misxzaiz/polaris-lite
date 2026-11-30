@@ -57,6 +57,12 @@
   margin-top: 2px;
 }
 /* 大尺寸（最大 3000px）用滑块难精确，配一个数字框直接输 */
+.pet-field-hint {
+  margin-top: 5px;
+  font-size: 10.5px;
+  line-height: 1.5;
+  color: var(--text-dim);
+}
 .pet-size-num {
   width: 100%;
   box-sizing: border-box;

@@ -26,6 +26,8 @@ export interface PetWorldProps {
   onWorld: (w: WorldId) => void;
   onHidePet: (id: string) => void;
   onDrop: (id: string, pos: { x: number; y: number }) => void;
+  /** 双指缩放/菜单加减后落盘尺寸 */
+  onResize: (id: string, size: number) => void;
   /** 形象帧数映射（characters 元数据），PetOne 动态加载帧 */
   frameCounts: Record<string, number>;
 }
@@ -123,6 +125,7 @@ export function PetWorld(props: PetWorldProps): JSX.Element {
           onWorld={props.onWorld}
           onHide={props.onHidePet}
           onDrop={props.onDrop}
+          onResize={props.onResize}
           inWorld
           frameCount={frameCounts[inst.id] ?? 0}
         />

@@ -150,6 +150,7 @@ function PetBuddy(): JSX.Element {
           onWorld={setWorld}
           onHidePet={(id) => patchInstance(id, { shown: false })}
           onDrop={onDrop}
+          onResize={(id, size) => patchInstance(id, { size })}
           frameCounts={frameCounts}
         />
       ) : (
@@ -171,6 +172,7 @@ function PetBuddy(): JSX.Element {
               onWorld={setWorld}
               onHide={(id) => patchInstance(id, { shown: false })}
               onDrop={onDrop}
+              onResize={(id, size) => patchInstance(id, { size })}
               frameCount={frameCountOf(inst.id)}
             />
           ))}

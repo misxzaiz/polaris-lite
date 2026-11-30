@@ -57,7 +57,7 @@
 }
 .pet-kebab-open,
 .pet-kebab:focus-visible { opacity: 0.92; pointer-events: auto; }
-.pet-narrow .pet-kebab { opacity: 0.5; }
+/* 窄屏也默认藏：只有点击本体（kebabOpen）才浮起 */
 .pet-narrow .pet-kebab-open { opacity: 0.92; }
 .pet-kebab:active { transform: scale(0.9); }
 
@@ -96,6 +96,32 @@
 .pet-menu button:hover:not(:disabled) { background: var(--accent-soft, rgba(199, 166, 107, 0.16)); }
 .pet-menu button:disabled { opacity: 0.4; cursor: not-allowed; }
 .pet-menu button svg { color: var(--accent); flex: 0 0 auto; }
+
+/* 菜单里的尺寸加减行 */
+.pet-menu-size {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 4px 6px;
+  border-top: 1px solid color-mix(in srgb, var(--accent) 22%, transparent);
+  border-bottom: 1px solid color-mix(in srgb, var(--accent) 22%, transparent);
+  color: var(--text, #eee);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.pet-menu-size button {
+  width: 26px;
+  height: 24px;
+  padding: 0;
+  justify-content: center;
+  font-size: 15px;
+  line-height: 1;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+  color: var(--accent);
+}
+.pet-menu-size span { min-width: 34px; text-align: center; }
 
 /* 全部收起后的爪印入口 */
 .pet-dock {

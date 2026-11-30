@@ -301,12 +301,12 @@ export function PetSettingsPanel() {
               className="pet-range"
               type="range"
               min={48}
-              max={3000}
+              max={800}
               step={2}
-              value={current.size}
+              value={Math.min(current.size, 800)}
               onChange={(e) => patchInst(current.id, { size: Number(e.target.value) })}
             />
-            <div className="pet-range-scale"><span>小</span><span>大</span></div>
+            <div className="pet-range-scale"><span>小</span><span>大（≤800）</span></div>
             <input
               className="pet-size-num"
               type="number"
@@ -320,7 +320,7 @@ export function PetSettingsPanel() {
                 if (Number.isFinite(v) && v >= 48 && v <= 3000) patchInst(current.id, { size: Math.round(v) });
               }}
             />
-          </div>
+            <div className="pet-field-hint">滑块最大 800，更大请直接输入（上限 3000）；也可在桌宠菜单或双指缩放调整</div>          </div>
 
           <div className="pet-field">
             <div className="pet-field-head"><label htmlFor="pet-layer">显示层次</label></div>
