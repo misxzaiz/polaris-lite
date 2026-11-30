@@ -18,3 +18,9 @@
 - 启动开发环境：`npm run dev:standalone`（改前端源码后需 `--build` 重建 dist）
 - 服务端插件（server 半边）：放 `plugins/<id>/server.mjs` 并在 `plugins/server-registry.mjs` 登记
 - 插件数据存储：用 `cap.kv`（kv-store 插件，服务端 sqlite），不要用 localStorage
+
+## 写文件纪律（2026-11-30 定，工具链实证）
+
+- **AI 写/改代码文件一律走 `files_write`**（write 整文件 / edit 精确替换）：bash 手搓转义（heredoc 不带引号、echo 嵌套引号、`${}` 展开）实测必翻车，产生语法损坏文件。
+- bash 里确需生成临时文件时：heredoc 必须 `<<'EOF'` 带引号；更稳妥走 base64 落盘或写 `.cjs` 脚本执行后删除。
+- `files_write edit` 已做 CRLF/LF 归一化匹配（LF old_string 可匹配 CRLF 文件），但 old_string 仍需与文件内容一致（缩进/措辞），多行匹配优先精确复制。

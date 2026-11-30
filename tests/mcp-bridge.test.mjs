@@ -187,7 +187,8 @@ test('mcp: 连续 3 次启动失败自动禁用（僵尸 server 不再拖慢聚�
   // 造一个「能通过路径校验、但启动即退」的脚本（不是缺文件——那会在登记时被 400 拒绝）
   const deadPath = join(root, 'dead-server.cjs');
   writeFileSync(deadPath, 'process.exit(1);\n');
-  await call('/api/mcp/servers', { name: 'dead', command: process.execPath, args: [deadPath] });
+  // 注册即验证（P3）下，握手失败的配置会被拒绝入库——用 skipProbe 绕过以保留本用例对「连续失败自动禁用」机制的覆盖
+  await call('/api/mcp/servers', { name: 'dead', command: process.execPath, args: [deadPath], skipProbe: true });
   // 连续 3 次 tools 聚合失败 → 自动禁用
   for (let i = 0; i < 3; i += 1) await call('/api/mcp/tools');
   const cfg = JSON.parse(readFileSync(join(dataDir, 'mcp-servers.json'), 'utf8'));

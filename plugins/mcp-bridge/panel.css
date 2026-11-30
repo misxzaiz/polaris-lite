@@ -47,3 +47,15 @@
 .mcp-about p { line-height: 1.7; margin: 0 0 8px; }
 .mcp-about code { font-family: var(--font-mono, monospace); font-size: 11px; word-break: break-all; }
 .mcp-warn { color: #d64545; }
+
+/* P3 注册规范化：title 徽章 / 用途说明 / 握手结果提示 */
+.mcp-title-tag { font-size: 10px; color: var(--accent, var(--text)); border: 1px solid var(--accent, var(--border)); border-radius: 4px; padding: 0 5px; max-width: 40%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mcp-server-desc { font-size: 11px; color: var(--text-dim, var(--text)); margin-top: 2px; line-height: 1.5; word-break: break-all; }
+.mcp-probe { font-size: 11px; border-radius: 6px; padding: 5px 8px; line-height: 1.5; word-break: break-all; }
+.mcp-probe.ok { color: var(--ok, #3d9970); border: 1px solid var(--ok, #3d9970); }
+.mcp-probe.err { color: #d64545; border: 1px solid #d64545; }
+@media (max-width: 480px) {
+  .mcp-title-tag { max-width: 55%; }
+  .mcp-form-actions { flex-wrap: wrap; }
+  .mcp-form-actions .mcp-btn { padding: 5px 10px; }
+}

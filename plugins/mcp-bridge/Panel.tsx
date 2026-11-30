@@ -30,6 +30,8 @@ interface McpServer {
   tools: McpTool[];
   toolError?: string;
   source: string;
+  description?: string;
+  title?: string;
 }
 
 async function admin<T>(action: string, payload?: Record<string, unknown>): Promise<T> {
@@ -94,7 +96,8 @@ export function McpPanel() {
   const [error, setError] = useState('');
   const [expanded, setExpanded] = useState<string | null>(null);
   const [armDelete, setArmDelete] = useState<string | null>(null);
-  const [form, setForm] = useState<{ name: string; command: string; args: string }>({ name: '', command: '', args: '' });
+  const [form, setForm] = useState<{ name: string; command: string; args: string; description: string }>({ name: '', command: '', args: '', description: '' });
+  const [probe, setProbe] = useState<{ ok: boolean; title?: string; tools?: number; error?: string } | null>(null);
   const [showForm, setShowForm] = useState(false);
   const [busy, setBusy] = useState(false);
 
@@ -117,6 +120,29 @@ export function McpPanel() {
     return () => off?.();
   }, [refresh]);
 
+  /** 试启动握手（不落盘）：先验证配置能起、MCP initialize 能过，通过才解锁保存 */
+  const probeServer = async () => {
+    if (!form.command.trim() || !form.args.trim()) { setProbe({ ok: false, error: 'command 和 args 必填' }); return; }
+    setBusy(true); setProbe(null);
+    try {
+      let args: string[] = [];
+      const raw = form.args.trim();
+      if (raw.startsWith('[')) {
+        try {
+          const parsed = JSON.parse(raw);
+          if (Array.isArray(parsed)) args = parsed.map(String).filter(Boolean);
+        } catch { /* 非 JSON：按行解析兜底 */ }
+      }
+      if (!args.length) args = raw.split('\n').map((x) => x.trim()).filter(Boolean);
+      const r = await admin<{ ok: boolean; title?: string; tools?: number; error?: string }>('probe', { command: form.command.trim(), args });
+      setProbe(r);
+    } catch (e) {
+      setProbe({ ok: false, error: e instanceof Error ? e.message : String(e) });
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const addServer = async () => {
     if (!form.name.trim() || !form.command.trim()) return;
     setBusy(true);
@@ -131,8 +157,10 @@ export function McpPanel() {
         } catch { /* 非 JSON：按行解析兜底 */ }
       }
       if (!args.length) args = raw.split('\n').map((s) => s.trim()).filter(Boolean);
-      await admin('add', { name: form.name.trim(), command: form.command.trim(), args, enabled: true });
-      setForm({ name: '', command: '', args: '' });
+      if (!form.description.trim()) { setError('请填写用途说明——面板上要靠它认清这个 server 是干啥的'); return; }
+      await admin('add', { name: form.name.trim(), command: form.command.trim(), args, description: form.description.trim(), enabled: true });
+      setForm({ name: '', command: '', args: '', description: '' });
+      setProbe(null);
       setShowForm(false);
       await refresh();
     } catch (e) {
@@ -198,9 +226,11 @@ export function McpPanel() {
               <div className="mcp-server-head" onClick={() => setExpanded(expanded === s.name ? null : s.name)}>
                 <span className={`mcp-dot ${s.status}`}>{s.status === 'connected' ? '[ok]' : s.status === 'error' ? '[err]' : s.status === 'disabled' ? '[off]' : '[--]'}</span>
                 <span className="mcp-server-name">{s.name}</span>
+                {s.title ? <span className="mcp-title-tag">{s.title}</span> : null}
                 <span className="mcp-badge">{s.source}</span>
                 <span className="mcp-count">{s.tools.length} 工具</span>
               </div>
+              {s.description ? <div className="mcp-server-desc">{s.description}</div> : null}
               <div className="mcp-server-cmd">{s.command} {s.args.join(' ')}</div>
               {s.toolError && <div className="mcp-server-err">{s.toolError}</div>}
               {expanded === s.name && (
@@ -237,13 +267,20 @@ export function McpPanel() {
           ))}
           {showForm ? (
             <div className="mcp-form">
+              <input className="mcp-input" placeholder="用途说明（必填）：这个 server 是干啥的，如 GitHub API 读写仓库" value={form.description} onChange={(e) => { setForm({ ...form, description: e.target.value }); }} />
               <input className="mcp-input" placeholder="名称（字母数字_-）" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} />
-              <input className="mcp-input" placeholder="command（如 node）" value={form.command} onChange={(e) => setForm({ ...form, command: e.target.value })} />
-              <textarea className="mcp-input" placeholder={'args 每行一个，或直接粘贴 JSON 数组\n如 ["D:/path/server.cjs"]（路径须已存在）'} value={form.args} onChange={(e) => setForm({ ...form, args: e.target.value })} rows={3} />
+              <input className="mcp-input" placeholder="command（如 node；Windows 下 npx 需写 npx.cmd 并带包名）" value={form.command} onChange={(e) => { setForm({ ...form, command: e.target.value }); setProbe(null); }} />
+              <textarea className="mcp-input" placeholder={'args 每行一个，或直接粘贴 JSON 数组\n如 ["D:/path/server.cjs", "stdio"]（路径须已存在）'} value={form.args} onChange={(e) => { setForm({ ...form, args: e.target.value }); setProbe(null); }} rows={3} />
               <div className="mcp-form-actions">
-                <button className="mcp-btn primary" disabled={busy || !form.name.trim() || !form.command.trim()} onClick={addServer}>保存</button>
-                <button className="mcp-btn" onClick={() => setShowForm(false)}>取消</button>
+                <button className="mcp-btn" disabled={busy || !form.command.trim() || !form.args.trim()} onClick={probeServer}>① 试启动握手</button>
+                <button className="mcp-btn primary" disabled={busy || !form.name.trim() || !form.command.trim() || !probe?.ok} onClick={addServer}>② 保存</button>
+                <button className="mcp-btn" onClick={() => { setShowForm(false); setProbe(null); }}>取消</button>
               </div>
+              {probe && (
+                <div className={probe.ok ? 'mcp-probe ok' : 'mcp-probe err'}>
+                  {probe.ok ? '握手成功：' + (probe.title || '(无标题)') + ' · ' + (probe.tools ?? 0) + ' 个工具已就绪' : '握手失败：' + (probe.error || '未知错误')}
+                </div>
+              )}
             </div>
           ) : (
             <button className="mcp-btn primary wide" onClick={() => setShowForm(true)}>+ 新增 server</button>

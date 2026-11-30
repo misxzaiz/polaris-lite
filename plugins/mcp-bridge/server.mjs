@@ -81,6 +81,72 @@ export function createServerPart(options = {}) {
     } catch { /* 审计失败不阻塞 */ }
   }
 
+  /** 注册静态校验：空 args / Windows 裸 .cmd 命令 / 脚本路径不存在——第一时间拒绝（E2E 实测模型高发坑） */
+  function validateServerConfig(body) {
+    if (typeof body.command !== 'string' || !body.command.trim()) return 'command 必须为非空字符串';
+    const args = Array.isArray(body.args) ? body.args.map(String) : [];
+    if (args.length === 0) return 'args 不能为空——command 必须带要执行的脚本/包路径参数，空 args 的 server 注定起不来';
+    // Windows：spawn 无 shell 时裸 npx/npm/pnpm 必然 ENOENT（它们是 .cmd 脚本）
+    if (process.platform === 'win32') {
+      const base = String(body.command.trim()).toLowerCase().replace(/\.exe$/i, '');
+      if (['npx', 'npm', 'pnpm', 'yarn'].includes(base)) {
+        return `Windows 下裸 ${base} 无法直接 spawn（它是 .cmd 脚本）。改用 ${base}.cmd 并在 args 里带上包名，或用 node.exe 绝对路径直跑包文件`;
+      }
+    }
+    const scriptArg = args.find((a) => /\.(cjs|mjs|js|py|exe|cmd|bat)$/i.test(a));
+    if (scriptArg && !existsSync(resolve(scriptArg))) {
+      return `脚本文件不存在: ${scriptArg}（args 需含 server 脚本的绝对路径）`;
+    }
+    return null;
+  }
+
+  /** 试启动握手（不落盘）：起子进程 → initialize → tools/list，返回 {ok,title,tools,error} */
+  async function probeServer(body) {
+    const cmd = String(body.command).trim();
+    const args = Array.isArray(body.args) ? body.args.map(String) : [];
+    const cwd = body.cwd ? String(body.cwd) : undefined;
+    const env = { ...process.env, ...(body.env && typeof body.env === 'object' ? body.env : {}) };
+    const timeoutMs = Number(body.timeoutMs) || 15000;
+    return await new Promise((resolveFn) => {
+      let child;
+      try {
+        child = spawn(cmd, args, { stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true, cwd, env });
+      } catch (e) {
+        resolveFn({ ok: false, error: String(e?.message ?? e) }); return;
+      }
+      let buf = '';
+      let initTitle = ''; // initialize 响应里的 serverInfo.title（tools/list 响应没有）
+      let settled = false;
+      const done = (r) => { if (settled) return; settled = true; try { child.kill(); } catch {} resolveFn(r); };
+      const timer = setTimeout(() => done({ ok: false, error: `握手超时（${timeoutMs}ms 内未完成 initialize/tools-list）` }), timeoutMs);
+      child.on('error', (e) => { clearTimeout(timer); done({ ok: false, error: 'spawn 失败: ' + String(e?.message ?? e) }); });
+      child.on('exit', (code) => { clearTimeout(timer); done({ ok: false, error: `子进程提前退出 (code=${code})——command/args 大概率不对` }); });
+      child.stdin.on('error', () => {}); // EPIPE 由 exit/error 兜底
+      // 主动发起握手（对齐 getClient）：spawn 后必须先发 initialize，否则对端永远等不到请求（测试超时根因）
+      child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2024-11-05', capabilities: {}, clientInfo: { name: 'polaris-lite', version: '0.1.0' } } }) + '\n', 'utf8');
+      child.stdout.on('data', (d) => {
+        buf += d.toString('utf8');
+        let idx;
+        while ((idx = buf.indexOf('\n')) >= 0) {
+          const line = buf.slice(0, idx).trim(); buf = buf.slice(idx + 1);
+          if (!line) continue;
+          let msg; try { msg = JSON.parse(line); } catch { continue; }
+          if (msg.id === 1 && msg.result) {
+            initTitle = String(msg.result?.serverInfo?.title ?? msg.result?.serverInfo?.name ?? '');
+            child.stdin.write(JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }) + '\n');
+            child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/list' }) + '\n');
+          }
+          if (msg.id === 2 && msg.result) {
+            clearTimeout(timer);
+            const tools = Array.isArray(msg.result.tools) ? msg.result.tools.length : 0;
+            done({ ok: true, title: initTitle, tools });
+          }
+          if (msg.id === 2 && msg.error) { clearTimeout(timer); done({ ok: false, error: 'tools/list 错误: ' + String(msg.error.message ?? msg.error) }); }
+        }
+      });
+    });
+  }
+
   /** MCP stdio client：按需启动，进程级复用 */
   function getClient(name, cfg) {
     const existing = clients.get(name);
@@ -228,24 +294,40 @@ export function createServerPart(options = {}) {
           } else {
             status = 'disabled';
           }
-          servers.push({ name, command: s.command, args: s.args ?? [], enabled: s.enabled !== false, status, tools, toolError: s.lastError ?? toolError, source: s.source ?? 'native' });
+          servers.push({ name, command: s.command, args: s.args ?? [], enabled: s.enabled !== false, status, tools, toolError: s.lastError ?? toolError, source: s.source ?? 'native', description: s.description ?? '', title: s.title ?? '' });
         }
         return sendJson(200, { servers });
       }
 
+      if (pathname === '/api/mcp/servers/probe' && req.method === 'POST') {
+        // 试启动握手（不落盘）：注册前验证 command/args 真能起、initialize 能过，返回标题与工具数。
+        const body = JSON.parse((await readBody()) || '{}');
+        const vErr = validateServerConfig(body);
+        if (vErr) return sendJson(400, { error: vErr });
+        const info = await probeServer(body);
+        audit({ kind: 'probe', server: String(body.name ?? '(probe)'), ok: info.ok, title: info.title, error: info.error });
+        return sendJson(200, info);
+      }
       if (pathname === '/api/mcp/servers' && req.method === 'POST') {
         const body = JSON.parse((await readBody()) || '{}');
         let name = String(body.name ?? '').trim();
         const autoNamed = !name;
         if (!name) name = 'mcp-' + Date.now().toString(36); // 模型常漏 name：自动补名并在结果中回显
         if (/[^a-zA-Z0-9_-]/.test(name)) return sendJson(400, { error: 'server 名不合法（仅字母数字_-），收到: ' + name });
-        if (typeof body.command !== 'string' || !body.command.trim()) return sendJson(400, { error: 'command 必须为非空字符串' });
+        const vErr = validateServerConfig(body);
+        if (vErr) return sendJson(400, { error: vErr });
         const args = Array.isArray(body.args) ? body.args.map(String) : [];
-        // 脚本参数必须是存在的文件路径（node/x.cjs 形态）——不存在的路径登记了也起不来，
-        // 第一时间拒绝并给出可行动的错误（E2E 实测：模型传错路径/漏 args 高发）。
-        const scriptArg = args.find((a) => /\.(cjs|mjs|js|py|exe|cmd|bat)$/i.test(a));
-        if (scriptArg && !existsSync(resolve(scriptArg))) {
-          return sendJson(400, { error: `脚本文件不存在: ${scriptArg}（args 需含 server 脚本的绝对路径）` });
+        // 注册即验证：保存前试启动握手——起不来的配置当场拒绝，不再「入库后隔天炸」。
+        let title = '';
+        let toolCount = 0;
+        if (body.skipProbe !== true) {
+          const info = await probeServer(body);
+          if (!info.ok) {
+            audit({ kind: 'config', server: name, action: 'upsert-rejected', reason: info.error });
+            return sendJson(400, { error: `试启动握手失败: ${info.error}（配置未保存）` });
+          }
+          title = info.title;
+          toolCount = info.tools;
         }
         const cfg = loadConfig();
         cfg.servers[name] = {
@@ -256,11 +338,13 @@ export function createServerPart(options = {}) {
           enabled: body.enabled !== false,
           timeoutMs: Number(body.timeoutMs) || 30000,
           source: 'native',
+          description: String(body.description ?? '').trim(),
+          title: title || undefined,
         };
         saveConfig(cfg);
         invalidateClient(name); // 覆盖更新时旧连接/旧工具表立即失效
-        audit({ kind: 'config', server: name, action: 'upsert' });
-        return sendJson(200, { ok: true, name, autoNamed, args });
+        audit({ kind: 'config', server: name, action: 'upsert', probe: body.skipProbe !== true ? 'ok' : 'skipped' });
+        return sendJson(200, { ok: true, name, autoNamed, args, title: title || undefined, tools: toolCount });
       }
 
       if (pathname === '/api/mcp/servers/remove' && req.method === 'POST') {

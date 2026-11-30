@@ -37,15 +37,18 @@ const MCP_OPS_DESCRIPTORS: McpToolDescriptor[] = [
     cap: 'cap.tool.mcp-ops',
     name: 'mcp_server_add',
     description:
-      '登记一个 MCP server（stdio）。写入后立即生效：下一轮对话其工具（mcp__<server>__<tool>）即可用。' +
-      '危险操作需用户审批。command 须为可执行命令（如 node），args 为字符串数组，且必须包含 server 脚本已存在的绝对路径（路径不存在会被拒绝）。' +
-      '调用示例：{"name":"my-server","command":"node","args":["D:/path/to/server.cjs"]}——name 必填且只能字母数字_-。',
+      '登记一个 MCP server（stdio）。保存前会试启动握手验证，起不来当场拒绝。写入后立即生效：下一轮对话其工具（mcp__<server>__<tool>）即可用。' +
+      '危险操作需用户审批。command 须为可执行命令，args 为字符串数组且必须包含 server 脚本已存在的绝对路径。' +
+      'Windows 注意：npx/npm/pnpm 是 .cmd 脚本，直接写会 spawn ENOENT——请改用 node.exe 绝对路径直跑包内 dist 脚本，或 command 写 npx.cmd 且 args 带包名。' +
+      'description 填该 server 的用途说明（面板展示用）。' +
+      '调用示例：{"name":"my-server","command":"node","args":["D:/path/to/server.cjs"],"description":"GitHub API 读写仓库"}。',
     parameters: {
       type: 'object',
       properties: {
         name: { type: 'string', description: 'server 名（仅字母数字_-，将出现在工具名 mcp__<name>__* 中）' },
         command: { type: 'string', description: '启动命令（如 node / npx）' },
-        args: { type: 'array', items: { type: 'string' }, description: '命令参数数组，必须含已存在的脚本绝对路径' },
+        args: { type: 'array', items: { type: 'string' }, description: '命令参数数组，必须含已存在的脚本绝对路径（不能为空）' },
+        description: { type: 'string', description: '该 server 的用途说明（面板展示用，建议填写）' },
       },
       required: ['name', 'command'],
     },
@@ -186,7 +189,7 @@ function createMcpAdminHandler(api: SlotHostApi): CapabilityHandler {
         return { ok: true, ...(await resp.json()) };
       }
       if (req.action === 'add') {
-        const payload = (req.payload ?? {}) as { name?: string; command?: string; args?: string[]; env?: Record<string, string>; enabled?: boolean };
+        const payload = (req.payload ?? {}) as { name?: string; command?: string; args?: string[]; env?: Record<string, string>; enabled?: boolean; description?: string };
         const resp = await fetch('/api/mcp/servers', {
           method: 'POST',
           credentials: 'include',
@@ -197,6 +200,19 @@ function createMcpAdminHandler(api: SlotHostApi): CapabilityHandler {
         if (!resp.ok || !j?.ok) return { ok: false, error: j?.error ?? `HTTP ${resp.status}` };
         emitToolsChanged(api, String(payload.name ?? ''), 'add');
         return { ok: true };
+      }
+      if (req.action === 'probe') {
+        const payload = (req.payload ?? {}) as { name?: string; command?: string; args?: string[] };
+        const resp = await fetch('/api/mcp/servers/probe', {
+          method: 'POST',
+          credentials: 'include',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload),
+        });
+        const j = (await resp.json().catch(() => null)) as { ok?: boolean; title?: string; tools?: number; error?: string } | null;
+        if (!resp.ok) return { ok: false, error: j?.error ?? `HTTP ${resp.status}` };
+        // 探测端点 200 时也可能返回 {ok:false,error}（spawn 失败等），原样透传给面板展示
+        return { ...(j ?? {}), ok: Boolean(j?.ok) };
       }
       if (req.action === 'remove') {
         const payload = (req.payload ?? {}) as { name?: string };
