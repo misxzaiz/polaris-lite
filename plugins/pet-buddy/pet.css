@@ -31,7 +31,7 @@
 .pet-grab:active { cursor: grabbing; }
 .pet-buddy.dragging .pet-grab { transform: scale(1.04); }
 
-/* 头顶 ··· 菜单入口：默认隐身，hover/focus 才浮现；深色半透明圆底 + 金细描边 */
+/* 头顶 ··· 菜单入口：默认彻底隐藏，点桌宠本体才浮起（kebabOpen 驱动），再点本体收起 */
 .pet-menu-anchor {
   position: relative;
   display: flex;
@@ -49,14 +49,16 @@
   background: rgba(0, 0, 0, 0.34);
   color: var(--accent);
   opacity: 0;
+  pointer-events: none;
   cursor: pointer;
   backdrop-filter: blur(4px);
   -webkit-backdrop-filter: blur(4px);
   transition: opacity 0.18s ease, transform 0.15s ease;
 }
-.pet-buddy:hover .pet-kebab,
-.pet-kebab:focus-visible { opacity: 0.92; }
+.pet-kebab-open,
+.pet-kebab:focus-visible { opacity: 0.92; pointer-events: auto; }
 .pet-narrow .pet-kebab { opacity: 0.5; }
+.pet-narrow .pet-kebab-open { opacity: 0.92; }
 .pet-kebab:active { transform: scale(0.9); }
 
 /* 菜单浮层：锚在 ··· 下方，深色卡片 + 金描边 */

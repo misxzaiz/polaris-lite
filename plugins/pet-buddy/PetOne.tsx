@@ -54,6 +54,8 @@ export function PetOne(props: PetOneProps): JSX.Element {
   const [menuOpen, setMenuOpen] = useState(false);
   const [chatOpen, setChatOpen] = useState(false);
   const [dragging, setDragging] = useState(false);
+  /** 三点菜单是否浮起：默认藏，点击桌宠本体才出现（再点收起） */
+  const [kebabOpen, setKebabOpen] = useState(false);
   /** 真遮挡生效中（蒙版已挖掉文字/组件重叠区）；false 时用回退磨砂条 */
   const [masked, setMasked] = useState(false);
   const maskRef = useRef<HTMLDivElement | null>(null);
@@ -117,6 +119,15 @@ export function PetOne(props: PetOneProps): JSX.Element {
     if (!act) return;
     cancelRef.current?.();
     cancelRef.current = playAction(act, maxFrame, setFrameIdx);
+  };
+  /** 随机播一个动作（点击本体用；从动作表随机挑，无动作则回退打招呼） */
+  const playRandom = (): void => {
+    if (!actions.length) return;
+    const pool = actions.filter((a) => a.id !== 'run'); // 跑步留给场景自动触发，点击随机不含（避免本体乱跑观感）
+    const pick = (pool.length ? pool : actions)[Math.floor(Math.random() * (pool.length ? pool.length : actions.length))];
+    if (!pick) return;
+    cancelRef.current?.();
+    cancelRef.current = playAction(pick, maxFrame, setFrameIdx);
   };
   useEffect(() => () => { cancelRef.current?.(); }, []);
 
@@ -199,10 +210,11 @@ export function PetOne(props: PetOneProps): JSX.Element {
 
   const onClickBody = (): void => {
     if (justDragged.current) { justDragged.current = false; return; }
-    setMenuOpen(false);
+    // 躲猫猫中被找到：结束躲藏 + 打招呼
     if (hiding) { props.onFound(inst.id); toggleHi(); return; }
-    // 对话引擎没就绪也打开气泡（气泡里会说明），不让点击变成没反应
-    setChatOpen((v) => !v);
+    // 点本体 = 随机播一个动作 + 浮起三点菜单（对话只在三点菜单里，本体点击不再开对话）
+    setKebabOpen((v) => !v);
+    if (!kebabOpen) playRandom();
   };
 
   const classes = [
@@ -223,8 +235,8 @@ export function PetOne(props: PetOneProps): JSX.Element {
       >
         <div className="pet-menu-anchor">
           <button
-            className="pet-kebab"
-            onClick={(e) => { e.stopPropagation(); setMenuOpen((v) => !v); }}
+            className={`pet-kebab${kebabOpen ? ' pet-kebab-open' : ''}`}
+            onClick={(e) => { e.stopPropagation(); setMenuOpen((v) => !v); setKebabOpen(true); }}
             aria-label={`${name}菜单`}
             title={`${name}菜单`}
           >
@@ -235,7 +247,7 @@ export function PetOne(props: PetOneProps): JSX.Element {
           {menuOpen && (
             <div className="pet-menu" onPointerDown={(e) => e.stopPropagation()}>
               <button
-                onClick={() => { setMenuOpen(false); setChatOpen((v) => !v); }}
+                onClick={() => { setMenuOpen(false); setKebabOpen(false); setChatOpen((v) => !v); }}
                 title={`和${name}对话`}
               >
                 <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
@@ -243,13 +255,13 @@ export function PetOne(props: PetOneProps): JSX.Element {
                 </svg>
                 对话
               </button>
-              <button onClick={() => { setMenuOpen(false); toggleHi(); }}>
+              <button onClick={() => { setMenuOpen(false); setKebabOpen(false); toggleHi(); }}>
                 <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
                   <path d="M12 3v9M8 7l4-4 4 4M5 13v6M19 13v6" />
                 </svg>
                 打招呼
               </button>
-              <button onClick={() => { setMenuOpen(false); props.onToggleHide(); }}>
+              <button onClick={() => { setMenuOpen(false); setKebabOpen(false); props.onToggleHide(); }}>
                 <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
                   <path d="M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6-10-6-10-6z" />
                   <circle cx="12" cy="12" r="2.6" />
@@ -257,14 +269,14 @@ export function PetOne(props: PetOneProps): JSX.Element {
                 {hiding ? '结束躲猫猫' : '躲猫猫'}
               </button>
               {!inWorld && (
-                <button onClick={() => { setMenuOpen(false); props.onWorld('room'); }}>
+                <button onClick={() => { setMenuOpen(false); setKebabOpen(false); props.onWorld('room'); }}>
                   <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
                     <path d="M3 10.5 12 3l9 7.5" /><path d="M5.5 9.5V21h13V9.5" /><path d="M10 21v-6h4v6" />
                   </svg>
                   房间
                 </button>
               )}
-              <button onClick={() => { setMenuOpen(false); props.onHide(inst.id); }}>
+              <button onClick={() => { setMenuOpen(false); setKebabOpen(false); props.onHide(inst.id); }}>
                 <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
                   <path d="M6 9l6 6 6-6" />
                 </svg>
