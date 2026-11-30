@@ -1,20 +1,24 @@
 /**
- * PetSettingsPanel：桌宠管理面板（2026-11-30 多实例版）。
+ * PetSettingsPanel：桌宠管理面板（2026-11-30 重构：三段式 + 形象卡片网格）。
  *
- * 结构：形象切换 chips（见夏/见晚） → 选中形象的独立设置 → 全局设置 → 动作表 → 归位。
- * 每个形象独立持有：同屏显隐 / 尺寸 / 游走 / 层次 / 记忆 / 模型 / 工作区 / 角色卡；
- * 全局持有：对话后自动回应 / 世界场景 / 躲猫猫得分。
+ * 旧版把 29 个字段一列到底，形象资产库和实例设置混在一起，手机上要滚很久才找到东西。
+ * 现在按「用户此刻要做什么」分成三段：
+ *   形象  —— 资产库卡片（动画预览 / 同屏开关 / 管理抽屉 / 删除）
+ *   设置  —— 每个在场形象的显示与对话设置（折叠卡片）
+ *   场景  —— 世界场景 / 躲猫猫 / 归位
  *
- * 与桌宠 overlay 共用 store.ts 的 apiRef（setup 里 setPetApi 注入），
- * 配置落 cap.kv 跨设备同步、进程内订阅即时通知桌宠重渲染。
- * 移动端适配（用户手机端为主）：滑块满宽、开关 44px 触达、单列卡片。
+ * 形象资产与实例设置解耦：资产来自 assets（服务端 manifest），实例设置来自 store（cap.kv）。
+ * 移动端优先：单列卡片、44px 触达、滑块满宽。
  */
-import { useEffect, useRef, useState } from 'react';
-import { fetchActions, type PetAction } from './actions';
-import { fetchCharacters, frameUrl, type PetCharacter } from './characters';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  animFrames, createCharacter, deleteCharacter, fetchCharacters, fileToBase64,
+  firstAnimOf, seedCharacters, uploadFrame, type PetCharacter,
+} from './characters';
 import { listPetWorkspaces } from './petChat';
 import {
-  createDefaultConfig, getPetApi, instanceOf, loadConfig, saveConfig, resetPosition,
+  BASE_SIZE, SCALE_MAX, SCALE_MIN,
+  createDefaultConfig, getPetApi, instanceOf, loadConfig, resetPosition, saveConfig,
   petNameOf, setCharacterNames, type MemoryMode, type PetConfig, type PetInstance, type PetLayer, type WorldId,
 } from './store';
 import './panel.css';
@@ -55,30 +59,68 @@ const WORLD_LABEL: Record<WorldId, string> = {
   seaside: '海边',
 };
 
+type Tab = 'chars' | 'settings' | 'world';
+
+/** 形象动画预览（CSS 层叠切 opacity，不引 GIF/canvas） */
+function AnimPreview({ char, anim, size = 76 }: { char: PetCharacter; anim?: string; size?: number }) {
+  const frames = useMemo(() => animFrames(char, anim ?? firstAnimOf(char)), [char, anim]);
+  const [i, setI] = useState(0);
+  useEffect(() => {
+    if (frames.length < 2) { setI(0); return; }
+    const t = setInterval(() => setI((n) => (n + 1) % frames.length), 500);
+    return () => clearInterval(t);
+  }, [frames.length]);
+  if (!frames.length) {
+    return <div className="pet-preview pet-preview-empty" style={{ width: size, height: size }}>无帧</div>;
+  }
+  return (
+    <div className="pet-preview" style={{ width: size, height: size }}>
+      {frames.map((f, idx) => (
+        <div
+          key={`${f}#${idx}`}
+          className="pet-preview-frame"
+          style={{ backgroundImage: `url("${f}")`, opacity: idx === i ? 1 : 0 }}
+        />
+      ))}
+    </div>
+  );
+}
+
+const DEFAULT_NEW_INSTANCE = (id: string): PetInstance => ({
+  id, shown: true, x: 0.6, y: 0.5, scale: 1, walk: true, layer: 'front',
+  persona: '', memoryMode: 'private', modelId: '', workspaceId: '',
+});
+
 export function PetSettingsPanel() {
   const [cfg, setCfg] = useState<PetConfig>(createDefaultConfig);
   const [loaded, setLoaded] = useState(false);
-  const [selected, setSelected] = useState<string>('jianxia');
-  const [actions, setActions] = useState<PetAction[]>([]);
+  const [tab, setTab] = useState<Tab>('chars');
   const [characters, setCharacters] = useState<PetCharacter[]>([]);
   const [models, setModels] = useState<{ value: string; label: string }[]>([]);
   const [workspaces, setWorkspaces] = useState<{ id: string; label: string }[]>([]);
-  const [charMsg, setCharMsg] = useState('');
+  const [msg, setMsg] = useState('');
+  const [manageId, setManageId] = useState<string | null>(null);
   const [newCharId, setNewCharId] = useState('');
   const [newCharName, setNewCharName] = useState('');
+  const [uploading, setUploading] = useState<string>('');
   const fileInputRef = useRef<HTMLInputElement | null>(null);
-  const [uploadCharId, setUploadCharId] = useState<string | null>(null);
+  const uploadTarget = useRef<{ charId: string; anim: string } | null>(null);
+
+  const flash = useCallback((text: string): void => {
+    setMsg(text);
+    window.setTimeout(() => setMsg((cur) => (cur === text ? '' : cur)), 2400);
+  }, []);
+
+  const refreshChars = useCallback(async (): Promise<void> => {
+    const cs = await fetchCharacters();
+    setCharacters(cs);
+    setCharacterNames(cs);
+  }, []);
 
   useEffect(() => {
-    void loadConfig().then((c) => {
-      setCfg(c);
-      setLoaded(true);
-      if (!instanceOf(c, selected) && c.instances[0]) setSelected(c.instances[0].id);
-    });
-    void fetchActions(getPetApi()).then(setActions);
+    void loadConfig().then((c) => { setCfg(c); setLoaded(true); });
+    void refreshChars();
     void listPetWorkspaces().then((ws) => setWorkspaces(ws.map((w) => ({ id: w.id, label: w.label }))));
-    void fetchCharacters(getPetApi()).then((cs) => { setCharacters(cs); setCharacterNames(cs); });
-    // 模型列表（cap.model.admin，masked；失败静默留空=跟随全局默认）
     const api = getPetApi();
     if (api) {
       void api.dispatch<{ configs?: ProviderInfo[] }>({ target: 'cap.model.admin', action: 'list' })
@@ -91,397 +133,450 @@ export function PetSettingsPanel() {
           }
           setModels(list);
         })
-        .catch(() => undefined);
+        .catch(() => { /* 模型列表不可用：'' 即跟随全局 */ });
     }
-  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [refreshChars]);
 
-  const save = (next: PetConfig): void => { setCfg(next); void saveConfig(next); };
+  const persist = (next: PetConfig): void => {
+    setCfg(next);
+    void saveConfig(next);
+  };
 
-  const patchGlobal = (next: Partial<PetConfig>): void => save({ ...cfg, ...next });
+  const patchGlobal = (next: Partial<PetConfig>): void => persist({ ...cfg, ...next });
 
   const patchInst = (id: string, next: Partial<PetInstance>): void => {
-    save({ ...cfg, instances: cfg.instances.map((i) => (i.id === id ? { ...i, ...next } : i)) });
+    persist({ ...cfg, instances: cfg.instances.map((i) => (i.id === id ? { ...i, ...next } : i)) });
   };
 
-  const current = instanceOf(cfg, selected) ?? cfg.instances[0];
-  const [providerId, modelId] = (current?.modelId ?? '').split('|');
-  const modelValue = current?.modelId ? `${providerId}|${modelId}` : '';
-
-  /* ---------------- 形象资产库操作（自有 HTTP 端点，同源 fetch） ---------------- */
-
-  const refreshChars = async (): Promise<void> => {
-    const cs = await fetchCharacters(getPetApi());
-    setCharacters(cs);
-    setCharacterNames(cs);
-  };
-
-  const flash = (msg: string): void => { setCharMsg(msg); setTimeout(() => setCharMsg(''), 2000); };
-
-  const seedChars = async (): Promise<void> => {
-    try {
-      const r = await fetch('/api/pet-buddy/seed', { method: 'POST', credentials: 'same-origin' });
-      const j = (await r.json()) as { ok?: boolean; added?: number };
-      flash(j.ok ? `导入 ${j.added} 个内置形象` : '导入失败');
-      await refreshChars();
-    } catch {
-      flash('导入失败（服务未就绪）');
+  /** 资产库里的形象首次点「同屏」时创建实例；已有实例则切换显隐 */
+  const toggleShown = (c: PetCharacter): void => {
+    const ex = instanceOf(cfg, c.id);
+    if (ex) {
+      patchInst(c.id, { shown: !ex.shown });
+      return;
     }
+    persist({ ...cfg, instances: [...cfg.instances, { ...DEFAULT_NEW_INSTANCE(c.id), shown: true }] });
   };
 
-  const addChar = async (): Promise<void> => {
-    const id = newCharId.trim().toLowerCase();
-    if (!/^[a-z0-9-]{1,40}$/.test(id)) { flash('id 需为 1-40 位小写字母/数字/连字符'); return; }
-    try {
-      const r = await fetch('/api/pet-buddy/characters', {
-        method: 'POST', credentials: 'same-origin',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ id, name: newCharName.trim() || id }),
-      });
-      if (!r.ok) { const j = await r.json().catch(() => ({})); flash(j?.error ?? '添加失败'); return; }
-      flash('已添加，可上传帧');
-      setNewCharId(''); setNewCharName('');
-      // 同时补一个默认不显示的实例（面板可开启）
-      if (!instanceOf(cfg, id)) {
-        save({ ...cfg, instances: [...cfg.instances, { id, shown: false, x: 0.5, y: 0.5, size: 96, walk: true, layer: 'front', persona: '', memoryMode: 'private', modelId: '', workspaceId: '' }] });
-      }
-      await refreshChars();
-    } catch {
-      flash('添加失败');
-    }
-  };
-
-  const delChar = async (id: string): Promise<void> => {
-    try {
-      const r = await fetch(`/api/pet-buddy/characters/${id}`, { method: 'DELETE', credentials: 'same-origin' });
-      if (!r.ok) { flash('删除失败'); return; }
-      // 从配置移除对应实例
-      save({ ...cfg, instances: cfg.instances.filter((i) => i.id !== id) });
-      flash(`已删除 ${petNameOf(id)}`);
-      await refreshChars();
-    } catch {
-      flash('删除失败');
-    }
-  };
-
-  const uploadFrames = async (charId: string, files: FileList | null): Promise<void> => {
+  const doUpload = async (charId: string, anim: string, files: FileList | null): Promise<void> => {
     if (!files || !files.length) return;
-    setUploadCharId(charId);
-    const idx0 = parseInt(files[0].name.replace(/\D/g, ''), 10);
-    const startIdx = Number.isFinite(idx0) ? idx0 : 0;
+    setUploading(`${charId}/${anim}`);
     try {
-      for (let i = 0; i < files.length; i += 1) {
-        const buf = await files[i].arrayBuffer();
-        const base64 = btoa(String.fromCharCode(...new Uint8Array(buf)));
-        const idx = startIdx + i;
-        await fetch(`/api/pet-buddy/characters/${charId}/frame`, {
-          method: 'POST', credentials: 'same-origin',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ index: idx, data: base64 }),
-        });
+      let ok = 0;
+      for (const f of Array.from(files)) {
+        const b64 = await fileToBase64(f);
+        const r = await uploadFrame(charId, anim, 0, b64);
+        if (r.ok) ok += 1;
       }
-      flash(`已上传 ${files.length} 帧到 ${petNameOf(charId)}`);
+      flash(ok ? `已添加 ${ok} 帧到「${anim}」` : '上传失败');
       await refreshChars();
     } catch {
       flash('上传失败');
     } finally {
-      setUploadCharId(null);
+      setUploading('');
+      uploadTarget.current = null;
       if (fileInputRef.current) fileInputRef.current.value = '';
     }
   };
 
+  const pickFiles = (charId: string, anim: string): void => {
+    uploadTarget.current = { charId, anim };
+    fileInputRef.current?.click();
+  };
+
+  const addChar = async (): Promise<void> => {
+    const id = newCharId.trim();
+    if (!/^[a-z0-9-]{1,40}$/.test(id)) { flash('id 只能是小写字母/数字/连字符'); return; }
+    const r = await createCharacter(id, newCharName.trim() || id);
+    if (!r.ok) { flash(r.error ?? '创建失败'); return; }
+    setNewCharId('');
+    setNewCharName('');
+    flash('形象已创建，可上传帧后开启同屏');
+    await refreshChars();
+  };
+
+  const delChar = async (c: PetCharacter): Promise<void> => {
+    const frames = Object.values(c.animations).reduce((n, a) => n + (a.count || 0), 0);
+    const ok = window.confirm(
+      `删除形象「${c.name}」？\n\n` +
+      `· 会清除她的 ${frames} 帧素材，并从同屏/设置里移除\n` +
+      `· 她的独立对话记忆（pet.${c.id}）不会自动删除\n\n` +
+      `此操作不可撤销。`,
+    );
+    if (!ok) return;
+    const r = await deleteCharacter(c.id);
+    if (!r.ok) { flash(r.error ?? '删除失败'); return; }
+    persist({ ...cfg, instances: cfg.instances.filter((i) => i.id !== c.id) });
+    if (manageId === c.id) setManageId(null);
+    flash(`已删除 ${c.name}`);
+    await refreshChars();
+  };
+
+  const current = characters.find((c) => c.id === manageId) ?? null;
+
   return (
     <div className="pet-panel">
-      <h3 className="pet-panel-title"><PetIcon /> 桌宠设置</h3>
-
-      {!loaded && <div className="pet-panel-hint">加载中…</div>}
-
-      {/* 形象切换 chips：点谁编辑谁；圆点表示是否同屏 */}
-      <div className="pet-chips" role="tablist" aria-label="选择要设置的形象">
-        {cfg.instances.map((i) => (
-          <button
-            key={i.id}
-            type="button"
-            role="tab"
-            aria-selected={i.id === current?.id}
-            className={`pet-chip${i.id === current?.id ? ' on' : ''}${i.shown ? '' : ' off'}`}
-            onClick={() => setSelected(i.id)}
-          >
-            <span className="pet-chip-dot" aria-hidden="true" />
-            {petNameOf(i.id)}
-          </button>
-        ))}
-      </div>
-
-      {/* ---- 形象资产库（应用数据：帧落数据目录、不提交 git；面板管理） ---- */}
-      <div className="pet-field">
-        <div className="pet-field-head">
-          <span>形象资产库</span>
-          <span className="pet-field-val">{characters.length} 个</span>
-        </div>
-        {charMsg && <div className="pet-panel-hint pet-char-msg">{charMsg}</div>}
-
-        <div className="pet-char-list">
-          {characters.map((c) => (
-            <div key={c.id} className="pet-char-card">
-              <div className="pet-char-thumb">
-                {c.frames.length ? (
-                  <img src={frameUrl(c.id, c.frames[0].index)} alt={c.name} loading="lazy" />
-                ) : (
-                  <span className="pet-char-noimg">无帧</span>
-                )}
-              </div>
-              <div className="pet-char-meta">
-                <div className="pet-char-name">
-                  {c.name} <em>{c.id}</em>
-                  {c.builtin && <span className="pet-action-tag">内置</span>}
-                </div>
-                <div className="pet-char-frames">{c.frames.length} 帧</div>
-                <div className="pet-char-actions">
-                  <label className="pet-mini-btn pet-file-label">
-                    {uploadCharId === c.id ? '上传中…' : '加帧'}
-                    <input
-                      ref={uploadCharId === c.id ? fileInputRef : undefined}
-                      type="file"
-                      accept="image/png"
-                      multiple
-                      hidden
-                      onChange={(e) => void uploadFrames(c.id, e.target.files)}
-                    />
-                  </label>
-                  <button type="button" className="pet-mini-btn danger" onClick={() => void delChar(c.id)}>删除</button>
-                </div>
-              </div>
-            </div>
+      <div className="pet-panel-head">
+        <h3 className="pet-panel-title"><PetIcon /> 桌宠</h3>
+        <div className="pet-seg" role="tablist" aria-label="桌宠分区">
+          {([['chars', '形象'], ['settings', '设置'], ['world', '场景']] as const).map(([k, label]) => (
+            <button
+              key={k}
+              type="button"
+              role="tab"
+              aria-selected={tab === k}
+              className={`pet-seg-btn${tab === k ? ' on' : ''}`}
+              onClick={() => setTab(k)}
+            >
+              {label}
+            </button>
           ))}
         </div>
-
-        <div className="pet-inline-actions">
-          <button type="button" className="pet-mini-btn" onClick={() => void seedChars()}>导入内置形象</button>
-        </div>
-
-        <div className="pet-add-char">
-          <input
-            className="pet-input"
-            placeholder="新形象 id（小写字母/数字/-）"
-            value={newCharId}
-            onChange={(e) => setNewCharId(e.target.value)}
-          />
-          <input
-            className="pet-input"
-            placeholder="名字（可留空=id）"
-            value={newCharName}
-            onChange={(e) => setNewCharName(e.target.value)}
-          />
-          <button type="button" className="pet-mini-btn primary" onClick={() => void addChar()}>添加形象</button>
-        </div>
-        <div className="pet-panel-hint">
-          帧 PNG 存数据目录 media/pet/characters（不提交 git）；帧序号按文件名数字，可传多张成序列。
-        </div>
       </div>
 
-      {current && (
+      {msg && <div className="pet-panel-msg">{msg}</div>}
+      {!loaded && <div className="pet-panel-hint">加载中…</div>}
+
+      {/* ================= 形象 ================= */}
+      {tab === 'chars' && (manageId && current ? (
+        <div className="pet-manage">
+          <div className="pet-manage-head">
+            <button type="button" className="pet-mini-btn" onClick={() => setManageId(null)}>← 返回</button>
+            <span>{current.name}</span>
+          </div>
+          <div className="pet-drawer-preview">
+            <AnimPreview char={current} anim={current.default} size={120} />
+            <div className="pet-drawer-meta">
+              <div>{current.name} <em>{current.id}</em></div>
+              <div>默认动画：{current.default}</div>
+              <div>画布：{current.canvas.w}×{current.canvas.h}</div>
+            </div>
+          </div>
+          {Object.entries(current.animations).map(([name, a]) => (
+            <div key={name} className="pet-anim-row">
+              <div className="pet-anim-info">
+                <span className="pet-anim-name">{name}</span>
+                <span className="pet-anim-tag">
+                  {a.count} 帧 · {a.fps}fps · {a.loop ? '循环' : `一次→${a.next ?? '停'}`}
+                </span>
+              </div>
+              <button
+                type="button"
+                className="pet-mini-btn"
+                disabled={uploading === `${current.id}/${name}`}
+                onClick={() => pickFiles(current.id, name)}
+              >
+                {uploading === `${current.id}/${name}` ? '上传中…' : '加帧'}
+              </button>
+            </div>
+          ))}
+          {!Object.keys(current.animations).length && (
+            <div className="pet-panel-hint">还没有动画目录。上传帧到 idle 开始。</div>
+          )}
+          <div className="pet-anim-row pet-anim-add">
+            <NewAnimUpload charId={current.id} onDone={() => { void refreshChars(); }} />
+          </div>
+        </div>
+      ) : (
         <>
-          <label className="pet-toggle-row">
-            <span className="pet-toggle-label">{petNameOf(current.id)}·同屏显示</span>
+          <div className="pet-char-grid">
+            {characters.map((c) => {
+              const inst = instanceOf(cfg, c.id);
+              const animCount = Object.values(c.animations).filter((a) => a.count > 0).length;
+              const frameCount = Object.values(c.animations).reduce((n, a) => n + (a.count || 0), 0);
+              return (
+                <div key={c.id} className={`pet-card${inst?.shown ? ' on' : ''}`}>
+                  <div className="pet-card-media">
+                    <AnimPreview char={c} />
+                    {c.builtin && <span className="pet-badge">内置</span>}
+                  </div>
+                  <div className="pet-card-body">
+                    <div className="pet-card-name">
+                      {c.name}
+                      <em>{c.id}</em>
+                    </div>
+                    <div className="pet-card-meta">
+                      {animCount} 动画 · {frameCount} 帧
+                    </div>
+                    <div className="pet-card-actions">
+                      <button
+                        type="button"
+                        className={`pet-mini-btn${inst?.shown ? ' primary' : ''}`}
+                        onClick={() => toggleShown(c)}
+                      >
+                        {inst?.shown ? '同屏中' : '同屏'}
+                      </button>
+                      <button type="button" className="pet-mini-btn" onClick={() => setManageId(c.id)}>
+                        管理
+                      </button>
+                      <button type="button" className="pet-mini-btn danger" onClick={() => void delChar(c)}>
+                        删除
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+
+          <div className="pet-add-char">
             <input
-              type="checkbox"
-              checked={current.shown}
-              onChange={(e) => patchInst(current.id, { shown: e.target.checked })}
+              className="pet-input"
+              placeholder="新形象 id（小写字母/数字/-）"
+              value={newCharId}
+              onChange={(e) => setNewCharId(e.target.value)}
             />
-            <span className="pet-switch" aria-hidden="true" />
-          </label>
-
-          <div className="pet-field">
-            <div className="pet-field-head">
-              <label htmlFor="pet-size">形象大小</label>
-              <span className="pet-field-val">{current.size} px</span>
-            </div>
             <input
-              id="pet-size"
-              className="pet-range"
-              type="range"
-              min={48}
-              max={800}
-              step={2}
-              value={Math.min(current.size, 800)}
-              onChange={(e) => patchInst(current.id, { size: Number(e.target.value) })}
+              className="pet-input"
+              placeholder="名字（可留空）"
+              value={newCharName}
+              onChange={(e) => setNewCharName(e.target.value)}
             />
-            <div className="pet-range-scale"><span>小</span><span>大（≤800）</span></div>
-            <input
-              className="pet-size-num"
-              type="number"
-              min={48}
-              max={3000}
-              step={2}
-              value={current.size}
-              aria-label="形象大小（像素）"
-              onChange={(e) => {
-                const v = Number(e.target.value);
-                if (Number.isFinite(v) && v >= 48 && v <= 3000) patchInst(current.id, { size: Math.round(v) });
-              }}
-            />
-            <div className="pet-field-hint">滑块最大 800，更大请直接输入（上限 3000）；也可在桌宠菜单或双指缩放调整</div>          </div>
-
-          <div className="pet-field">
-            <div className="pet-field-head"><label htmlFor="pet-layer">显示层次</label></div>
-            <select
-              id="pet-layer"
-              className="pet-select"
-              value={current.layer}
-              onChange={(e) => patchInst(current.id, { layer: e.target.value as PetLayer })}
-            >
-              <option value="front">{LAYER_LABEL.front}</option>
-              <option value="behind">{LAYER_LABEL.behind}</option>
-            </select>
-            <div className="pet-panel-hint">「藏到文字后」= 磨砂横条压在下半身，视觉上被内容挡住</div>
+            <button type="button" className="pet-mini-btn primary" onClick={() => void addChar()}>添加</button>
           </div>
-
-          <div className="pet-field">
-            <div className="pet-field-head"><label htmlFor="pet-memory">记忆模式</label></div>
-            <select
-              id="pet-memory"
-              className="pet-select"
-              value={current.memoryMode}
-              onChange={(e) => patchInst(current.id, { memoryMode: e.target.value as MemoryMode })}
-            >
-              <option value="private">{MEMORY_LABEL.private}</option>
-              <option value="shared">{MEMORY_LABEL.shared}</option>
-              <option value="off">{MEMORY_LABEL.off}</option>
-            </select>
+          <div className="pet-inline-actions">
+            <button type="button" className="pet-mini-btn" onClick={() => void seedCharacters().then(() => refreshChars())}>
+              导入内置形象
+            </button>
           </div>
-
-          <div className="pet-field">
-            <div className="pet-field-head"><label htmlFor="pet-model">对话模型</label></div>
-            <select
-              id="pet-model"
-              className="pet-select"
-              value={modelValue}
-              onChange={(e) => patchInst(current.id, { modelId: e.target.value })}
-            >
-              <option value="">跟随全局默认</option>
-              {models.map((m) => <option key={m.value} value={m.value}>{m.label}</option>)}
-            </select>
-            <div className="pet-panel-hint">选后立即对该桌宠会话生效</div>
+          <div className="pet-panel-hint">
+            帧图存数据目录 media/pet/characters/&lt;id&gt;/&lt;动画&gt;/（不提交 git）。
           </div>
+        </>
+      ))}
 
-          <div className="pet-field">
-            <div className="pet-field-head"><label htmlFor="pet-workspace">对话工作区</label></div>
-            <select
-              id="pet-workspace"
-              className="pet-select"
-              value={current.workspaceId}
-              onChange={(e) => patchInst(current.id, { workspaceId: e.target.value })}
-            >
-              <option value="">跟随全局默认</option>
-              {workspaces.map((w) => <option key={w.id} value={w.id}>{w.label}</option>)}
-            </select>
-            <div className="pet-panel-hint">
-              {workspaces.length ? '她本次对话读写的目录（随会话上云）' : '暂无登记目录，可在文件面板添加'}
-            </div>
-          </div>
+      {/* ================= 设置 ================= */}
+      {tab === 'settings' && (
+        <>
+          {cfg.instances.map((inst) => {
+            const char = characters.find((c) => c.id === inst.id);
+            const modelValue = models.some((m) => m.value === inst.modelId) ? inst.modelId : '';
+            return (
+              <details key={inst.id} className="pet-details" open={inst.shown}>
+                <summary className="pet-details-sum">
+                  <span className="pet-details-dot" data-on={inst.shown || undefined} />
+                  {petNameOf(inst.id)}
+                  <em>{inst.shown ? '同屏中' : '已收起'}</em>
+                </summary>
 
-          <div className="pet-field">
-            <div className="pet-field-head">
-              <label htmlFor="pet-persona">角色卡 / 提示词</label>
-              <span className="pet-field-val">{current.persona.length}/4000</span>
-            </div>
-            <textarea
-              id="pet-persona"
-              className="pet-textarea"
-              value={current.persona}
-              placeholder={`留空=用内置人设（${petNameOf(current.id)}）`}
-              onChange={(e) => patchInst(current.id, { persona: e.target.value })}
-            />
-          </div>
+                <label className="pet-toggle-row">
+                  <span className="pet-toggle-label">同屏显示</span>
+                  <input type="checkbox" checked={inst.shown} onChange={(e) => patchInst(inst.id, { shown: e.target.checked })} />
+                  <span className="pet-switch" aria-hidden="true" />
+                </label>
 
-          <label className="pet-toggle-row">
-            <span className="pet-toggle-label">随机游走</span>
-            <input
-              type="checkbox"
-              checked={current.walk}
-              onChange={(e) => patchInst(current.id, { walk: e.target.checked })}
-            />
-            <span className="pet-switch" aria-hidden="true" />
-          </label>
+                <label className="pet-toggle-row">
+                  <span className="pet-toggle-label">随机游走</span>
+                  <input type="checkbox" checked={inst.walk} onChange={(e) => patchInst(inst.id, { walk: e.target.checked })} />
+                  <span className="pet-switch" aria-hidden="true" />
+                </label>
+
+                <div className="pet-field">
+                  <div className="pet-field-head">
+                    <label htmlFor={`pet-scale-${inst.id}`}>大小</label>
+                    <span className="pet-field-val">
+                      {Math.round(BASE_SIZE * inst.scale)} px（{Math.round(inst.scale * 100)}%）
+                    </span>
+                  </div>
+                  <input
+                    id={`pet-scale-${inst.id}`}
+                    className="pet-range"
+                    type="range"
+                    min={SCALE_MIN}
+                    max={SCALE_MAX}
+                    step={0.05}
+                    value={inst.scale}
+                    onChange={(e) => patchInst(inst.id, { scale: Number(e.target.value) })}
+                  />
+                  <div className="pet-range-scale"><span>小</span><span>大</span></div>
+                </div>
+
+                <div className="pet-field">
+                  <div className="pet-field-head"><label htmlFor={`pet-layer-${inst.id}`}>显示层次</label></div>
+                  <select
+                    id={`pet-layer-${inst.id}`}
+                    className="pet-select"
+                    value={inst.layer}
+                    onChange={(e) => patchInst(inst.id, { layer: e.target.value as PetLayer })}
+                  >
+                    <option value="front">{LAYER_LABEL.front}</option>
+                    <option value="behind">{LAYER_LABEL.behind}</option>
+                  </select>
+                </div>
+
+                <div className="pet-field">
+                  <div className="pet-field-head"><label htmlFor={`pet-memory-${inst.id}`}>记忆模式</label></div>
+                  <select
+                    id={`pet-memory-${inst.id}`}
+                    className="pet-select"
+                    value={inst.memoryMode}
+                    onChange={(e) => patchInst(inst.id, { memoryMode: e.target.value as MemoryMode })}
+                  >
+                    <option value="private">{MEMORY_LABEL.private}</option>
+                    <option value="shared">{MEMORY_LABEL.shared}</option>
+                    <option value="off">{MEMORY_LABEL.off}</option>
+                  </select>
+                </div>
+
+                <div className="pet-field">
+                  <div className="pet-field-head"><label htmlFor={`pet-model-${inst.id}`}>对话模型</label></div>
+                  <select
+                    id={`pet-model-${inst.id}`}
+                    className="pet-select"
+                    value={modelValue}
+                    onChange={(e) => patchInst(inst.id, { modelId: e.target.value })}
+                  >
+                    <option value="">跟随全局默认</option>
+                    {models.map((m) => <option key={m.value} value={m.value}>{m.label}</option>)}
+                  </select>
+                </div>
+
+                <div className="pet-field">
+                  <div className="pet-field-head"><label htmlFor={`pet-ws-${inst.id}`}>对话工作区</label></div>
+                  <select
+                    id={`pet-ws-${inst.id}`}
+                    className="pet-select"
+                    value={workspaces.some((w) => w.id === inst.workspaceId) ? inst.workspaceId : ''}
+                    onChange={(e) => patchInst(inst.id, { workspaceId: e.target.value })}
+                  >
+                    <option value="">跟随全局默认</option>
+                    {workspaces.map((w) => <option key={w.id} value={w.id}>{w.label}</option>)}
+                  </select>
+                </div>
+
+                <div className="pet-field">
+                  <div className="pet-field-head"><label htmlFor={`pet-persona-${inst.id}`}>角色卡</label></div>
+                  <textarea
+                    id={`pet-persona-${inst.id}`}
+                    className="pet-textarea"
+                    rows={3}
+                    placeholder={char ? `留空使用「${char.name}」内置人设` : '留空使用内置人设'}
+                    value={inst.persona}
+                    onChange={(e) => patchInst(inst.id, { persona: e.target.value })}
+                  />
+                </div>
+              </details>
+            );
+          })}
+          <div className="pet-panel-hint">点形象卡片「同屏」可加入新形象；形象帧在「形象」页管理。</div>
         </>
       )}
 
-      {/* ---- 全局 ---- */}
-      <div className="pet-field">
-        <div className="pet-field-head"><label htmlFor="pet-world">世界场景</label></div>
-        <select
-          id="pet-world"
-          className="pet-select"
-          value={cfg.world}
-          onChange={(e) => patchGlobal({ world: e.target.value as WorldId })}
-        >
-          <option value="desk">{WORLD_LABEL.desk}</option>
-          <option value="room">{WORLD_LABEL.room}</option>
-          <option value="seaside">{WORLD_LABEL.seaside}</option>
-        </select>
-        <div className="pet-panel-hint">进入房间/海边后，点小人依旧可以就地聊天</div>
-      </div>
+      {/* ================= 场景 ================= */}
+      {tab === 'world' && (
+        <>
+          <div className="pet-field">
+            <div className="pet-field-head"><label htmlFor="pet-world">世界场景</label></div>
+            <select
+              id="pet-world"
+              className="pet-select"
+              value={cfg.world}
+              onChange={(e) => patchGlobal({ world: e.target.value as WorldId })}
+            >
+              <option value="desk">{WORLD_LABEL.desk}</option>
+              <option value="room">{WORLD_LABEL.room}</option>
+              <option value="seaside">{WORLD_LABEL.seaside}</option>
+            </select>
+            <div className="pet-panel-hint">进入房间/海边后，点小人依旧可以就地聊天</div>
+          </div>
 
-      <label className="pet-toggle-row">
-        <span className="pet-toggle-label">对话后自动回应</span>
-        <input type="checkbox" checked={cfg.autoReact} onChange={(e) => patchGlobal({ autoReact: e.target.checked })} />
-        <span className="pet-switch" aria-hidden="true" />
-      </label>
+          <label className="pet-toggle-row">
+            <span className="pet-toggle-label">对话后自动回应</span>
+            <input type="checkbox" checked={cfg.autoReact} onChange={(e) => patchGlobal({ autoReact: e.target.checked })} />
+            <span className="pet-switch" aria-hidden="true" />
+          </label>
 
-      <div className="pet-field">
-        <div className="pet-field-head">
-          <span>躲猫猫</span>
-          <span className="pet-field-val">已找到 {cfg.foundScore} 次</span>
-        </div>
-        <div className="pet-inline-actions">
-          <button
-            type="button"
-            className="pet-mini-btn"
-            onClick={() => patchGlobal({ foundScore: 0 })}
-            disabled={cfg.foundScore === 0}
-          >清零</button>
-          <button
-            type="button"
-            className="pet-mini-btn"
-            onClick={() => patchGlobal({ world: 'desk' })}
-            disabled={cfg.world === 'desk'}
-          >回桌面</button>
-        </div>
-        <div className="pet-panel-hint">
-          躲猫猫入口在小人头顶 ··· 菜单；开启后她俩会缩小伪装，点中就得分。
-        </div>
-      </div>
+          <div className="pet-field">
+            <div className="pet-field-head">
+              <span>躲猫猫</span>
+              <span className="pet-field-val">已找到 {cfg.foundScore} 次</span>
+            </div>
+            <div className="pet-inline-actions">
+              <button type="button" className="pet-mini-btn" onClick={() => patchGlobal({ foundScore: 0 })} disabled={cfg.foundScore === 0}>
+                清零
+              </button>
+              <button type="button" className="pet-mini-btn" onClick={() => patchGlobal({ world: 'desk' })} disabled={cfg.world === 'desk'}>
+                回桌面
+              </button>
+            </div>
+            <div className="pet-panel-hint">躲猫猫入口在小人头顶 ··· 菜单；开启后她俩会缩小伪装，点中就得分。</div>
+          </div>
 
-      <div className="pet-field">
-        <div className="pet-field-head">
-          <span>已注册动作</span>
-          <span className="pet-field-val">{actions.length} 个</span>
-        </div>
-        {actions.length ? (
-          <ul className="pet-action-list">
-            {actions.map((a) => (
-              <li key={a.id}>
-                <span className="pet-action-name">{a.name}</span>
-                <span className="pet-action-tag">{a.trigger === 'auto' ? '自动' : '点击'}</span>
-              </li>
-            ))}
-          </ul>
-        ) : (
-          <div className="pet-panel-hint">暂无动作（点小人打招呼）</div>
-        )}
-      </div>
+          <button className="pet-reset-btn" type="button" onClick={resetPosition}>
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
+              <path d="M3 12a9 9 0 1 0 2.6-6.4L3 8" />
+              <path d="M3 3v5h5" />
+            </svg>
+            全部归位
+          </button>
+          <p className="pet-panel-foot">拖动小人换位置 · 点小人播动作 / 浮起菜单 · 设置自动保存</p>
+        </>
+      )}
 
-      <button className="pet-reset-btn" type="button" onClick={resetPosition}>
-        <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
-          <path d="M3 12a9 9 0 1 0 2.6-6.4L3 8" />
-          <path d="M3 3v5h5" />
-        </svg>
-        全部归位
-      </button>
-
-      <p className="pet-panel-foot">
-        拖动小人换位置 · 点小人就地对话 · 头顶 ··· 可躲猫猫/进房间 · 设置自动保存
-      </p>
+      <input
+        ref={fileInputRef}
+        type="file"
+        accept="image/png"
+        multiple
+        hidden
+        onChange={(e) => {
+          const t = uploadTarget.current;
+          if (t) void doUpload(t.charId, t.anim, e.target.files);
+        }}
+      />
     </div>
+  );
+}
+
+/** 新建动画目录：输入动画名 + 选帧上传 */
+function NewAnimUpload({ charId, onDone }: { charId: string; onDone: () => void }) {
+  const [name, setName] = useState('');
+  const [busy, setBusy] = useState(false);
+  const inputRef = useRef<HTMLInputElement | null>(null);
+  const targetRef = useRef('');
+
+  const start = (): void => {
+    const anim = name.trim().toLowerCase();
+    if (!/^[a-z][a-z0-9-]{0,19}$/.test(anim)) return;
+    targetRef.current = anim;
+    inputRef.current?.click();
+  };
+
+  return (
+    <>
+      <input
+        className="pet-input"
+        placeholder="新动画名（如 wave）"
+        value={name}
+        onChange={(e) => setName(e.target.value)}
+      />
+      <button type="button" className="pet-mini-btn primary" disabled={busy} onClick={start}>
+        {busy ? '上传中…' : '新建并上传'}
+      </button>
+      <input
+        ref={inputRef}
+        type="file"
+        accept="image/png"
+        multiple
+        hidden
+        onChange={async (e) => {
+          const files = e.target.files;
+          const anim = targetRef.current;
+          if (!files || !files.length || !anim) return;
+          setBusy(true);
+          try {
+            for (const f of Array.from(files)) {
+              const b64 = await fileToBase64(f);
+              await uploadFrame(charId, anim, 0, b64);
+            }
+            setName('');
+            onDone();
+          } finally {
+            setBusy(false);
+            if (inputRef.current) inputRef.current.value = '';
+          }
+        }}
+      />
+    </>
   );
 }

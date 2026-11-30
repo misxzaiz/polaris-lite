@@ -22,6 +22,7 @@ import { host } from './hostRuntime';
 import { getRuntimeComponent } from './externalPlugins';
 import { ErrorBoundary } from './ErrorBoundary';
 import type { TabChromeProps } from './types';
+import { defaultCategoryOf } from './panelCategory';
 import { orderEntriesByUserOrder, orderEntriesWithPins, slotSupportsTabs } from './slotRegistry';
 
 const ACTIVE_KEY_PREFIX = 'plite.slot.active.';
@@ -220,6 +221,7 @@ export function SlotOutlet({ slot }: { slot: SlotId }) {
       title: nameOf(e),
       pinned: pins.includes(entryKey(e.pluginId, e.component)),
       addedAt: e.addedAt,
+      category: e.category ?? defaultCategoryOf(e.pluginId),
     })),
     activeKey: entryKey(ordered[activeIdx].pluginId, ordered[activeIdx].component),
     onSelect: select,

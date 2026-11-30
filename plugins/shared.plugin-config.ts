@@ -18,6 +18,9 @@ const hostVersion = JSON.parse(readFileSync(resolve(sharedDir, '..', 'package.js
 export function createPluginConfig(pluginDir: string, entry: string, outDir: string) {
   const base = resolve(sharedDir, pluginDir);
   return defineConfig({
+    // 插件产物只含自身 bundle：不把宿主 public/ 拷进 outDir。
+    // 否则 public/plugins/<id>/ 会被拷成 dist/plugins/<id>/，每 build 一次多套一层（39MB 自嵌套）。
+    publicDir: false,
     plugins: [react()],
     resolve: {
       alias: {

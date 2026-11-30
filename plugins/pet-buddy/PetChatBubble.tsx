@@ -176,7 +176,7 @@ export function PetChatBubble(props: BubbleProps): JSX.Element | null {
         aria-label={`关闭${title}对话`}
         title="关闭"
       >
-        ✕
+        ×
       </button>
       <div className="pet-chat-body" ref={bodyRef}>
         {msgs.length === 0 && <div className="pet-chat-empty">说点什么吧～</div>}

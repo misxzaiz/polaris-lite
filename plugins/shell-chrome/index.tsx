@@ -15,10 +15,14 @@
  *
  * 宿主禁用本插件时：SlotOutlet 回退内置简版 tab 条（裸按钮），不破可用性。
  */
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { LitePlugin, SlotHostApi, TabChromeProps } from '@sdk';
 import { getIsNarrow, subscribeNarrow } from './narrowBridge';
 import './chrome.css';
+
+/** 面板分组（与宿主 src/core/panelCategory.ts 的 id 对齐；插件不 import 宿主实现，标签就地定义） */
+const CAT_ORDER = ['core', 'tools', 'dev', 'ops'] as const;
+const CAT_LABEL: Record<string, string> = { core: '常用', tools: '工具', dev: '开发', ops: '其他' };
 
 /**
  * 新面板红点（2026-11-30）：带 addedAt 的面板且未点开过 → tab 出红点+「新」徽章。
@@ -111,6 +115,22 @@ export function SlotTabChrome({ slot, tabs, activeKey, onSelect, onRefresh }: Ta
     if (tab?.addedAt && hostApiRef.current && !seenStore.has(key)) void markSeen(hostApiRef.current, key);
     onSelect(key);
   };
+
+  /* ---- 分组（2026-11-30）：36 个面板平铺之前没有层级，常用面板被调试面板淹没。
+     默认「全部」保持原行为；选中某组后 tab 条只显示该组，激活项若不在组内则落到组首。 ---- */
+  const [cat, setCat] = useState<string>('all');
+  const catOf = (t: TabChromeProps['tabs'][number]): string => t.category ?? 'ops';
+  const list = useMemo(
+    () => (cat === 'all' ? tabs : tabs.filter((t) => catOf(t) === cat)),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [tabs, cat],
+  );
+  const changeCat = (c: string): void => {
+    setCat(c);
+    const next = c === 'all' ? tabs : tabs.filter((t) => catOf(t) === c);
+    if (next.length && !next.some((t) => t.key === activeKey)) selectWithSeen(next[0].key);
+  };
+
   const [focusIdx, setFocusIdx] = useState(() => Math.max(0, tabs.findIndex((t) => t.key === activeKey)));
   const [menuOpen, setMenuOpen] = useState(false);
   const [query, setQuery] = useState('');
@@ -122,7 +142,7 @@ export function SlotTabChrome({ slot, tabs, activeKey, onSelect, onRefresh }: Ta
   const [narrow, setNarrow] = useState(getIsNarrow);
   useEffect(() => subscribeNarrow(setNarrow), []);
 
-  const activeIdx = Math.max(0, tabs.findIndex((t) => t.key === activeKey));
+  const activeIdx = Math.max(0, list.findIndex((t) => t.key === activeKey));
 
   // 外部激活变化时同步 roving 焦点
   useEffect(() => {
@@ -133,7 +153,7 @@ export function SlotTabChrome({ slot, tabs, activeKey, onSelect, onRefresh }: Ta
   // tab 条不滚动：置顶优先（宿主 orderEntriesWithPins 已排好）实测收纳——前 N 个
   // 放得下就渲染 N 个，其余收进 ＋n 全宽菜单（贴 wrap 下缘展开，可搜索/可置顶）。
   const narrowStripRef = useRef<HTMLDivElement | null>(null);
-  const [narrowVis, setNarrowVis] = useState(tabs.length);
+  const [narrowVis, setNarrowVis] = useState(list.length);
   const narrowWidthsRef = useRef<Map<string, number>>(new Map());
 
   /** 实测收纳：读可见 tab 宽度入缓存（display:none 拿不到 offsetWidth，沿用旧值），
@@ -143,12 +163,12 @@ export function SlotTabChrome({ slot, tabs, activeKey, onSelect, onRefresh }: Ta
     if (!el) return;
     [...el.children].forEach((kid, i) => {
       const w = (kid as HTMLElement).offsetWidth;
-      if (w > 0 && tabs[i]) narrowWidthsRef.current.set(tabs[i].key, w);
+      if (w > 0 && list[i]) narrowWidthsRef.current.set(list[i].key, w);
     });
     const MORE_W = 56; // 与 chrome.css .sc-nmore 固定宽度一致
     let acc = 0;
     let count = 0;
-    for (const t of tabs) {
+    for (const t of list) {
       const w = narrowWidthsRef.current.get(t.key) ?? 0;
       if (count > 0 && acc + w > el.clientWidth - MORE_W) break;
       acc += w;
@@ -197,7 +217,7 @@ export function SlotTabChrome({ slot, tabs, activeKey, onSelect, onRefresh }: Ta
   useLayoutEffect(() => {
     measure();
     // tabs 每次渲染都是新数组，不能进依赖；数量、置顶与断点变化才是需要重测的时机
-  }, [tabs.length, narrow]);
+  }, [list.length, narrow]);
 
   useEffect(() => {
     const el = barRef.current;
@@ -255,7 +275,7 @@ export function SlotTabChrome({ slot, tabs, activeKey, onSelect, onRefresh }: Ta
       else if (e.key === 'Home') next = 0;
       else if (e.key === 'End') next = last;
       else if (e.key === 'Enter' || e.key === ' ') {
-        const target = tabs[focusIdx];
+        const target = list[focusIdx];
         if (target) {
           e.preventDefault();
           onSelect(target.key);
@@ -270,12 +290,12 @@ export function SlotTabChrome({ slot, tabs, activeKey, onSelect, onRefresh }: Ta
     };
 
   const q = query.trim().toLowerCase();
-  const menuItems = q ? tabs.filter((t) => t.title.toLowerCase().includes(q)) : tabs;
+  const menuItems = q ? list.filter((t) => t.title.toLowerCase().includes(q)) : list;
 
   /** 收纳菜单 JSX：三列网格平铺全部面板（无收藏） */
   const renderMenu = (): React.ReactNode => (
     <div className="sc-menu" role="menu" aria-label="全部面板">
-      {tabs.length > 8 && (
+      {list.length > 8 && (
         <input
           className="sc-menu-search"
           type="search"
@@ -310,9 +330,23 @@ export function SlotTabChrome({ slot, tabs, activeKey, onSelect, onRefresh }: Ta
   // 改为置顶优先实测收纳：放得下的面板以实体 tab 一步直达，其余收进 ＋n
   // 全宽菜单（贴 wrap 下缘展开，可搜索/可置顶）。桌面布局零变化。
   if (narrow) {
-    const hidden = Math.max(0, tabs.length - narrowVis);
+    const hidden = Math.max(0, list.length - narrowVis);
     return (
       <div className="sc-wrap sc-narrow" ref={wrapRef} data-refresh="true">
+        <div className="sc-cats" role="tablist" aria-label="面板分组">
+          {(['all', ...CAT_ORDER] as string[]).map((c) => (
+            <button
+              key={c}
+              type="button"
+              role="tab"
+              aria-selected={cat === c}
+              className={`sc-cat${cat === c ? ' on' : ''}`}
+              onClick={() => changeCat(c)}
+            >
+              {c === 'all' ? '全部' : CAT_LABEL[c]}
+            </button>
+          ))}
+        </div>
         <div
           className="slot-tabbar sc-bar"
           role="tablist"
@@ -321,7 +355,7 @@ export function SlotTabChrome({ slot, tabs, activeKey, onSelect, onRefresh }: Ta
           ref={narrowStripRef}
           onKeyDown={onTabKeyDown(Math.max(narrowVis - 1, 0))}
         >
-          {tabs.map((t, i) => (
+          {list.map((t, i) => (
             <button
               key={t.key}
               ref={(el) => {
@@ -382,6 +416,20 @@ export function SlotTabChrome({ slot, tabs, activeKey, onSelect, onRefresh }: Ta
       data-more={geo.hidden > 0 ? 'true' : undefined}
       data-refresh="true"
     >
+      <div className="sc-cats" role="tablist" aria-label="面板分组">
+        {(['all', ...CAT_ORDER] as string[]).map((c) => (
+          <button
+            key={c}
+            type="button"
+            role="tab"
+            aria-selected={cat === c}
+            className={`sc-cat${cat === c ? ' on' : ''}`}
+            onClick={() => changeCat(c)}
+          >
+            {c === 'all' ? '全部' : CAT_LABEL[c]}
+          </button>
+        ))}
+      </div>
       <div
         className="slot-tabbar sc-bar"
         role="tablist"
@@ -389,9 +437,9 @@ export function SlotTabChrome({ slot, tabs, activeKey, onSelect, onRefresh }: Ta
         aria-label="面板"
         ref={barRef}
         onScroll={measure}
-        onKeyDown={onTabKeyDown(tabs.length - 1)}
+        onKeyDown={onTabKeyDown(list.length - 1)}
       >
-        {tabs.map((t, i) => (
+        {list.map((t, i) => (
           <button
             key={t.key}
             ref={(el) => {

@@ -1,23 +1,33 @@
 /**
- * PetOne：单个桌宠实例（2026-11-30 多桌宠同屏）。
+ * PetOne：单个桌宠实例（2026-11-30 重构：manifest 动画 + 单 rAF + 小步游走）。
  *
- * 每个实例独立持有：sprite 帧状态、拖动坐标、菜单/气泡开合、随机游走定时器、
- * 层次（front/behind）、躲猫猫状态。实例之间零共享状态——见夏见晚可以同时在场、
- * 各自聊天、各自游走、互不干扰（会话按 petId 各自持久化）。
+ * 每个实例独立持有：sprite 动画状态、拖动坐标、菜单/气泡开合、游走定时器、
+ * 层次（front/behind）、躲猫猫状态。实例之间零共享——见夏见晚可同时在场、
+ * 各自聊天、各自游走、互不干扰（会话按 charId 各自持久化）。
+ *
+ * 动画不再走全局动作表：由该形象 manifest 的 animations 驱动，
+ * 每个动画自带 loop / next，非循环动画播完必回 next（默认 idle），
+ * 从模型上杜绝「run 无限抽搐」。
  *
  * 交互映射（用户定稿）：
- * - 点本体 = 开关就地对话气泡（对话引擎未就绪时回退打招呼）
+ * - 点本体 = 随机播一个动作（click/hi）+ 浮起三点菜单（对话只在菜单里）
  * - 拖动 = 换位置（位移 <6px 视为点击，拖拽后抑制一次 click）
- * - 头顶 ··· = 对话 / 打招呼 / 躲猫猫 / 房间 / 收起
+ * - 头顶 ··· = 对话 / 打招呼 / 躲猫猫 / 房间 / 尺寸 / 收起
  */
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type { SlotHostApi } from '@sdk';
-import { playAction, type PetAction } from './actions';
+import { Animator } from './animator';
 import { subscribeAutoReact } from './autoBus';
-import { PetChatBubble } from './PetChatBubble';
+import { nextWalkDelay, walkStep, WALK_DURATION_MS } from './behavior';
+import { animFrames, type PetCharacter } from './characters';
 import { applyOcclusion, clearOcclusion } from './occlusion';
-import { NARROW_SCALE, memoryScopeOf, petNameOf, type PetInstance, type WorldId } from './store';
-import { useFrames, PetSprite } from './sprite';
+import { addTask } from './scheduler';
+import {
+  BASE_SIZE, NARROW_SCALE, SCALE_MAX, SCALE_MIN,
+  memoryScopeOf, petNameOf, type PetInstance, type WorldId,
+} from './store';
+import { PetChatBubble } from './PetChatBubble';
+import { PetSprite } from './sprite';
 
 const clamp = (v: number, lo: number, hi: number): number => Math.min(hi, Math.max(lo, v));
 
@@ -25,7 +35,8 @@ export interface PetOneProps {
   inst: PetInstance;
   narrow: boolean;
   autoReact: boolean;
-  actions: PetAction[];
+  /** 该实例的形象资产（manifest 元数据）；未拉到为 undefined（占位） */
+  char: PetCharacter | undefined;
   overlayRoot: HTMLElement | null;
   hostApi: SlotHostApi | null;
   /** 初始坐标（存档优先；缺省用实例配置坐标） */
@@ -41,50 +52,65 @@ export interface PetOneProps {
   onHide: (id: string) => void;
   /** 拖动结束落盘 */
   onDrop: (id: string, pos: { x: number; y: number }) => void;
-  /** 双指缩放/菜单加减后落盘尺寸 */
-  onResize: (id: string, size: number) => void;
-  /** 世界场景内渲染（提升 z-index，坐标范围收窄在地面上） */
+  /** 双指缩放/菜单加减后落盘倍率 */
+  onResize: (id: string, scale: number) => void;
+  /** 世界场景内渲染（坐标范围收窄在地面上） */
   inWorld?: boolean;
-  /** 形象帧数（来自 characters 元数据；动作引用超出时 playAction 夹到最大帧） */
-  frameCount: number;
 }
 
 export function PetOne(props: PetOneProps): JSX.Element {
-  const { inst, narrow, autoReact, actions, overlayRoot, hostApi, initialPos, resetSignal, hiding, inWorld, frameCount } = props;
+  const { inst, narrow, autoReact, char, overlayRoot, hostApi, initialPos, resetSignal, hiding, inWorld } = props;
   const [pos, setPos] = useState(() => initialPos ?? { x: inst.x, y: inst.y });
-  const [frameIdx, setFrameIdx] = useState(0);
+  const [frame, setFrame] = useState({ anim: 'idle', index: 0 });
   const [menuOpen, setMenuOpen] = useState(false);
   const [chatOpen, setChatOpen] = useState(false);
   const [dragging, setDragging] = useState(false);
-  /** 本地尺寸：双指缩放时实时变化，松手/点加减才落盘 */
-  const [sizePx, setSizePx] = useState(inst.size);
+  /** 本地倍率：双指缩放时实时变化，松手/点加减才落盘 */
+  const [scalePx, setScalePx] = useState(inst.scale);
   /** 三点菜单是否浮起：默认藏，点击桌宠本体才出现（再点收起） */
   const [kebabOpen, setKebabOpen] = useState(false);
   /** 真遮挡生效中（蒙版已挖掉文字/组件重叠区）；false 时用回退磨砂条 */
   const [masked, setMasked] = useState(false);
+  /** 无 walk 动画时的「走路兜底」：轻弹跳模拟迈步 */
+  const [walking, setWalking] = useState(false);
   const maskRef = useRef<HTMLDivElement | null>(null);
 
   const posRef = useRef(pos);
   posRef.current = pos;
   const drag = useRef<{ startX: number; startY: number; baseX: number; baseY: number; moved: boolean } | null>(null);
   const justDragged = useRef(false);
-  const cancelRef = useRef<(() => void) | null>(null);
   /** 按下的指针（双指缩放需要同时跟踪两个） */
   const pointers = useRef(new Map<number, { x: number; y: number }>());
-  /** 缩放基准：起始双指距离 + 起始尺寸 */
-  const pinch = useRef<{ dist: number; size: number } | null>(null);
+  /** 缩放基准：起始双指距离 + 起始倍率 */
+  const pinch = useRef<{ dist: number; scale: number } | null>(null);
 
-  const sizePxRef = useRef(sizePx);
-  sizePxRef.current = sizePx;
+  const scaleRef = useRef(scalePx);
+  scaleRef.current = scalePx;
 
-  // 面板改尺寸 / 存档更新时同步本地（缩放中不覆盖）
+  // 面板改倍率 / 存档更新时同步本地（缩放中不覆盖）
   useEffect(() => {
-    if (!pinch.current) setSizePx(inst.size);
-  }, [inst.size]);
+    if (!pinch.current) setScalePx(inst.scale);
+  }, [inst.scale]);
 
-  const size = Math.round(sizePx * (narrow ? NARROW_SCALE : 1));
+  const size = Math.round(BASE_SIZE * scalePx * (narrow ? NARROW_SCALE : 1));
   const name = petNameOf(inst.id);
-  const frames = useFrames(inst.id, frameCount);
+
+  // 形象或动画集合变化才重建动画机（30s 轮询返回值同构时 sig 不变，不打断当前动画）
+  const animSig = char
+    ? `${char.id}|${Object.entries(char.animations).map(([k, v]) => `${k}:${v.count}`).join(',')}`
+    : 'empty';
+  const animator = useMemo(
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    () => new Animator(char?.animations ?? {}, char?.default || 'idle'),
+    [animSig],
+  );
+  const defaultAnim = animator.current;
+
+  const frames = useMemo(
+    () => (char ? animFrames(char, frame.anim) : []),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [animSig, frame.anim],
+  );
 
   // 归位：面板点「归位」→ 回到实例配置坐标（不写盘，用户拖过才落盘）
   useEffect(() => {
@@ -94,77 +120,76 @@ export function PetOne(props: PetOneProps): JSX.Element {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [resetSignal]);
 
+  // 逐帧推进（全局单 rAF；页面隐藏时自动暂停）
+  useEffect(() => {
+    return addTask((dt) => {
+      const s = animator.tick(dt);
+      setFrame((prev) => (prev.anim === s.anim && prev.index === s.index ? prev : s));
+    });
+  }, [animator]);
+
   // 躲猫猫开始时收起菜单/气泡，避免气泡把"藏"暴露出来
   useEffect(() => {
     if (hiding) { setMenuOpen(false); setChatOpen(false); }
   }, [hiding]);
 
-  // 随机游走：每 9~15s 小幅挪一步；气泡打开/躲猫猫/拖拽/后台时暂停；不写盘
+  // 随机游走：每 2.5~5s 走一小步，期间播 walk，1.2s 后回 idle；气泡/躲猫猫/拖拽/后台时暂停
   useEffect(() => {
     if (!inst.walk || chatOpen || hiding) return;
     let timer: ReturnType<typeof setTimeout> | null = null;
+    let walkTimer: ReturnType<typeof setTimeout> | null = null;
     let stopped = false;
     const schedule = (): void => {
       timer = setTimeout(() => {
         if (stopped) return;
         if (document.visibilityState === 'visible' && !drag.current) {
           const p = posRef.current;
+          const step = walkStep(!!inWorld);
           const next = inWorld
-            ? {
-                x: clamp(p.x + (Math.random() - 0.5) * 0.3, 0.16, 0.84),
-                y: clamp(p.y + (Math.random() - 0.5) * 0.16, 0.44, 0.78),
-              }
-            : {
-                x: clamp(p.x + (Math.random() - 0.5) * 0.24, 0.12, 0.88),
-                y: clamp(p.y + (Math.random() - 0.5) * 0.2, 0.18, 0.68),
-              };
+            ? { x: clamp(p.x + step.dx, 0.16, 0.84), y: clamp(p.y + step.dy, 0.44, 0.78) }
+            : { x: clamp(p.x + step.dx, 0.12, 0.88), y: clamp(p.y + step.dy, 0.18, 0.72) };
           posRef.current = next;
           setPos(next);
+          const hasWalk = animator.has('walk');
+          if (hasWalk) animator.play('walk');
+          else setWalking(true);
+          if (walkTimer) clearTimeout(walkTimer);
+          walkTimer = setTimeout(() => {
+            if (stopped) return;
+            if (hasWalk) {
+              if (animator.current === 'walk') animator.play(defaultAnim);
+            } else {
+              setWalking(false);
+            }
+          }, WALK_DURATION_MS);
         }
         schedule();
-      }, 9000 + Math.random() * 6000);
+      }, nextWalkDelay());
     };
     schedule();
-    return () => { stopped = true; if (timer) clearTimeout(timer); };
-  }, [inst.walk, chatOpen, hiding, inWorld]);
+    return () => {
+      stopped = true;
+      if (timer) clearTimeout(timer);
+      if (walkTimer) clearTimeout(walkTimer);
+      setWalking(false);
+    };
+  }, [inst.walk, chatOpen, hiding, inWorld, animator, defaultAnim]);
 
-  // 播放动作：manual=点击；auto=对话结束（动作表 kv 驱动，30s 轮询感知 AI 注册）
-  const maxFrame = Math.max(0, frames.length ? frames.length - 1 : frameCount - 1);
-  const play = (id: string): void => {
-    const act = actions.find((a) => a.id === id) ?? actions.find((a) => a.trigger === 'manual');
-    if (!act) return;
-    cancelRef.current?.();
-    cancelRef.current = playAction(act, maxFrame, setFrameIdx);
-  };
-  /** 随机播一个动作（点击本体用；从动作表随机挑，无动作则回退打招呼） */
-  const playRandom = (): void => {
-    if (!actions.length) return;
-    const pool = actions.filter((a) => a.id !== 'run'); // 跑步留给场景自动触发，点击随机不含（避免本体乱跑观感）
-    const pick = (pool.length ? pool : actions)[Math.floor(Math.random() * (pool.length ? pool.length : actions.length))];
-    if (!pick) return;
-    cancelRef.current?.();
-    cancelRef.current = playAction(pick, maxFrame, setFrameIdx);
-  };
-  useEffect(() => () => { cancelRef.current?.(); }, []);
-
-  // auto 触发：对话结束 → 播 trigger:'auto'（无则回退 hi）。聊天气泡开着/躲猫猫时跳过。
+  // auto 触发：对话结束 → 播 hi（无则 click / idle）。气泡开着/躲猫猫时跳过。
   useEffect(() => {
     const handler = (): void => {
       if (chatOpen || hiding || !autoReact || drag.current) return;
       if (document.visibilityState !== 'visible') return;
-      const act = actions.find((a) => a.trigger === 'auto') ?? actions.find((a) => a.id === 'hi');
-      if (!act) return;
-      cancelRef.current?.();
-      cancelRef.current = playAction(act, maxFrame, setFrameIdx);
+      animator.play(animator.has('hi') ? 'hi' : 'click');
     };
     return subscribeAutoReact(handler);
-  }, [autoReact, actions, chatOpen, hiding, maxFrame]);
+  }, [autoReact, animator, chatOpen, hiding]);
 
-  // 切换形象（实例 id 变化）时帧归位，避免停在上一个形象的动作帧
-  useEffect(() => { cancelRef.current?.(); setFrameIdx(0); }, [inst.id]);
+  // 切换形象（实例 id 变化）时清掉旧动画，回到默认
+  useEffect(() => { animator.play(defaultAnim); }, [inst.id, animator, defaultAnim]);
 
   // 真遮挡（层次=藏到内容后）：按她身下实际的文字行/实底组件算 SVG 蒙版。
-  // 320ms 轮询 + 滚动/缩放即时重算；面对面聊天/躲猫猫/世界场景里不做（那里没有文字）。
+  // 事件驱动（滚动/缩放即时）+ 800ms 低频兜底；面对面聊天/躲猫猫/世界场景里不做。
   useEffect(() => {
     const el = maskRef.current;
     if (!el) return;
@@ -181,7 +206,7 @@ export function PetOne(props: PetOneProps): JSX.Element {
       setMasked((prev) => (prev === ok ? prev : ok));
     };
     run();
-    const timer = setInterval(run, 320);
+    const timer = setInterval(run, 800);
     window.addEventListener('scroll', run, true);
     window.addEventListener('resize', run);
     return () => {
@@ -193,7 +218,7 @@ export function PetOne(props: PetOneProps): JSX.Element {
     };
   }, [inst.layer, inWorld, hiding, pos.x, pos.y, size]);
 
-  const toggleHi = (): void => play('hi');
+  const toggleHi = (): void => animator.play(animator.has('hi') ? 'hi' : 'click');
 
   const startDrag = (e: React.PointerEvent): void => {
     pointers.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
@@ -203,7 +228,7 @@ export function PetOne(props: PetOneProps): JSX.Element {
       const [a, b] = [...pointers.current.values()];
       drag.current = null;
       setDragging(false);
-      pinch.current = { dist: Math.hypot(a.x - b.x, a.y - b.y) || 1, size: sizePxRef.current };
+      pinch.current = { dist: Math.hypot(a.x - b.x, a.y - b.y) || 1, scale: scaleRef.current };
       justDragged.current = true;
       return;
     }
@@ -219,9 +244,9 @@ export function PetOne(props: PetOneProps): JSX.Element {
       const pts = [...pointers.current.values()];
       if (pts.length < 2) return;
       const dist = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y) || 1;
-      const next = Math.round(clamp(p.size * (dist / p.dist), 48, 3000));
-      sizePxRef.current = next;
-      setSizePx(next);
+      const next = Math.round(clamp(p.scale * (dist / p.dist), SCALE_MIN, SCALE_MAX) * 100) / 100;
+      scaleRef.current = next;
+      setScalePx(next);
       return;
     }
     const d = drag.current;
@@ -244,7 +269,7 @@ export function PetOne(props: PetOneProps): JSX.Element {
       if (pointers.current.size < 2) {
         pinch.current = null;
         justDragged.current = true;
-        props.onResize(inst.id, sizePxRef.current);
+        props.onResize(inst.id, scaleRef.current);
       }
       return;
     }
@@ -256,12 +281,11 @@ export function PetOne(props: PetOneProps): JSX.Element {
     if (d.moved) props.onDrop(inst.id, posRef.current);
   };
 
-  /** 菜单里的加减按钮：按当前档位步进并立即落盘 */
+  /** 菜单里的加减按钮：按 0.1 步进并立即落盘 */
   const stepSize = (dir: 1 | -1): void => {
-    const step = sizePxRef.current < 200 ? 10 : sizePxRef.current < 500 ? 20 : 50;
-    const next = Math.round(clamp(sizePxRef.current + dir * step, 48, 3000));
-    sizePxRef.current = next;
-    setSizePx(next);
+    const next = Math.round(clamp(scaleRef.current + dir * 0.1, SCALE_MIN, SCALE_MAX) * 100) / 100;
+    scaleRef.current = next;
+    setScalePx(next);
     props.onResize(inst.id, next);
   };
 
@@ -269,9 +293,9 @@ export function PetOne(props: PetOneProps): JSX.Element {
     if (justDragged.current) { justDragged.current = false; return; }
     // 躲猫猫中被找到：结束躲藏 + 打招呼
     if (hiding) { props.onFound(inst.id); toggleHi(); return; }
-    // 点本体 = 随机播一个动作 + 浮起三点菜单（对话只在三点菜单里，本体点击不再开对话）
+    // 点本体 = 随机播一个动作 + 浮起三点菜单（对话只在三点菜单里）
     setKebabOpen((v) => !v);
-    if (!kebabOpen) playRandom();
+    if (!kebabOpen) animator.play(animator.has('click') ? 'click' : 'hi');
   };
 
   const classes = [
@@ -281,6 +305,7 @@ export function PetOne(props: PetOneProps): JSX.Element {
     inst.layer === 'behind' ? 'behind' : '',
     hiding ? 'pet-hiding' : '',
     inWorld ? 'pet-in-world' : '',
+    walking && !animator.has('walk') ? 'pet-walking' : '',
   ].filter(Boolean).join(' ');
 
   return (
@@ -335,7 +360,7 @@ export function PetOne(props: PetOneProps): JSX.Element {
               )}
               <div className="pet-menu-size" onPointerDown={(e) => e.stopPropagation()}>
                 <button type="button" onClick={() => stepSize(-1)} aria-label="缩小" title="缩小">−</button>
-                <span>{sizePx}</span>
+                <span>{Math.round(scalePx * 100)}%</span>
                 <button type="button" onClick={() => stepSize(1)} aria-label="放大" title="放大">+</button>
               </div>
               <button onClick={() => { setMenuOpen(false); setKebabOpen(false); props.onHide(inst.id); }}>
@@ -356,7 +381,7 @@ export function PetOne(props: PetOneProps): JSX.Element {
           onClick={onClickBody}
         >
           <div className="pet-sprite-mask" ref={maskRef}>
-            <PetSprite frameIdx={frameIdx} size={size} frames={frames} />
+            <PetSprite frames={frames} index={frame.index} size={size} />
           </div>
           {/* 藏到内容后：蒙版没算出遮挡区时用磨砂条兜底（算出后走真遮挡，不再糊条） */}
           {inst.layer === 'behind' && !masked && <div className="pet-occluder" aria-hidden="true" />}

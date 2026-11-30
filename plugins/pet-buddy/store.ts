@@ -1,14 +1,14 @@
 /**
- * pet-buddy 共享配置（多桌宠实例 / 世界场景 / 躲猫猫得分）：cap.kv 单一事实源 + 进程内订阅。
+ * pet-buddy 配置（多实例 / 世界场景 / 躲猫猫得分）：cap.kv 单一事实源 + 进程内订阅。
  *
- * 面板（PetSettingsPanel）与 overlay 桌宠（PetBuddy）是两个独立 React 树，
- * 但同处一个页面、共用同一份 SlotHostApi。配置读写统一走本模块：
- * - 落盘：cap.kv namespace=pet-buddy key=config / positions（跨设备同步）
- * - 内存订阅：面板改完立即通知桌宠重渲染（不等轮询）
+ * v3（2026-11-30 重构）：尺寸口径统一为 scale 倍率。
+ * 旧版四条写入路径（面板滑块 / 数字框 / 双指缩放 / 菜单加减）各自存绝对像素，
+ * 与源图尺寸、窄屏系数互相打架。现在只存 scale，实际像素由渲染层一次算出：
+ *   size = BASE_SIZE × scale × (窄屏 ? NARROW_SCALE : 1)
+ * v2 的 size(px) 在 sanitize 里自动折算为 scale（size / BASE_SIZE），老用户设置不丢。
  *
- * v2（2026-11-30 多桌宠同屏）：配置从「单实例」升级为 instances 数组——
- * 每个形象（见夏/见晚/后续新增）各自持有显隐/坐标/尺寸/游走/层次/角色卡/记忆/模型/工作区，
- * 互不干扰；v1 配置自动迁移为单实例，不丢用户设置。
+ * 形象资产（形象名 / 动画 / 帧）不在这里：那是 assets.ts（服务端 manifest），
+ * 本模块只持「某个形象实例怎么显示、怎么用记忆」。
  *
  * 注意 agent-bash 教训：api 必须在 setup 里注入（setPetApi），否则 dispatch 链
  * 被构建器判死代码消除，读写静默失效。
@@ -23,17 +23,25 @@ export type PetLayer = 'front' | 'behind';
 /** 世界场景：desk=桌面（散落在应用各处）/ room=她俩的房间 / seaside=海边 */
 export type WorldId = 'desk' | 'room' | 'seaside';
 
+/** 基准像素：scale=1 时桌宠高度（CSS px；窄屏再乘 NARROW_SCALE） */
+export const BASE_SIZE = 96;
+/** 窄屏悬浮形态尺寸系数（避免大图挡住手机输入区） */
+export const NARROW_SCALE = 0.6;
+/** scale 合法区间 */
+export const SCALE_MIN = 0.4;
+export const SCALE_MAX = 4;
+
 /** 一个桌宠实例（一个形象 = 一条会话 + 一套设置 + 一个可拖动坐标） */
 export interface PetInstance {
-  /** 形象 id（jianxia 见夏 / jianwan 见晚；也是会话 petId 与记忆分片名） */
+  /** 形象资产 id（也是会话 petId 与记忆分片名） */
   id: string;
   /** 是否同屏显示 */
   shown: boolean;
   /** 归一化坐标（0~1，相对视口；窄屏/桌面共用） */
   x: number;
   y: number;
-  /** 形象尺寸 px（48~3000；窄屏按 NARROW_SCALE 缩放） */
-  size: number;
+  /** 尺寸倍率（BASE_SIZE × scale；窄屏再乘 NARROW_SCALE） */
+  scale: number;
   /** 该实例是否随机游走 */
   walk: boolean;
   /** 层次 */
@@ -49,7 +57,7 @@ export interface PetInstance {
 }
 
 export interface PetConfig {
-  /** 配置版本（用于 v1→v2 迁移判定） */
+  /** 配置版本（用于迁移判定） */
   version: number;
   /** 桌宠实例列表（同屏多形象；默认见夏 + 见晚） */
   instances: PetInstance[];
@@ -61,6 +69,9 @@ export interface PetConfig {
   foundScore: number;
 }
 
+export const CONFIG_VERSION = 3;
+
+/** 出厂双子的 fallback id（资产库拉取失败时仍能列出） */
 export const PET_IDS = ['jianxia', 'jianwan'] as const;
 
 /** 运行时形象名映射（由 characters 拉到后注入；未注入时兜底内置双子名） */
@@ -82,18 +93,18 @@ export function petNameOf(id: string): string {
 function defaultInstances(): PetInstance[] {
   return [
     {
-      id: 'jianxia', shown: true, x: 0.82, y: 0.42, size: 96, walk: true, layer: 'front',
+      id: 'jianxia', shown: true, x: 0.82, y: 0.42, scale: 1, walk: true, layer: 'front',
       persona: '', memoryMode: 'private', modelId: '', workspaceId: '',
     },
     {
-      id: 'jianwan', shown: true, x: 0.64, y: 0.66, size: 92, walk: true, layer: 'front',
+      id: 'jianwan', shown: true, x: 0.64, y: 0.66, scale: 0.96, walk: true, layer: 'front',
       persona: '', memoryMode: 'private', modelId: '', workspaceId: '',
     },
   ];
 }
 
 export function createDefaultConfig(): PetConfig {
-  return { version: 2, instances: defaultInstances(), autoReact: true, world: 'desk', foundScore: 0 };
+  return { version: CONFIG_VERSION, instances: defaultInstances(), autoReact: true, world: 'desk', foundScore: 0 };
 }
 
 /** 兼容旧引用（只读快照；写入请用 createDefaultConfig 生成新对象） */
@@ -106,24 +117,20 @@ export function memoryScopeOf(mode: MemoryMode, petId: string): string {
   return `pet.${petId}`;
 }
 
-const KV_NS = 'pet-buddy';
-const KV_KEY_CONFIG = 'config';
-const KV_KEY_POSITIONS = 'positions';
-
-/** 窄屏悬浮形态尺寸系数（避免大图挡住手机输入区） */
-export const NARROW_SCALE = 0.6;
-
 /** 宿主 api 引用（setup 注入） */
 const apiRef: { current: SlotHostApi | null } = { current: null };
 export function setPetApi(api: SlotHostApi | null): void {
   apiRef.current = api;
 }
-/** 面板只读动作表时取 api（setup 注入后可用） */
 export function getPetApi(): SlotHostApi | null {
   return apiRef.current;
 }
 
-/** dispatch 的窄类型视图（与 index/actions 一致，避免裸 Function 断言） */
+const KV_NS = 'pet-buddy';
+const KV_KEY_CONFIG = 'config';
+const KV_KEY_POSITIONS = 'positions';
+
+/** dispatch 的窄类型视图（与 index/assets 一致，避免裸 Function 断言） */
 type Dispatcher = <T = unknown>(req: Record<string, unknown>) => Promise<{ data?: T }>;
 function dispatcher(): Dispatcher | null {
   const d = (apiRef.current as unknown as { dispatch?: unknown } | null)?.dispatch;
@@ -141,14 +148,18 @@ function str(v: unknown, max: number, dflt = ''): string {
 
 function sanitizeInstance(raw: unknown, fallbackId: string): PetInstance | null {
   if (!raw || typeof raw !== 'object') return null;
-  const o = raw as Partial<PetInstance>;
+  const o = raw as Partial<PetInstance> & Record<string, unknown>;
   const id = typeof o.id === 'string' && o.id.trim() ? o.id.trim().slice(0, 40) : fallbackId;
+  // v2 存的是绝对像素 size：折算成倍率（BASE_SIZE 为基准），v3 起只认 scale
+  const rawScale = o.scale !== undefined
+    ? num(o.scale, 1, SCALE_MIN, SCALE_MAX)
+    : num(o.size, BASE_SIZE, 48, 3000) / BASE_SIZE;
   return {
     id,
     shown: typeof o.shown === 'boolean' ? o.shown : true,
     x: num(o.x, 0.75, 0.05, 0.95),
     y: num(o.y, 0.5, 0.08, 0.92),
-    size: Math.round(num(o.size, 96, 48, 3000)),
+    scale: Math.round(clamp(rawScale, SCALE_MIN, SCALE_MAX) * 100) / 100,
     walk: typeof o.walk === 'boolean' ? o.walk : true,
     layer: o.layer === 'behind' ? 'behind' : 'front',
     persona: str(o.persona, 4000),
@@ -158,10 +169,10 @@ function sanitizeInstance(raw: unknown, fallbackId: string): PetInstance | null 
   };
 }
 
-/** 迁移 v1（单实例 petId/...）→ v2 instances：老用户设置不丢，另一个形象默认不显示 */
+/** 迁移 v1（单实例 petId/...）→ instances：老用户设置不丢，另一个形象默认不显示 */
 function migrateLegacy(o: Partial<PetConfig> & Record<string, unknown>): PetInstance[] {
   const legacy = sanitizeInstance({
-    id: o.petId, shown: o.shown, size: o.size, walk: o.walk,
+    id: o.petId, shown: o.shown, size: o.size, scale: o.scale, walk: o.walk,
     persona: o.persona, memoryMode: o.memoryMode, modelId: o.modelId, workspaceId: o.workspaceId,
   }, 'jianxia');
   const out = defaultInstances().map((d) => ({ ...d, shown: false }));
@@ -186,7 +197,6 @@ function sanitize(v: unknown): PetConfig | null {
     const seen = new Set<string>();
     instances = parsed.filter((it) => (seen.has(it.id) ? false : (seen.add(it.id), true))).slice(0, 8);
   } else {
-    // v1 配置（或无 instances 的旧档）→ 迁移
     instances = migrateLegacy(o);
   }
   // 已知形象缺项补齐（不显示，面板可开启），保证面板永远能列出双子
@@ -199,7 +209,7 @@ function sanitize(v: unknown): PetConfig | null {
   if (!instances.length) instances = defaultInstances();
 
   return {
-    version: 2,
+    version: CONFIG_VERSION,
     instances,
     autoReact: typeof o.autoReact === 'boolean' ? o.autoReact : true,
     world: o.world === 'room' || o.world === 'seaside' ? o.world : 'desk',
@@ -287,7 +297,7 @@ export async function savePosition(id: string, pos: { x: number; y: number }, cu
   } catch { /* 后台保存失败静默 */ }
 }
 
-/* ---------------- 进程内订阅（同页面板 ↔ 桌宠即时同步） ---------------- */
+/* ---------------- 进程内订阅（同页面板与桌宠即时同步） ---------------- */
 type Listener = (cfg: PetConfig) => void;
 const listeners = new Set<Listener>();
 

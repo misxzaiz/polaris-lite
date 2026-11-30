@@ -3,12 +3,12 @@
  *
  * 一个或多个小人形象在应用任意位置活动：
  * - 挂宿主 overlay-global 容器（插件 CSS 禁 fixed 的合规路径）
- * - 形象 = 见夏「披外套JK酷飒版」/ 见晚「披毛绒外套白金格纹」设定卡 sprite
- *   （3 帧打招呼，pet-sprite skill 管线产物，构建期内联 base64）
+ * - 形象 = manifest 动画（idle/walk/hi/click…，见 characters.ts / server.mjs），
+ *   素材是运行时资产（数据目录 media/pet/characters，不进 git/APK）
  * - 多实例同屏：store 里按 id 分片（显隐/坐标/尺寸/游走/层次/角色卡/记忆/模型/工作区），
  *   见夏见晚各自独立聊天、各自游走，互不干扰
  * - 世界层：房间 / 海边两个自绘场景（CSS 图形），小人落在场景里走动
- * - 动作系统（actions.ts）：声明式脚本，AI 经 pet_action 工具注册，客户端按脚本播放
+ * - 引擎：animator 状态机 + 全局单 rAF（scheduler）+ 小步游走（behavior）
  * - 躲猫猫：全局开启后小人缩小伪装，点中即算找到（得分存 kv）
  * - 层次：front=浮在内容上 / behind=磨砂横条压在下半身、视觉藏到文字后
  * - 无白圈：统一走透明帧 PetSprite + drop-shadow
@@ -16,9 +16,8 @@
  */
 import { useEffect, useRef, useState } from 'react';
 import type { LitePlugin, SlotHostApi } from '@sdk';
-import { getIsNarrow, subscribeNarrow } from '../shell-chrome/narrowBridge';
+import { getIsNarrow, subscribeNarrow } from './narrow';
 import { emitAutoReact } from './autoBus';
-import { fetchActions, type PetAction } from './actions';
 import { fetchCharacters, type PetCharacter } from './characters';
 import {
   createDefaultConfig, loadConfig, loadPositions, petNameOf, saveConfig, savePosition,
@@ -40,7 +39,6 @@ const WORLD_LABEL: Record<WorldId, string> = { desk: '桌面', room: '房间', s
 function PetBuddy(): JSX.Element {
   const [narrow, setNarrow] = useState(getIsNarrow());
   const [cfg, setCfg] = useState<PetConfig>(createDefaultConfig);
-  const [actions, setActions] = useState<PetAction[]>([]);
   const [characters, setCharacters] = useState<PetCharacter[]>([]);
   const [positions, setPositions] = useState<PosMap>({});
   const [overlayRoot, setOverlayRoot] = useState<HTMLElement | null>(null);
@@ -60,20 +58,17 @@ function PetBuddy(): JSX.Element {
     // 坐标存档是异步到的：到货后发一次归位信号，让已挂载的实例立刻走到存档位
     void loadPositions().then((p) => { setPositions(p); setResetSignal((n) => n + 1); });
 
-    const api: unknown = hostApiRef.current;
     let stop = false;
-    const pull = (): void => { void fetchActions(api).then((a) => { if (!stop) setActions(a); }); };
-    pull();
-    // 形象资产库：拉取后注入名字映射（petNameOf 用），帧数由 characters 元数据决定
+    // 形象资产库：拉取 manifest 元数据（动画/帧数/播放参数）并注入名字映射
     const pullChars = (): void => {
-      void fetchCharacters(api).then((cs) => {
+      void fetchCharacters().then((cs) => {
         if (stop) return;
         setCharacters(cs);
         setCharacterNames(cs);
       });
     };
     pullChars();
-    const timer = setInterval(pull, 30_000);
+    const timer = setInterval(pullChars, 30_000);
     return () => { stop = true; clearInterval(timer); offNarrow(); offCfg(); offReset(); };
   }, []);
 
@@ -129,10 +124,9 @@ function PetBuddy(): JSX.Element {
 
   const shown = cfg.instances.filter((i) => i.shown);
 
-  // 形象帧数映射（characters 元数据）；未拉到前默认 3 帧（内置双子种子）
-  const frameCounts: Record<string, number> = {};
-  for (const c of characters) frameCounts[c.id] = c.frames?.length ?? 0;
-  const frameCountOf = (id: string): number => frameCounts[id] ?? (id === 'jianxia' || id === 'jianwan' ? 3 : 0);
+  // 形象资产表（id → manifest 元数据）；未拉到前为空，PetOne 显示占位
+  const chars: Record<string, PetCharacter> = {};
+  for (const c of characters) chars[c.id] = c;
 
   return (
     <>
@@ -140,7 +134,7 @@ function PetBuddy(): JSX.Element {
         <PetWorld
           cfg={cfg}
           narrow={narrow}
-          actions={actions}
+          chars={chars}
           overlayRoot={overlayRoot}
           hostApi={hostApiRef.current}
           hiding={hiding}
@@ -150,8 +144,7 @@ function PetBuddy(): JSX.Element {
           onWorld={setWorld}
           onHidePet={(id) => patchInstance(id, { shown: false })}
           onDrop={onDrop}
-          onResize={(id, size) => patchInstance(id, { size })}
-          frameCounts={frameCounts}
+          onResize={(id, scale) => patchInstance(id, { scale })}
         />
       ) : (
         <>
@@ -161,7 +154,7 @@ function PetBuddy(): JSX.Element {
               inst={inst}
               narrow={narrow}
               autoReact={cfg.autoReact}
-              actions={actions}
+              char={chars[inst.id]}
               overlayRoot={overlayRoot}
               hostApi={hostApiRef.current}
               initialPos={positions[inst.id] ?? null}
@@ -172,8 +165,7 @@ function PetBuddy(): JSX.Element {
               onWorld={setWorld}
               onHide={(id) => patchInstance(id, { shown: false })}
               onDrop={onDrop}
-              onResize={(id, size) => patchInstance(id, { size })}
-              frameCount={frameCountOf(inst.id)}
+              onResize={(id, scale) => patchInstance(id, { scale })}
             />
           ))}
           {shown.length === 0 && (
@@ -183,7 +175,11 @@ function PetBuddy(): JSX.Element {
               aria-label="展开桌宠"
               title="展开桌宠"
             >
-              🐾
+              <svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor" aria-hidden="true">
+                <circle cx="6" cy="9" r="1.6" /><circle cx="10" cy="6.2" r="1.6" />
+                <circle cx="14" cy="6.2" r="1.6" /><circle cx="18" cy="9" r="1.6" />
+                <path d="M12 10.5c2.6 0 5 2.4 5 4.6 0 1.7-1.4 2.7-3 2.7-1.1 0-1.7-.5-2-.5s-.9.5-2 .5c-1.6 0-3-1-3-2.7 0-2.2 2.4-4.6 5-4.6z" />
+              </svg>
             </button>
           )}
         </>
@@ -199,7 +195,7 @@ export const petBuddyPlugin: LitePlugin = {
   manifest: {
     id: 'pet-buddy',
     name: '桌宠',
-    version: '0.6.0',
+    version: '0.7.0',
     capabilities: ['cap.kv', 'cap.model.admin'],
     provides: [],
     events: ['cap.ai.chat:event'],

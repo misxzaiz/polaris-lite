@@ -1,44 +1,44 @@
 /**
- * pet-buddy 服务端半边：动作系统 + 形象资产库（2026-11-30 需求补充）。
+ * pet-buddy 服务端半边：形象资产库（2026-11-30 重构：manifest 动画模型）。
  *
- * 动作 = 声明式脚本：{ id, name, frames, interval, repeat, trigger }
- * - frames: 帧索引序列（对 sprite 帧序号的编排，如 [1,2,1] 挥手往返）
- * - interval: 帧间隔 ms；repeat: 循环次数（0=无限，直到动画事件清掉）
- * - trigger: 'manual'（点击/AI 调用触发）| 'auto'（事件广播自动触发）
+ * 资产 = 数据目录下的一个形象目录：
+ *   <dataDir>/media/pet/characters/<id>/
+ *     manifest.json          <- 动画定义（每个动画的 fps / loop / next）
+ *     idle/0.png 1.png ...   <- 帧图；帧序 = 文件名数字升序（10 不会排到 2 前面）
+ *     walk/... hi/... click/...
  *
- * 动作表存 kv（namespace pet-buddy，key=actions），跨设备同步。
- * AI 注册走 MCP 工具 pet_action：生成新 sprite 帧后注册成可用动作，
- * 或定义场景触发（如行情提醒时自动播放庆祝/安慰动作）。
- * 客户端经 /api/kv/get 拉取动作表（namespace pet-buddy，key=actions），MVP 用短轮询感知变更。
+ * 为什么帧列表以磁盘扫描为准、而不是 manifest 里写死路径：
+ *   旧实现按 readdir().sort() 字符串排序 + 前端假设帧号连续，一旦有跳号或到 10 帧
+ *   就会错序/404。现在「第 i 帧」由服务端按数字排序的实际文件列表解析，
+ *   客户端只传下标，跳号与两位数帧号都不会出问题。
  *
- * 形象资产库（2026-11-30 实施）：形象帧 PNG 作为「应用数据」不提交 git——
- * 落 <dataDir>/media/pet/characters/<charId>/<n>.png（gitignore 已覆盖），
- * 元数据存 kv pet-buddy/characters。自有 HTTP 端点直出帧图（参考 media-inbox 门禁模式）。
+ * 旧数据迁移（幂等）：形象目录下若只有平铺 `<n>.png`，首次读取时搬进 idle/ 并生成 manifest。
  *
- * 端点（cookie/本地 Bearer 门禁，与 media-inbox 同一纪律）：
- *   GET    /api/pet-buddy/characters                    形象列表（含帧 URL 元数据）
- *   GET    /api/pet-buddy/asset?char=<id>&frame=<n>     帧 PNG 直出（白名单+防穿越+魔数校验）
- *   POST   /api/pet-buddy/characters                    注册形象（{id,name}）
- *   POST   /api/pet-buddy/characters/:id/frame          上传帧（{index, data(base64)}）
- *   DELETE /api/pet-buddy/characters/:id                删除形象（级联清文件）
- *   POST   /api/pet-buddy/seed                          导入出厂种子（内置 6 帧 → 数据目录）
+ * 端点（cookie / 本地 Bearer 门禁，与 media-inbox 同一纪律）：
+ *   GET    /api/pet-buddy/characters                        形象列表（含动画元数据）
+ *   GET    /api/pet-buddy/asset?char=&anim=&i=              帧 PNG 直出（i = 动画内下标）
+ *   GET    /api/pet-buddy/world-art?scene=room|seaside      场景插画直出
+ *   POST   /api/pet-buddy/characters                        注册形象 {id,name}
+ *   POST   /api/pet-buddy/characters/:id/frame              追加帧 {anim, data(base64)}
+ *   DELETE /api/pet-buddy/characters/:id                    删除形象（级联清文件）
+ *   POST   /api/pet-buddy/seed                              导入出厂种子（幂等）
  */
-import { existsSync, statSync, readdirSync, createReadStream, mkdirSync, writeFileSync, rmSync } from 'node:fs';
+import {
+  existsSync, statSync, readdirSync, createReadStream,
+  mkdirSync, writeFileSync, readFileSync, rmSync,
+} from 'node:fs';
 import { resolve, join } from 'node:path';
 import { SEED_FRAMES as SEED_B64 } from './seed-frames.mjs';
 
-/** 形象资产根（<dataDir>/media/pet/characters） */
-function charsRoot(dataDir) {
-  return resolve(dataDir, 'media', 'pet', 'characters');
-}
-
-/** 帧文件名白名单（<n>.png，n 为 0-63 整数） */
-const FRAME_RE = /^(\d{1,2})\.png$/;
-
 /** 形象 id 白名单（小写字母/数字/连字符，1-40 位） */
 const CHAR_ID_RE = /^[a-z0-9-]{1,40}$/;
-
-/** 文件魔数校验：PNG 头 */
+/** 动画名白名单 */
+const ANIM_RE = /^[a-z][a-z0-9-]{0,19}$/;
+/** 帧文件名（<n>.png，n 为 0-999 整数） */
+const FRAME_FILE_RE = /^\d{1,3}\.png$/;
+/** 单帧上限 2MB */
+const MAX_FRAME_BYTES = 2 * 1024 * 1024;
+/** PNG 魔数 */
 const PNG_MAGIC = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
 
 function isPng(buf) {
@@ -46,8 +46,21 @@ function isPng(buf) {
   return PNG_MAGIC.every((b, i) => buf[i] === b);
 }
 
-/** 内置出厂种子（内嵌 base64，构建产物自足）：见夏/见晚 各 3 帧 */
+/** 出厂种子元数据 */
 const SEED_NAMES = { jianxia: '见夏', jianwan: '见晚' };
+
+/** 动画默认播放参数（manifest 未显式声明时使用） */
+const ANIM_PRESET = {
+  idle: { fps: 2, loop: true },
+  walk: { fps: 8, loop: true },
+  hi: { fps: 6, loop: false, next: 'idle' },
+  click: { fps: 8, loop: false, next: 'idle' },
+};
+
+function animPreset(name) {
+  const p = ANIM_PRESET[name] ?? { fps: 6, loop: false, next: 'idle' };
+  return { ...p };
+}
 
 export function createServerPart(options = {}) {
   const registry = options.registry;
@@ -57,191 +70,259 @@ export function createServerPart(options = {}) {
   const getSession = options.getSession;
   const verifyTempToken = options.verifyTempToken ?? (() => false);
   const dataDir = resolve(options.dataDir ?? '.polaris-lite');
-  const root = charsRoot(dataDir);
+  const root = resolve(dataDir, 'media', 'pet', 'characters');
 
-  const DEFAULT_ACTIONS = [
-    { id: 'hi', name: '打招呼', frames: [0, 1, 2, 1], interval: 350, repeat: 3, trigger: 'manual' },
-  ];
-
-  function listActions() {
-    const s = kv();
-    if (!s) return Promise.resolve(DEFAULT_ACTIONS);
-    const r = s.get('pet-buddy', 'actions');
-    return Promise.resolve(Array.isArray(r) ? r : DEFAULT_ACTIONS);
-  }
-
-  function saveActions(list) {
-    const s = kv();
-    if (!s) return Promise.reject(new Error('kv-store 未装配'));
+  function kvChars() {
     try {
-      s.set('pet-buddy', 'actions', list);
-      return Promise.resolve();
+      const v = kv()?.get('pet-buddy', 'characters');
+      return Array.isArray(v) ? v.filter((x) => x && CHAR_ID_RE.test(String(x.id ?? ''))) : [];
+    } catch {
+      return [];
+    }
+  }
+  function kvMetaOf(id) {
+    return kvChars().find((x) => x.id === id) ?? null;
+  }
+  function saveKvChars(list) {
+    try {
+      kv()?.set('pet-buddy', 'characters', list);
     } catch (e) {
-      return Promise.reject(e);
+      log('save kv characters failed', e?.message);
     }
   }
 
-  /* ---------------- 形象资产库（kv 元数据 + 文件系统帧图） ---------------- */
+  /* ---------------- 帧扫描 / 排序 ---------------- */
 
-  function listCharacters() {
-    const s = kv();
-    const v = s?.get('pet-buddy', 'characters');
-    return Array.isArray(v) ? v : [];
+  /** 某动画的帧文件名（数字升序）；目录不存在返回 [] */
+  function frameFiles(id, anim) {
+    if (!CHAR_ID_RE.test(id) || !ANIM_RE.test(anim)) return [];
+    const dir = join(root, id, anim);
+    if (!existsSync(dir) || !statSync(dir).isDirectory()) return [];
+    return readdirSync(dir)
+      .filter((f) => FRAME_FILE_RE.test(f))
+      .sort((a, b) => parseInt(a, 10) - parseInt(b, 10));
   }
 
-  function saveCharacters(list) {
-    const s = kv();
-    if (!s) throw new Error('kv-store 未装配');
-    s.set('pet-buddy', 'characters', list);
+  /* ---------------- manifest 读写 / 迁移 ---------------- */
+
+  function validManifest(m, id) {
+    const base = {
+      id,
+      name: typeof m?.name === 'string' && m.name ? m.name.slice(0, 40) : id,
+      builtin: !!m?.builtin,
+      version: 3,
+      canvas: {
+        w: Number.isFinite(m?.canvas?.w) ? m.canvas.w : 480,
+        h: Number.isFinite(m?.canvas?.h) ? m.canvas.h : 480,
+      },
+      anchor: {
+        x: Number.isFinite(m?.anchor?.x) ? m.anchor.x : 0.5,
+        y: Number.isFinite(m?.anchor?.y) ? m.anchor.y : 1,
+      },
+      default: typeof m?.default === 'string' && ANIM_RE.test(m.default) ? m.default : 'idle',
+      animations: {},
+    };
+    const src = m?.animations && typeof m.animations === 'object' ? m.animations : {};
+    for (const [name, cfg] of Object.entries(src)) {
+      if (!ANIM_RE.test(name)) continue;
+      const preset = animPreset(name);
+      base.animations[name] = {
+        fps: Number.isFinite(cfg?.fps) ? Math.min(60, Math.max(0.5, cfg.fps)) : preset.fps,
+        loop: typeof cfg?.loop === 'boolean' ? cfg.loop : !!preset.loop,
+        ...(typeof cfg?.next === 'string' && ANIM_RE.test(cfg.next) ? { next: cfg.next } : (preset.next ? { next: preset.next } : {})),
+      };
+    }
+    return base;
   }
 
-  /** 读单个形象（含扫描到的帧文件，帧顺序按文件名升序） */
-  function readCharacter(id) {
-    const list = listCharacters();
-    const c = list.find((x) => x && x.id === id);
-    if (!c) return null;
+  function writeManifest(id, m) {
+    mkdirSync(join(root, id), { recursive: true });
+    writeFileSync(join(root, id, 'manifest.json'), JSON.stringify(m, null, 2), 'utf8');
+  }
+
+  /**
+   * 确保形象目录有 manifest；没有就迁移生成（幂等）。
+   * - 平铺 `<n>.png` → 搬进 idle/（旧数据）
+   * - 已有 <anim>/ 子目录 → 只补 manifest，不动文件
+   */
+  function ensureManifest(id) {
+    if (!CHAR_ID_RE.test(id)) return null;
     const dir = join(root, id);
-    const frames = [];
-    if (existsSync(dir)) {
-      for (const f of readdirSync(dir).sort()) {
-        const m = FRAME_RE.exec(f);
-        if (!m) continue;
-        frames.push({ file: f, index: parseInt(m[1], 10) });
+    const mf = join(dir, 'manifest.json');
+    if (existsSync(mf)) {
+      try {
+        return validManifest(JSON.parse(readFileSync(mf, 'utf8')), id);
+      } catch {
+        /* manifest 损坏：按迁移逻辑重建 */
       }
     }
-    return { id: c.id, name: c.name, builtin: !!c.builtin, frames };
+    let diskDirs = [];
+    let flat = [];
+    if (existsSync(dir) && statSync(dir).isDirectory()) {
+      const entries = readdirSync(dir);
+      diskDirs = entries.filter((f) => ANIM_RE.test(f) && statSync(join(dir, f)).isDirectory());
+      flat = entries.filter((f) => FRAME_FILE_RE.test(f)).sort((a, b) => parseInt(a, 10) - parseInt(b, 10));
+    }
+    const meta = kvMetaOf(id);
+    const m = validManifest({
+      name: meta?.name ?? SEED_NAMES[id] ?? id,
+      builtin: !!meta?.builtin,
+      animations: {},
+    }, id);
+    if (flat.length) {
+      // 旧素材是「垂手 / 举手 / 挥动」三帧打招呼序列：
+      // idle 只取首帧（静止，配合 CSS 呼吸），全部帧给 hi（挥手）。
+      // 若把三帧都塞进 idle，会变成「一直循环挥手」——比不动更怪。
+      mkdirSync(join(dir, 'idle'), { recursive: true });
+      mkdirSync(join(dir, 'hi'), { recursive: true });
+      flat.forEach((f, i) => {
+        try {
+          const buf = readFileSync(join(dir, f));
+          if (i === 0) writeFileSync(join(dir, 'idle', '0.png'), buf);
+          writeFileSync(join(dir, 'hi', `${i}.png`), buf);
+          rmSync(join(dir, f), { force: true });
+        } catch (e) {
+          log('migrate flat frame failed', id, f, e?.message);
+        }
+      });
+      diskDirs = [...new Set([...diskDirs, 'idle', 'hi'])];
+    }
+    for (const a of diskDirs) m.animations[a] = animPreset(a);
+    if (diskDirs.length) m.default = 'idle';
+    try {
+      writeManifest(id, m);
+    } catch (e) {
+      log('write manifest failed', id, e?.message);
+    }
+    return m;
   }
 
-  function sanitizeChar(v) {
-    if (!v || typeof v !== 'object') return null;
-    const id = String(v.id ?? '').trim();
-    if (!CHAR_ID_RE.test(id)) return null;
+  /** manifest 投影成客户端元数据（帧数由磁盘实际文件决定） */
+  function project(id) {
+    const m = ensureManifest(id) ?? validManifest({}, id);
+    const animations = {};
+    // manifest 声明的动画 + 磁盘上存在但 manifest 未声明的动画目录，都算
+    const names = new Set(Object.keys(m.animations));
+    const dir = join(root, id);
+    if (existsSync(dir)) {
+      for (const f of readdirSync(dir)) {
+        if (ANIM_RE.test(f) && statSync(join(dir, f)).isDirectory()) names.add(f);
+      }
+    }
+    for (const name of names) {
+      const cfg = m.animations[name] ?? animPreset(name);
+      const count = frameFiles(id, name).length;
+      const entry = { count, fps: cfg.fps, loop: !!cfg.loop };
+      if (cfg.next) entry.next = cfg.next;
+      animations[name] = entry;
+    }
     return {
       id,
-      name: String(v.name ?? id).slice(0, 40),
-      builtin: !!v.builtin,
+      name: m.name,
+      builtin: !!m.builtin,
+      default: m.default,
+      canvas: m.canvas,
+      animations,
     };
   }
 
-  /** 写一个帧文件（base64 或 Buffer）；返回 {file,index} 或抛错 */
-  function writeFrame(charId, index, buf) {
-    if (!CHAR_ID_RE.test(charId)) throw new Error('形象 id 非法');
-    const idx = Number(index);
-    if (!Number.isInteger(idx) || idx < 0 || idx > 63) throw new Error('帧索引须为 0-63 整数');
+  /** 所有形象：kv 登记 ∪ 磁盘目录 */
+  function listCharacters() {
+    const ids = new Set();
+    for (const c of kvChars()) ids.add(c.id);
+    if (existsSync(root)) {
+      for (const f of readdirSync(root)) {
+        try {
+          if (CHAR_ID_RE.test(f) && statSync(join(root, f)).isDirectory()) ids.add(f);
+        } catch { /* 单个目录异常跳过 */ }
+      }
+    }
+    return [...ids].map((id) => project(id));
+  }
+
+  /* ---------------- 写操作 ---------------- */
+
+  function createCharacter(id, name) {
+    if (!CHAR_ID_RE.test(id)) throw new Error('id 必须为 1-40 位小写字母/数字/连字符');
+    const dir = join(root, id);
+    if (existsSync(dir)) throw new Error(`形象已存在: ${id}`);
+    const m = validManifest({ name: name || id, builtin: false, animations: {} }, id);
+    writeManifest(id, m);
+    const list = kvChars().filter((x) => x.id !== id);
+    list.push({ id, name: m.name, builtin: false });
+    saveKvChars(list);
+    return { id, name: m.name, builtin: false };
+  }
+
+  /** 追加一帧到指定动画（不覆盖已有帧：写到最大序号 + 1） */
+  function appendFrame(id, anim, buf) {
+    if (!CHAR_ID_RE.test(id)) throw new Error('形象 id 非法');
+    if (!ANIM_RE.test(anim)) throw new Error('动画名非法');
     if (!isPng(buf)) throw new Error('文件不是合法 PNG');
-    if (buf.length > 2 * 1024 * 1024) throw new Error('单帧 > 2MB 上限');
-    const dir = join(root, charId);
+    if (buf.length > MAX_FRAME_BYTES) throw new Error('单帧 > 2MB 上限');
+    const dir = join(root, id, anim);
     mkdirSync(dir, { recursive: true });
-    const file = `${idx}.png`;
-    writeFileSync(join(dir, file), buf);
-    return { file, index: idx };
+    const files = frameFiles(id, anim);
+    const next = files.length ? parseInt(files[files.length - 1], 10) + 1 : 0;
+    writeFileSync(join(dir, `${next}.png`), buf);
+    const m = ensureManifest(id) ?? validManifest({}, id);
+    if (!m.animations[anim]) {
+      m.animations[anim] = animPreset(anim);
+      writeManifest(id, m);
+    }
+    return { anim, index: next };
   }
 
   function removeCharacter(id) {
-    const list = listCharacters();
-    const next = list.filter((x) => x && x.id !== id);
-    if (next.length === list.length) return false;
-    saveCharacters(next);
+    if (!CHAR_ID_RE.test(id)) return false;
     const dir = join(root, id);
-    if (existsSync(dir)) rmSync(dir, { recursive: true, force: true });
-    return true;
+    const had = existsSync(dir);
+    if (had) rmSync(dir, { recursive: true, force: true });
+    const before = kvChars();
+    const after = before.filter((x) => x.id !== id);
+    if (after.length !== before.length) saveKvChars(after);
+    return had || after.length !== before.length;
   }
 
-  /** 导入出厂种子：把内置 6 帧写入数据目录并注册元数据（幂等：已存在同名形象跳过） */
+  /** 导入出厂种子：首帧 → idle（静止），全部帧 → hi（挥手）（幂等：已存在的帧不覆盖） */
   function seedCharacters() {
-    const list = listCharacters();
     let added = 0;
     for (const [id, frameMap] of Object.entries(SEED_B64)) {
-      if (list.some((x) => x && x.id === id)) continue;
-      const c = { id, name: SEED_NAMES[id] ?? id, builtin: true };
-      list.push(c);
+      const idleDir = join(root, id, 'idle');
+      const hiDir = join(root, id, 'hi');
+      mkdirSync(idleDir, { recursive: true });
+      mkdirSync(hiDir, { recursive: true });
       for (const [idx, b64] of Object.entries(frameMap)) {
+        let buf;
         try {
-          const buf = Buffer.from(b64, 'base64');
-          if (isPng(buf)) writeFrame(id, Number(idx), buf);
-        } catch (e) {
-          log('seed frame failed', id, idx, e?.message);
+          buf = Buffer.from(b64, 'base64');
+        } catch {
+          continue;
+        }
+        if (!isPng(buf)) continue;
+        const hiPath = join(hiDir, `${idx}.png`);
+        if (!existsSync(hiPath)) writeFileSync(hiPath, buf);
+        if (idx === '0') {
+          const idlePath = join(idleDir, '0.png');
+          if (!existsSync(idlePath)) writeFileSync(idlePath, buf);
         }
       }
+      const m = ensureManifest(id) ?? validManifest({}, id);
+      if (!m.animations.idle) {
+        m.animations.idle = animPreset('idle');
+        m.default = 'idle';
+      }
+      if (!m.animations.hi) m.animations.hi = animPreset('hi');
+      writeManifest(id, m);
+      const list = kvChars().filter((x) => x.id !== id);
+      list.push({ id, name: m.name, builtin: true });
+      saveKvChars(list);
       added += 1;
     }
-    saveCharacters(list);
-    return { ok: true, added, total: list.length };
+    return { ok: true, added, total: listCharacters().length };
   }
 
-  function execToolAction(args) {
-    const action = String(args?.action ?? '');
-    if (action === 'list') {
-      return listActions().then((actions) => ({ ok: true, actions }));
-    }
-    if (action === 'register') {
-      const { id, name, frames, interval, repeat, trigger } = args ?? {};
-      if (!id || !/^[a-z0-9-]{1,32}$/.test(String(id))) {
-        return Promise.resolve({ ok: false, error: 'id 必须为 1-32 位小写字母/数字/连字符' });
-      }
-      if (!Array.isArray(frames) || !frames.length || frames.some((f) => !Number.isInteger(f) || f < 0 || f > 31)) {
-        return Promise.resolve({ ok: false, error: 'frames 必须是非空帧索引数组（0-31）' });
-      }
-      return listActions().then((list) => {
-        const act = {
-          id: String(id),
-          name: String(name ?? id),
-          frames,
-          interval: Math.max(60, Math.min(2000, Number(interval) || 350)),
-          repeat: Math.max(0, Math.min(99, Number(repeat) || 0)),
-          trigger: trigger === 'auto' ? 'auto' : 'manual',
-        };
-        const idx = list.findIndex((a) => a.id === act.id);
-        if (idx >= 0) list[idx] = act; else list.push(act);
-        return saveActions(list).then(() => {
-          log('action registered', act.id);
-          return { ok: true, action: act, total: list.length };
-        });
-      });
-    }
-    if (action === 'remove') {
-      const id = String(args?.id ?? '');
-      return listActions().then((list) => {
-        const next = list.filter((a) => a.id !== id);
-        if (next.length === list.length) return { ok: false, error: `动作不存在: ${id}` };
-        return saveActions(next).then(() => ({ ok: true, removed: id }));
-      });
-    }
-    return Promise.resolve({ ok: false, error: `未知 action: ${action}` });
-  }
-
-  // AI 工具：pet_action（list / register / remove）
-  if (registry?.registerTool && !registry.getService?.('__pet_buddy_tool__')) {
-    registry.registerService('__pet_buddy_tool__', Object.freeze({ registered: true })); // 幂等标记（registerService 要求实现为对象）
-    registry.registerTool({
-      name: 'pet_action',
-      noApproval: true,
-      descriptor: {
-        type: 'function',
-        function: {
-          name: 'pet_action',
-          description: '管理全局桌宠的动作脚本（见夏/见晚等形象的动作编排）。action：list=列出全部动作；register=注册/更新动作（同 id 覆盖，便于调参）；remove=删除动作。register 参数：id（唯一标识，小写字母数字连字符）、name（中文名）、frames（帧索引序列，如 [0,1,2,1]）、interval（帧间隔 ms，默认 350）、repeat（循环次数，0=无限）、trigger（manual=点击/AI触发 / auto=场景自动触发）。典型场景：AI 生成新 sprite 帧后注册成动作；行情提醒/对话结束时让桌宠做庆祝/打招呼等自动动作。',
-          parameters: {
-            type: 'object',
-            properties: {
-              action: { type: 'string', enum: ['list', 'register', 'remove'] },
-              id: { type: 'string', description: '动作 id（register/remove 用）' },
-              name: { type: 'string', description: '动作中文名（register 用）' },
-              frames: { type: 'array', items: { type: 'number' }, description: '帧索引序列（register 用）' },
-              interval: { type: 'number', description: '帧间隔 ms（register 用，默认 350）' },
-              repeat: { type: 'number', description: '循环次数，0=无限（register 用，默认 1）' },
-              trigger: { type: 'string', enum: ['manual', 'auto'], description: '触发方式（register 用，默认 manual）' },
-            },
-            required: ['action'],
-          },
-        },
-      },
-      invoke: async ({ args }) => {
-        const r = await execToolAction(args ?? {});
-        return { ok: !!r.ok, stdout: JSON.stringify(r).slice(0, 4 * 1024), stderr: r.ok ? '' : (r.error ?? '执行失败') };
-      },
-    });
-  }
+  /* ---------------- HTTP ---------------- */
 
   return async function petBuddyServer(req, res, next) {
     const [pathname] = (req.url ?? '').split('?');
@@ -268,27 +349,32 @@ export function createServerPart(options = {}) {
     });
     const q = new URL(req.url ?? '/', 'http://localhost').searchParams;
 
-    // ---- GET /api/pet-buddy/characters：形象列表（含帧元数据） ----
+    // ---- GET /api/pet-buddy/characters ----
     if (pathname === '/api/pet-buddy/characters' && req.method === 'GET') {
-      const chars = listCharacters().map((c) => sanitizeChar(c)).filter(Boolean);
-      const out = chars.map((c) => ({ ...c, frames: readCharacter(c.id)?.frames ?? [] }));
-      return sendJson(200, { ok: true, characters: out });
+      try {
+        return sendJson(200, { ok: true, characters: listCharacters() });
+      } catch (e) {
+        return sendJson(500, { error: e?.message ?? '读取形象失败', code: 'LIST_FAILED' });
+      }
     }
 
-    // ---- GET /api/pet-buddy/asset?char=<id>&frame=<n>：帧 PNG 直出 ----
+    // ---- GET /api/pet-buddy/asset?char=&anim=&i= ----
     if (pathname === '/api/pet-buddy/asset' && req.method === 'GET') {
       const charId = String(q.get('char') ?? '');
-      const frame = String(q.get('frame') ?? '');
-      if (!CHAR_ID_RE.test(charId) || !FRAME_RE.test(frame)) {
+      const anim = String(q.get('anim') ?? '');
+      const i = Number(q.get('i') ?? q.get('frame') ?? '');
+      if (!CHAR_ID_RE.test(charId) || !ANIM_RE.test(anim) || !Number.isInteger(i) || i < 0 || i > 999) {
         return sendJson(400, { error: '参数非法', code: 'BAD_PARAM' });
       }
-      const p = join(root, charId, frame);
-      if (!p.startsWith(root) || !existsSync(p) || !statSync(p).isFile()) {
+      const files = frameFiles(charId, anim);
+      const file = files[i];
+      if (!file) return sendJson(404, { error: '帧不存在', code: 'NOT_FOUND' });
+      const p = join(root, charId, anim, file);
+      if (!existsSync(p) || !statSync(p).isFile()) {
         return sendJson(404, { error: '帧不存在', code: 'NOT_FOUND' });
       }
-      const mime = 'image/png';
       res.writeHead(200, {
-        'Content-Type': mime,
+        'Content-Type': 'image/png',
         'Cache-Control': 'private, max-age=86400',
         'Content-Disposition': 'inline',
       });
@@ -296,9 +382,7 @@ export function createServerPart(options = {}) {
       return;
     }
 
-    // ---- GET /api/pet-buddy/world-art?scene=room|seaside：场景插画直出 ----
-    // 场景图是运行时资产（<dataDir>/media/pet/world/<scene>.jpg，gitignore 覆盖），
-    // 用 image-gen（agnes 免费档）生成后落盘，不进 git、不随发版覆盖。
+    // ---- GET /api/pet-buddy/world-art?scene=room|seaside ----
     if (pathname === '/api/pet-buddy/world-art' && req.method === 'GET') {
       const scene = String(q.get('scene') ?? '');
       if (scene !== 'room' && scene !== 'seaside') {
@@ -317,40 +401,36 @@ export function createServerPart(options = {}) {
       return;
     }
 
-    // ---- POST /api/pet-buddy/characters：注册形象 ----
+    // ---- POST /api/pet-buddy/characters ----
     if (pathname === '/api/pet-buddy/characters' && req.method === 'POST') {
       let body;
       try { body = JSON.parse((await readBody()) || '{}'); } catch { return sendJson(400, { error: 'bad json', code: 'BAD_REQUEST' }); }
-      const c = sanitizeChar({ id: body.id, name: body.name, builtin: false });
-      if (!c) return sendJson(400, { error: 'id 必须为 1-40 位小写字母/数字/连字符', code: 'BAD_ID' });
-      const list = listCharacters();
-      if (list.some((x) => x && x.id === c.id)) return sendJson(409, { error: `形象已存在: ${c.id}`, code: 'EXISTS' });
-      list.push(c);
-      saveCharacters(list);
-      return sendJson(200, { ok: true, character: c });
+      try {
+        const c = createCharacter(String(body.id ?? ''), String(body.name ?? ''));
+        return sendJson(200, { ok: true, character: c });
+      } catch (e) {
+        const msg = e?.message ?? '创建失败';
+        return sendJson(msg.startsWith('id ') ? 400 : 409, { error: msg, code: 'CREATE_FAILED' });
+      }
     }
 
-    // ---- POST /api/pet-buddy/characters/:id/frame：上传帧（base64） ----
+    // ---- POST /api/pet-buddy/characters/:id/frame ----
     const mUpload = /^\/api\/pet-buddy\/characters\/([a-z0-9-]{1,40})\/frame$/.exec(pathname);
     if (mUpload && req.method === 'POST') {
       const charId = mUpload[1];
       let body;
       try { body = JSON.parse((await readBody()) || '{}'); } catch { return sendJson(400, { error: 'bad json', code: 'BAD_REQUEST' }); }
-      const c = sanitizeChar(listCharacters().find((x) => x && x.id === charId));
-      if (!c) return sendJson(404, { error: `形象不存在: ${charId}`, code: 'NOT_FOUND' });
-      const index = Number(body.index);
-      const data = String(body.data ?? '');
       let buf;
-      try { buf = Buffer.from(data, 'base64'); } catch { return sendJson(400, { error: 'data 不是合法 base64', code: 'BAD_DATA' }); }
+      try { buf = Buffer.from(String(body.data ?? ''), 'base64'); } catch { return sendJson(400, { error: 'data 不是合法 base64', code: 'BAD_DATA' }); }
       try {
-        const r = writeFrame(charId, index, buf);
+        const r = appendFrame(charId, String(body.anim ?? 'idle'), buf);
         return sendJson(200, { ok: true, frame: r });
       } catch (e) {
-        return sendJson(400, { error: e.message, code: 'BAD_FRAME' });
+        return sendJson(400, { error: e?.message ?? '上传失败', code: 'BAD_FRAME' });
       }
     }
 
-    // ---- DELETE /api/pet-buddy/characters/:id：删除形象（级联清文件） ----
+    // ---- DELETE /api/pet-buddy/characters/:id ----
     const mDel = /^\/api\/pet-buddy\/characters\/([a-z0-9-]{1,40})$/.exec(pathname);
     if (mDel && req.method === 'DELETE') {
       const ok = removeCharacter(mDel[1]);
@@ -358,13 +438,12 @@ export function createServerPart(options = {}) {
       return sendJson(200, { ok: true, removed: mDel[1] });
     }
 
-    // ---- POST /api/pet-buddy/seed：导入出厂种子（幂等） ----
+    // ---- POST /api/pet-buddy/seed ----
     if (pathname === '/api/pet-buddy/seed' && req.method === 'POST') {
       try {
-        const r = seedCharacters();
-        return sendJson(200, r);
+        return sendJson(200, seedCharacters());
       } catch (e) {
-        return sendJson(500, { error: e.message, code: 'SEED_FAILED' });
+        return sendJson(500, { error: e?.message ?? '导入失败', code: 'SEED_FAILED' });
       }
     }
 

@@ -68,7 +68,7 @@ const RAW_SERVER_PLUGINS = [
   { id: 'media-push', entry: './media-push/server.mjs' },
   // media-inbox：附件收件箱管理（/api/media-inbox/* list/preview/删除/清理）
   { id: 'media-inbox', entry: './media-inbox/server.mjs' },
-  // pet-buddy：全局桌宠（动作系统 service：动作注册表 + AI 注册/播放触发）
+  // pet-buddy：全局桌宠（形象资产库：manifest 动画 + 帧文件直出）
   { id: 'pet-buddy', entry: './pet-buddy/server.mjs' },
   // translate：百度翻译代理（签名 + 错误码中文化 + LRU 缓存；SecretKey 只在服务端）
   { id: 'translate', entry: './translate/server.mjs' },

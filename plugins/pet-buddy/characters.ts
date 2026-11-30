@@ -1,35 +1,50 @@
 /**
- * pet-buddy 客户端：形象资产库元数据（2026-11-30 形象动态化）。
+ * pet-buddy 客户端：形象资产库元数据（2026-11-30 重构：manifest 动画模型）。
  *
- * 形象元数据走服务端（kv pet-buddy/characters + 自有 HTTP 端点），
- * 客户端经 /api/pet-buddy/* 拉取/管理；帧图由 /api/pet-buddy/asset 直出。
+ * 形象 = 一个 manifest.json（数据目录 media/pet/characters/<id>/），内含若干动画；
+ * 动画 = { frames 显式路径, fps, loop, next }。
+ * 客户端只拿「元数据（动画名 + 帧数 + 播放参数）」，帧图由 /api/pet-buddy/asset 直出。
  *
- * 与 store.ts 的配置（cap.kv config）分离：characters 是「形象资产库」，
- * config 是「每形象的显示/行为设置」，后者引用前者 id。
+ * 与 store.ts 的实例配置分离：assets 是「形象资产库」，store 是「每形象的显示/行为设置」。
  */
 
-export interface PetCharFrame {
-  file: string;
-  index: number;
+/** 动画帧数 + 播放参数（服务端 manifest 的投影，不含图片本体） */
+export interface AnimMeta {
+  /** 帧数（0 = 该动画暂无帧） */
+  count: number;
+  /** 帧率（帧/秒） */
+  fps: number;
+  /** 是否循环 */
+  loop: boolean;
+  /** 非循环动画播完后的下一个动画名（通常 'idle'） */
+  next?: string;
 }
 
 export interface PetCharacter {
   id: string;
   name: string;
   builtin: boolean;
-  frames: PetCharFrame[];
+  /** 默认动画名（空 = 'idle'） */
+  default: string;
+  canvas: { w: number; h: number };
+  /** 动画名 → 元数据 */
+  animations: Record<string, AnimMeta>;
 }
 
-/** 内置兜底（服务端 seed 未跑时客户端也能展示双子名称） */
+/** 内置兜底（服务端不可用时仍能渲染占位双子，不崩） */
 export const FALLBACK_CHARS: PetCharacter[] = [
-  { id: 'jianxia', name: '见夏', builtin: true, frames: [] },
-  { id: 'jianwan', name: '见晚', builtin: true, frames: [] },
+  {
+    id: 'jianxia', name: '见夏', builtin: true, default: 'idle', canvas: { w: 480, h: 480 },
+    animations: { idle: { count: 0, fps: 2, loop: true } },
+  },
+  {
+    id: 'jianwan', name: '见晚', builtin: true, default: 'idle', canvas: { w: 480, h: 480 },
+    animations: { idle: { count: 0, fps: 2, loop: true } },
+  },
 ];
 
-/** 拉取形象列表（失败回退内置兜底，保证面板永远能列出双子）。
- *  形象资产走自有 HTTP 端点，客户端用 fetch 直连（同源，cookie 自动带）。
- *  api 参数保留以兼容调用方签名（未用）；实际走同源 fetch。 */
-export async function fetchCharacters(_api: unknown): Promise<PetCharacter[]> {
+/** 拉取形象列表（失败回退内置兜底，保证面板/桌宠永远能列出双子）。 */
+export async function fetchCharacters(): Promise<PetCharacter[]> {
   try {
     const r = await fetch('/api/pet-buddy/characters', { credentials: 'same-origin' });
     if (r.ok) {
@@ -40,7 +55,87 @@ export async function fetchCharacters(_api: unknown): Promise<PetCharacter[]> {
   return FALLBACK_CHARS;
 }
 
-/** 帧图 URL（供 <img>/css background 使用） */
-export function frameUrl(charId: string, frameIdx: number): string {
-  return `/api/pet-buddy/asset?char=${encodeURIComponent(charId)}&frame=${frameIdx}.png`;
+/** 帧图 URL（按动画分组；i = 动画内下标，服务端按数字排序解析实际文件） */
+export function frameUrl(charId: string, anim: string, frameIdx: number): string {
+  return `/api/pet-buddy/asset?char=${encodeURIComponent(charId)}&anim=${encodeURIComponent(anim)}&i=${frameIdx}`;
+}
+
+/** 某动画的完整帧 URL 列表 */
+export function animFrames(char: PetCharacter, anim: string): string[] {
+  const meta = char.animations?.[anim];
+  if (!meta || !meta.count) return [];
+  const out: string[] = [];
+  for (let i = 0; i < meta.count; i += 1) out.push(frameUrl(char.id, anim, i));
+  return out;
+}
+
+/** 该形象第一个有帧的动画名（用于预览/兜底） */
+export function firstAnimOf(char: PetCharacter): string {
+  const d = char.default || 'idle';
+  if ((char.animations?.[d]?.count ?? 0) > 0) return d;
+  const hit = Object.keys(char.animations ?? {}).find((k) => (char.animations[k]?.count ?? 0) > 0);
+  return hit ?? d;
+}
+
+/* ---------------- 资产库管理（写操作走 HTTP，同源 cookie） ---------------- */
+
+async function sendJson(
+  url: string,
+  body: unknown,
+  method = 'POST',
+): Promise<{ ok: boolean; error?: string }> {
+  try {
+    const r = await fetch(url, {
+      method,
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json' },
+      body: method === 'DELETE' ? undefined : JSON.stringify(body),
+    });
+    if (r.ok) return { ok: true };
+    const j = (await r.json().catch(() => ({}))) as { error?: string };
+    return { ok: false, error: j.error ?? `HTTP ${r.status}` };
+  } catch (e) {
+    return { ok: false, error: e instanceof Error ? e.message : '网络错误' };
+  }
+}
+
+/** 注册形象 */
+export function createCharacter(id: string, name: string): Promise<{ ok: boolean; error?: string }> {
+  return sendJson('/api/pet-buddy/characters', { id, name });
+}
+
+/** 删除形象（服务端级联清帧文件） */
+export function deleteCharacter(id: string): Promise<{ ok: boolean; error?: string }> {
+  return sendJson(`/api/pet-buddy/characters/${encodeURIComponent(id)}`, null, 'DELETE');
+}
+
+/** 上传一帧到指定动画（base64 PNG） */
+export function uploadFrame(
+  charId: string,
+  anim: string,
+  index: number,
+  base64: string,
+): Promise<{ ok: boolean; error?: string }> {
+  return sendJson(
+    `/api/pet-buddy/characters/${encodeURIComponent(charId)}/frame`,
+    { anim, index, data: base64 },
+  );
+}
+
+/** 导入出厂种子（幂等） */
+export function seedCharacters(): Promise<{ ok: boolean; error?: string }> {
+  return sendJson('/api/pet-buddy/seed', {});
+}
+
+/** 文件 → base64（不含 data: 前缀） */
+export async function fileToBase64(file: File): Promise<string> {
+  const buf = await file.arrayBuffer();
+  const bytes = new Uint8Array(buf);
+  let bin = '';
+  // 分块避免 String.fromCharCode 参数过多导致栈溢出（大图必踩）
+  const CHUNK = 0x8000;
+  for (let i = 0; i < bytes.length; i += CHUNK) {
+    bin += String.fromCharCode(...bytes.subarray(i, i + CHUNK));
+  }
+  return btoa(bin);
 }

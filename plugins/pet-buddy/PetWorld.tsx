@@ -1,5 +1,5 @@
 /**
- * PetWorld：她的房间 / 海边（2026-11-30 世界层第一步）。
+ * PetWorld：她的房间 / 海边（2026-11-30 重构：接入 manifest 动画）。
  *
  * 世界 = 一层自绘场景（CSS 画的墙/地板/家具/海天），桌宠实例落在场景里走动，
  * 点她依旧弹就地对话气泡（气泡 portal 到 overlay.root，z-index 高于场景）。
@@ -9,14 +9,15 @@
  * 后续要出更复杂的房间/地图时，替换本组件的场景 div 即可，桌宠与对话逻辑不用动。
  */
 import type { SlotHostApi } from '@sdk';
-import type { PetAction } from './actions';
+import type { PetCharacter } from './characters';
 import { PetOne } from './PetOne';
 import { petNameOf, type PetConfig, type WorldId } from './store';
 
 export interface PetWorldProps {
   cfg: PetConfig;
   narrow: boolean;
-  actions: PetAction[];
+  /** 形象资产表（id → manifest 元数据） */
+  chars: Record<string, PetCharacter>;
   overlayRoot: HTMLElement | null;
   hostApi: SlotHostApi | null;
   hiding: boolean;
@@ -26,10 +27,8 @@ export interface PetWorldProps {
   onWorld: (w: WorldId) => void;
   onHidePet: (id: string) => void;
   onDrop: (id: string, pos: { x: number; y: number }) => void;
-  /** 双指缩放/菜单加减后落盘尺寸 */
-  onResize: (id: string, size: number) => void;
-  /** 形象帧数映射（characters 元数据），PetOne 动态加载帧 */
-  frameCounts: Record<string, number>;
+  /** 双指缩放/菜单加减后落盘倍率 */
+  onResize: (id: string, scale: number) => void;
 }
 
 function RoomScene(): JSX.Element {
@@ -90,7 +89,7 @@ const WORLD_TITLE: Record<Exclude<WorldId, 'desk'>, string> = {
 const artUrl = (world: 'room' | 'seaside'): string => `/api/pet-buddy/world-art?scene=${world}`;
 
 export function PetWorld(props: PetWorldProps): JSX.Element {
-  const { cfg, narrow, actions, overlayRoot, hostApi, hiding, resetSignal, frameCounts } = props;
+  const { cfg, narrow, chars, overlayRoot, hostApi, hiding, resetSignal } = props;
   const world = cfg.world === 'seaside' ? 'seaside' : 'room';
   const pets = cfg.instances.filter((i) => i.shown);
   const isRoom = world === 'room';
@@ -113,7 +112,7 @@ export function PetWorld(props: PetWorldProps): JSX.Element {
           inst={inst}
           narrow={narrow}
           autoReact={cfg.autoReact}
-          actions={actions}
+          char={chars[inst.id]}
           overlayRoot={overlayRoot}
           hostApi={hostApi}
           // 世界里给一个落在地面上的默认位（存档坐标是桌面坐标系，会飘在半空）
@@ -127,7 +126,6 @@ export function PetWorld(props: PetWorldProps): JSX.Element {
           onDrop={props.onDrop}
           onResize={props.onResize}
           inWorld
-          frameCount={frameCounts[inst.id] ?? 0}
         />
       ))}
 
