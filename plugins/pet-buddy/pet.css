@@ -8,7 +8,11 @@
   flex-direction: column;
   align-items: center;
   gap: 2px;
+  transition: left 0.7s ease, top 0.7s ease;
 }
+/* 拖拽中关闭平滑，避免跟手延迟 */
+.pet-buddy.dragging,
+.pet-fab-wrap.dragging { transition: none; }
 
 .pet-grab {
   cursor: grab;
@@ -52,6 +56,8 @@
   width: 96px;
   height: 96px;
 }
+/* 去白圈（2026-11-30）：帧为透明底 PNG，直接透在内容上。
+   drop-shadow 只作用于非透明像素，给深格纹人物一圈极淡描边保辨识，不产生方块底 */
 .pet-frame {
   position: absolute;
   inset: 0;
@@ -59,6 +65,8 @@
   background-position: center;
   background-repeat: no-repeat;
   transition: opacity 40ms linear;
+  z-index: 1;
+  filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.32));
 }
 .pet-breathe {
   position: absolute;
@@ -72,16 +80,16 @@
   50% { transform: scale(1.03); }
 }
 
-/* 窄屏：悬浮球 */
+/* 窄屏：悬浮球（坐标由 JS pos 驱动 left/top，不再写死 right/bottom） */
 .pet-fab-wrap {
   position: absolute;
-  right: 14px;
-  bottom: 90px;
+  transform: translate(-50%, -50%);
   display: flex;
   flex-direction: column;
   align-items: flex-end;
   gap: 8px;
   z-index: 5;
+  transition: left 0.7s ease, top 0.7s ease;
 }
 .pet-fab {
   width: 46px;
@@ -92,6 +100,7 @@
   box-shadow: 0 3px 10px rgba(0, 0, 0, 0.12);
   cursor: pointer;
   padding: 2px;
+  touch-action: none;
 }
 .pet-fab-mini {
   width: 100%;
