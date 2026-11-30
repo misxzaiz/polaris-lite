@@ -181,7 +181,7 @@ export interface LayoutRootProps {
  */
 export interface ContainerDescriptor {
   /** 容器种类（受控枚举，按需扩展；layout-root = 工作区布局树宿主容器,P2-2） */
-  container: 'slot-tabs' | 'layout-root' | 'topbar';
+  container: 'slot-tabs' | 'layout-root' | 'topbar' | 'overlay-global';
   /** 插件内组件导出名（组件签名 = TabChromeProps） */
   component: string;
   /** 同类容器的优先级，小者优先 */

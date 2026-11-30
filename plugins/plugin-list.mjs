@@ -65,6 +65,8 @@ export const PLUGIN_LIST = [
   { id: 'transcript-share', config: 'transcript-share/vite.config.ts', dist: 'transcript-share/dist', order: 33 },
   // shell-chrome = 多面板 tab 条 chrome 的插件化实现（containers 契约首个消费者）
   { id: 'shell-chrome', config: 'shell-chrome/vite.config.ts', dist: 'shell-chrome/dist', order: 34 },
+  // pet-buddy = 全局桌宠 MVP：见夏 sprite 挂 overlay-root，可拖拽/点击打招呼/窄屏悬浮球
+  { id: 'pet-buddy', config: 'pet-buddy/vite.config.ts', dist: 'pet-buddy/dist', order: 35 },
   // workspace-layout = 工作区布局树插件化（layout-root 容器）
   { id: 'workspace-layout', config: 'workspace-layout/vite.config.ts', dist: 'workspace-layout/dist', order: 35 },
   // personal-hub = 个人空间（自 Polaris PersonalHub 迁移）：Supabase 直连的导航/书签/待办

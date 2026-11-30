@@ -236,6 +236,17 @@ export function SlotLayout() {
           fixed 锚定视口、脱离 .shell-panel 滚动容器——插件浮层在此 portal 渲染，
           移动端抽屉滚动时不再随内容漂移。空态 pointer-events:none 放行点击。 */}
       <div className="slot-overlay-root" id="plite-overlay-root" />
+
+      {/* overlay-global 容器（2026-11-30 桌宠 MVP）：全局常驻挂件（桌宠等）经
+          containers 契约贡献组件在此渲染，与 overlay-root 同层但不共享 portal——
+          常驻件有自己的生命周期（拖拽/收纳状态），不随浮层清空卸载。
+          无插件贡献时静默不渲染，不破可用性。 */}
+      {(() => {
+        const c = host.slots.resolveContainer('overlay-global');
+        if (!c) return null;
+        const Comp = getRuntimeComponent(c.pluginId, c.component) as (() => ReactNode) | undefined;
+        return Comp ? <Comp /> : null;
+      })()}
     </div>
   );
 }

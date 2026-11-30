@@ -1,0 +1,133 @@
+/* pet-buddy：全局桌宠样式（禁 fixed——挂宿主 overlay root，由宿主提供定位上下文） */
+
+.pet-buddy {
+  position: absolute;
+  transform: translate(-50%, -50%);
+  z-index: 5;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+}
+
+.pet-grab {
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+  border-radius: 50%;
+  padding: 2px;
+  transition: transform 0.15s;
+}
+.pet-grab:active { cursor: grabbing; transform: scale(1.06); }
+
+.pet-fold {
+  border: 1px solid rgba(0, 0, 0, 0.08);
+  background: rgba(255, 255, 255, 0.85);
+  color: #9a938c;
+  border-radius: 10px;
+  font-size: 10px;
+  line-height: 1;
+  padding: 2px 7px;
+  cursor: pointer;
+}
+
+.pet-dock {
+  position: absolute;
+  left: 8px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  border: 1px solid rgba(0, 0, 0, 0.08);
+  background: rgba(255, 255, 255, 0.9);
+  cursor: pointer;
+  font-size: 15px;
+  z-index: 5;
+}
+
+/* sprite：三层帧叠放，默认显示 f0，.hi 时跑三帧往返动画 */
+.pet-sprite {
+  position: relative;
+  width: 96px;
+  height: 96px;
+  animation: pet-breathe 3.2s ease-in-out infinite;
+}
+.pet-frame {
+  position: absolute;
+  inset: 0;
+  background-size: contain;
+  background-position: center;
+  background-repeat: no-repeat;
+  opacity: 0;
+}
+.pet-frame.f0 { opacity: 1; }
+
+.pet-sprite.hi .pet-frame { animation: pet-hi 1.4s steps(1) infinite; }
+.pet-sprite.hi .pet-frame.f0 { animation-delay: 0s; }
+.pet-sprite.hi .pet-frame.f1 { animation-delay: 0s; }
+.pet-sprite.hi .pet-frame.f2 { animation-delay: 0s; }
+
+/* 帧序：f0(垂手) → f1(举手) → f2(挥动) → f1 往返。三层各用 opacity 关键帧错开 */
+@keyframes pet-hi {
+  0%, 100% { opacity: 0; }
+  25% { opacity: 0; }
+  50% { opacity: 0; }
+  75% { opacity: 0; }
+}
+.pet-sprite.hi .pet-frame.f0 { animation-name: pet-hi-f0; animation-duration: 1.4s; animation-iteration-count: infinite; animation-timing-function: steps(1); }
+.pet-sprite.hi .pet-frame.f1 { animation-name: pet-hi-f1; animation-duration: 1.4s; animation-iteration-count: infinite; animation-timing-function: steps(1); }
+.pet-sprite.hi .pet-frame.f2 { animation-name: pet-hi-f2; animation-duration: 1.4s; animation-iteration-count: infinite; animation-timing-function: steps(1); }
+@keyframes pet-hi-f0 { 0%, 100% { opacity: 1 } 25% { opacity: 0 } 50% { opacity: 0 } 75% { opacity: 0 } }
+@keyframes pet-hi-f1 { 0%, 100% { opacity: 0 } 25% { opacity: 1 } 50% { opacity: 0 } 75% { opacity: 1 } }
+@keyframes pet-hi-f2 { 0%, 100% { opacity: 0 } 25% { opacity: 0 } 50% { opacity: 1 } 75% { opacity: 0 } }
+
+@keyframes pet-breathe {
+  0%, 100% { transform: scale(1); }
+  50% { transform: scale(1.03); }
+}
+
+/* 窄屏：悬浮球 */
+.pet-fab-wrap {
+  position: absolute;
+  right: 14px;
+  bottom: 90px;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 8px;
+  z-index: 5;
+}
+.pet-fab {
+  width: 46px;
+  height: 46px;
+  border-radius: 50%;
+  border: 1px solid rgba(0, 0, 0, 0.08);
+  background: rgba(255, 255, 255, 0.92);
+  box-shadow: 0 3px 10px rgba(0, 0, 0, 0.12);
+  cursor: pointer;
+  padding: 2px;
+}
+.pet-fab-mini {
+  width: 100%;
+  height: 100%;
+  border-radius: 50%;
+  background-size: contain;
+  background-position: center;
+  background-repeat: no-repeat;
+}
+.pet-fab-panel {
+  background: rgba(255, 255, 255, 0.96);
+  border: 1px solid rgba(0, 0, 0, 0.06);
+  border-radius: 16px;
+  padding: 10px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.12);
+}
+.pet-fab-tip {
+  font-size: 11px;
+  color: #9a938c;
+}

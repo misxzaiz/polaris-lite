@@ -518,6 +518,13 @@
       "events": [
         "user.prompt"
       ]
+    },
+    "pet-buddy": {
+      "capabilities": [
+        "cap.kv"
+      ],
+      "provides": [],
+      "events": []
     }
   }
 }
