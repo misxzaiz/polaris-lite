@@ -243,7 +243,7 @@ export function createServerPart(options = {}) {
     });
   }
 
-  return function petBuddyServer(req, res, next) {
+  return async function petBuddyServer(req, res, next) {
     const [pathname] = (req.url ?? '').split('?');
     if (!pathname.startsWith('/api/pet-buddy/')) return next?.();
 
