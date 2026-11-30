@@ -77,6 +77,22 @@ export function firstAnimOf(char: PetCharacter): string {
   return hit ?? d;
 }
 
+/**
+ * 预览用动画：取帧数最多的那个（默认动画优先，同帧数时胜出）。
+ * 迁移后 idle 往往只有 1 帧，若直接取 default 会「静帧不动」；hi 等动作帧更多，预览才看得见动画。
+ */
+export function previewAnimOf(char: PetCharacter): string {
+  const d = char.default || 'idle';
+  const names = [d, ...Object.keys(char.animations ?? {}).filter((k) => k !== d)];
+  let best = d;
+  let bestCount = 0;
+  for (const n of names) {
+    const c = char.animations?.[n]?.count ?? 0;
+    if (c > bestCount) { best = n; bestCount = c; }
+  }
+  return best;
+}
+
 /* ---------------- 资产库管理（写操作走 HTTP，同源 cookie） ---------------- */
 
 async function sendJson(

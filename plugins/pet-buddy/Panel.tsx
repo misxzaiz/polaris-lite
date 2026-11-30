@@ -13,7 +13,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   animFrames, createCharacter, deleteCharacter, fetchCharacters, fileToBase64,
-  firstAnimOf, seedCharacters, uploadFrame, type PetCharacter,
+  previewAnimOf, seedCharacters, uploadFrame, type PetCharacter,
 } from './characters';
 import { listPetWorkspaces } from './petChat';
 import {
@@ -63,13 +63,15 @@ type Tab = 'chars' | 'settings' | 'world';
 
 /** 形象动画预览（CSS 层叠切 opacity，不引 GIF/canvas） */
 function AnimPreview({ char, anim, size = 76 }: { char: PetCharacter; anim?: string; size?: number }) {
-  const frames = useMemo(() => animFrames(char, anim ?? firstAnimOf(char)), [char, anim]);
+  const name = anim ?? previewAnimOf(char);
+  const frames = useMemo(() => animFrames(char, name), [char, name]);
+  const delay = Math.min(600, Math.max(120, Math.round(1000 / (char.animations?.[name]?.fps || 4))));
   const [i, setI] = useState(0);
   useEffect(() => {
     if (frames.length < 2) { setI(0); return; }
-    const t = setInterval(() => setI((n) => (n + 1) % frames.length), 500);
+    const t = setInterval(() => setI((n) => (n + 1) % frames.length), delay);
     return () => clearInterval(t);
-  }, [frames.length]);
+  }, [frames.length, delay]);
   if (!frames.length) {
     return <div className="pet-preview pet-preview-empty" style={{ width: size, height: size }}>无帧</div>;
   }
