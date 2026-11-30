@@ -96,6 +96,8 @@
   object-fit: cover;
   flex: none;
   background: var(--bg-2, #f0f2f5);
+  /* ThumbImg 未预取完成时：src 为空，用渐变+图标占位（无 img 时显示） */
+  background-image: linear-gradient(135deg, #e8eaef, #f5f6f8);
 }
 .mi-icon {
   width: 44px;
@@ -234,6 +236,31 @@
   gap: 8px;
   flex-wrap: wrap;
 }
+.mi-search {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 1 1 180px;
+  min-width: 140px;
+  padding: 0 10px;
+  min-height: 30px;
+  border-radius: 999px;
+  border: 1px solid var(--bd-1, #d0d4dc);
+  background: var(--bg-1, #fff);
+  color: var(--tx-2, #8a8f98);
+}
+.mi-search:focus-within { border-color: #3b82f6; }
+.mi-search-input {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  color: var(--tx-1, #1c1e24);
+  font-size: 13px;
+}
+.mi-search-input::placeholder { color: var(--tx-2, #8a8f98); }
+.mi-type-filter { display: flex; gap: 6px; flex-wrap: wrap; }
 .mi-sort { display: flex; gap: 6px; flex-wrap: wrap; }
 .mi-chip {
   min-height: 28px;
@@ -324,9 +351,12 @@
   .mi-pop-body { background: #26282e; }
   .mi-pop-head { border-bottom-color: #3a3d45; }
   .mi-thumb, .mi-icon { background: #1b1d22; }
+  .mi-thumb { background-image: linear-gradient(135deg, #1b1d22, #26282e); }
   .mi-chip { background: #26282e; border-color: #3a3d45; }
   .mi-chip.on { border-color: #3b82f6; background: rgba(59, 130, 246, 0.16); }
   .mi-select { background: #26282e; border-color: #3a3d45; color: var(--text); }
+  .mi-search { background: #26282e; border-color: #3a3d45; }
+  .mi-search-input { color: var(--text); }
   .mi-page-num { background: #26282e; border-color: #3a3d45; }
   .mi-page-num.on { background: #3b82f6; border-color: #3b82f6; color: #fff; }
   .mi-card.sel { border-color: #3b82f6; background: rgba(59, 130, 246, 0.1); }

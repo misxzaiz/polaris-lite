@@ -152,3 +152,49 @@ test('批量删除：上限 500 拒绝', async () => {
   const r = await callApi(mw, 'POST', '/api/media-inbox/delete-batch', { paths: many });
   assert.equal(r.statusCode, 400);
 });
+
+// ---- 搜索 + 类型筛选 ----
+
+test('搜索：q 文件名子串过滤（忽略大小写）', async () => {
+  const r = await callApi(mw, 'GET', '/api/media-inbox/list?offset=0&limit=200&q=f0');
+  const j = r.json();
+  // 所有命中都含 f0 子串（f00..f07 中未被批量删除的剩余）
+  assert.ok(j.count > 0);
+  assert.ok(j.files.every((f) => f.name.includes('f0')));
+  assert.equal(j.q, 'f0');
+});
+
+test('搜索：q 不匹配返回 0 条', async () => {
+  const r = await callApi(mw, 'GET', '/api/media-inbox/list?offset=0&limit=200&q=zzz不存在');
+  assert.equal(r.json().count, 0);
+});
+
+test('类型筛选：image 只返回图片', async () => {
+  // 追加一个图片文件到收件箱
+  writeFileSync(join(root, '2026-11/30', 'pic01.png'), Buffer.from([0x89, 0x50, 0x4e, 0x47]));
+  const r = await callApi(mw, 'GET', '/api/media-inbox/list?offset=0&limit=200&type=image');
+  const j = r.json();
+  assert.equal(j.type, 'image');
+  assert.ok(j.files.length >= 1);
+  assert.ok(j.files.every((f) => /\.(png|jpe?g|webp|gif|bmp|avif)$/i.test(f.name)));
+});
+
+test('类型筛选：text 只返回文本类', async () => {
+  const r = await callApi(mw, 'GET', '/api/media-inbox/list?offset=0&limit=200&type=text');
+  const j = r.json();
+  assert.ok(j.files.length >= 1);
+  assert.ok(j.files.every((f) => /\.(txt|log|md|json|csv|tsv)$/i.test(f.name)));
+});
+
+test('类型筛选：非法 type 回落不筛选', async () => {
+  const r = await callApi(mw, 'GET', '/api/media-inbox/list?offset=0&limit=200&type=hack');
+  const j = r.json();
+  assert.equal(j.type, '');
+  assert.ok(j.count > 0);
+});
+
+test('搜索+类型组合：q 与 type 同时生效', async () => {
+  const r = await callApi(mw, 'GET', '/api/media-inbox/list?offset=0&limit=200&q=f0&type=text');
+  const j = r.json();
+  assert.ok(j.files.every((f) => f.name.includes('f0') && /\.(txt|log|md|json|csv|tsv)$/i.test(f.name)));
+});

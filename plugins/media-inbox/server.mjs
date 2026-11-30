@@ -41,10 +41,13 @@ function safeJoin(root, rel) {
 
 /** 递归扫 inbox：返回平铺文件清单（rel 相对 inbox 根，/ 分隔）。
  *  支持排序：sort = mtime|size|name，dir = asc|desc（默认 mtime 新→旧）。
+ *  支持过滤：q = 文件名子串（不区分大小写），type = image|text|other（按 MIME 归类）。
  *  排序在服务端一次完成，前端翻页拿到的是全局有序切片。 */
-function scanInbox(root, { sort = 'mtime', dir = 'desc' } = {}) {
+function scanInbox(root, { sort = 'mtime', dir = 'desc', q = '', type = '' } = {}) {
   const out = [];
   if (!existsSync(root)) return out;
+  const ql = String(q).toLowerCase().trim();
+  const typeFilter = ['image', 'text', 'other'].includes(type) ? type : '';
   for (const ym of readdirSync(root, { withFileTypes: true })) {
     if (!ym.isDirectory()) continue;
     const ymDir = join(root, ym.name);
@@ -53,6 +56,13 @@ function scanInbox(root, { sort = 'mtime', dir = 'desc' } = {}) {
       const dayDir = join(ymDir, day.name);
       for (const f of readdirSync(dayDir, { withFileTypes: true })) {
         if (!f.isFile()) continue;
+        // 文件名搜索（子串，忽略大小写）
+        if (ql && !f.name.toLowerCase().includes(ql)) continue;
+        // 类型筛选：image/text/other
+        if (typeFilter) {
+          const k = isImage(f.name) ? 'image' : isTextish(f.name) ? 'text' : 'other';
+          if (k !== typeFilter) continue;
+        }
         try {
           const st = statSync(join(dayDir, f.name));
           out.push({
@@ -161,12 +171,15 @@ export function createServerPart(options = {}) {
 
     const q = new URL(req.url ?? '/', 'http://localhost').searchParams;
 
-    // ---- GET /api/media-inbox/list?offset&limit&sort&dir：分页清单 ----
-    // sort ∈ mtime|size|name，dir ∈ asc|desc。返回 totalPages（便于前端页码导航）。
+    // ---- GET /api/media-inbox/list?offset&limit&sort&dir&q&type：分页清单 ----
+    // sort ∈ mtime|size|name，dir ∈ asc|desc，q = 文件名搜索，type ∈ image|text|other。
+    // 返回 totalPages（便于前端页码导航）。
     if (pathname === '/api/media-inbox/list' && req.method === 'GET') {
       const sort = ['mtime', 'size', 'name'].includes(q.get('sort')) ? q.get('sort') : 'mtime';
       const dir = q.get('dir') === 'asc' ? 'asc' : 'desc';
-      const all = scanInbox(root, { sort, dir });
+      const search = String(q.get('q') ?? '').trim();
+      const type = ['image', 'text', 'other'].includes(q.get('type')) ? q.get('type') : '';
+      const all = scanInbox(root, { sort, dir, q: search, type });
       const totalBytes = all.reduce((s, f) => s + f.size, 0);
       const offset = Math.max(0, Number(q.get('offset')) || 0);
       const limit = Math.min(200, Math.max(1, Number(q.get('limit')) || 50));
@@ -174,7 +187,7 @@ export function createServerPart(options = {}) {
       const totalPages = Math.max(1, Math.ceil(all.length / limit));
       return sendJson(200, {
         ok: true, files, totalBytes, count: all.length,
-        offset, limit, sort, dir,
+        offset, limit, sort, dir, q: search, type,
         page: Math.floor(offset / limit) + 1,
         totalPages, hasMore: offset + files.length < all.length,
       });

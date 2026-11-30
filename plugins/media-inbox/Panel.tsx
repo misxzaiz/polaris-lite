@@ -70,6 +70,51 @@ function TypeIcon({ name }: { name: string }) {
   );
 }
 
+// ---- 缩略图并发闸（模块级，跨面板共享）----
+// 目的：首屏/翻页时避免 50+ 张缩略图瞬时并发请求 + sharp 处理打满。
+// 用 IntersectionObserver 只在图片进入视口附近才加载，且全局并发上限 4。
+let thumbInflight = 0;
+const THUMB_MAX_CONCURRENT = 4;
+const thumbWaiters: Array<() => void> = [];
+function acquireThumb(): Promise<void> {
+  if (thumbInflight < THUMB_MAX_CONCURRENT) { thumbInflight += 1; return Promise.resolve(); }
+  return new Promise((res) => { thumbWaiters.push(res); });
+}
+function releaseThumb() {
+  thumbInflight -= 1;
+  const next = thumbWaiters.shift();
+  if (next) { thumbInflight += 1; next(); }
+}
+
+/** 受控缩略图：视口附近才预取（rootMargin 300px），并发上限 4。
+ *  进入视口 → 排队 → new Image() 预载完成 → 才把 src 挂到 <img>（命中 HTTP 缓存）。
+ *  占位期间 .mi-thumb 的 CSS 背景兜底（不用骨架动画，保持轻量）。 */
+function ThumbImg({ rel, name }: { rel: string; name: string }) {
+  const ref = useRef<HTMLImageElement | null>(null);
+  const [show, setShow] = useState(false);
+  const url = `/api/media-inbox/file?thumb=1&path=${encodeURIComponent(rel)}`;
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) { setShow(true); return; }
+    if (typeof IntersectionObserver === 'undefined') { setShow(true); return; }
+    let cancelled = false;
+    const io = new IntersectionObserver((entries) => {
+      if (!entries.some((e) => e.isIntersecting)) return;
+      io.disconnect();
+      void acquireThumb().then(() => {
+        if (cancelled) { releaseThumb(); return; }
+        const img = new Image();
+        img.onload = () => { releaseThumb(); if (!cancelled) setShow(true); };
+        img.onerror = () => { releaseThumb(); if (!cancelled) setShow(true); };
+        img.src = url;
+      });
+    }, { rootMargin: '300px' });
+    io.observe(el);
+    return () => { cancelled = true; io.disconnect(); };
+  }, [url]);
+  return <img ref={ref} className="mi-thumb" src={show ? url : undefined} alt={name} loading="lazy" decoding="async" />;
+}
+
 /** 批量删除/清理用确认图标（细线） */
 function TrashIcon({ size = 16 }: { size?: number }) {
   return (
@@ -91,12 +136,16 @@ export function MediaInboxPanel() {
   const [pageSize, setPageSize] = useState<number>(50);
   const [sortKey, setSortKey] = useState<SortKey>('mtime');
   const [sortDir, setSortDir] = useState<SortDir>('desc');
+  const [search, setSearch] = useState('');
+  const [typeFilter, setTypeFilter] = useState<'' | 'image' | 'text' | 'other'>('');
   const [loading, setLoading] = useState(true);
   const [err, setErr] = useState('');
   const [preview, setPreview] = useState<{ rel: string; kind: 'image' | 'text'; text?: string; truncated?: boolean } | null>(null);
   const [confirmPurge, setConfirmPurge] = useState(false);
   const [confirmBatchDel, setConfirmBatchDel] = useState(false);
   const [busy, setBusy] = useState(false);
+  // 搜索防抖计时器（280ms）
+  const searchTimer = useRef<number | null>(null);
   // 选中集合（跨页保留；key=rel）。不依赖 files 列表，翻页/排序不清空选择。
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const selectedTotal = useMemo(() => {
@@ -146,7 +195,10 @@ export function MediaInboxPanel() {
     setErr('');
     try {
       const offset = (targetPage - 1) * pageSize;
-      const r = await fetch(`/api/media-inbox/list?offset=${offset}&limit=${pageSize}&sort=${sortKey}&dir=${sortDir}`, { credentials: 'include' });
+      const qs = new URLSearchParams({ offset: String(offset), limit: String(pageSize), sort: sortKey, dir: sortDir });
+      if (search) qs.set('q', search);
+      if (typeFilter) qs.set('type', typeFilter);
+      const r = await fetch(`/api/media-inbox/list?${qs}`, { credentials: 'include' });
       if (!r.ok) throw new Error(`HTTP ${r.status}`);
       const j = await r.json();
       setFiles(Array.isArray(j.files) ? j.files : []);
@@ -160,9 +212,9 @@ export function MediaInboxPanel() {
     } finally {
       setLoading(false);
     }
-  }, [pageSize, sortKey, sortDir]);
+  }, [pageSize, sortKey, sortDir, search, typeFilter]);
 
-  // 首次加载 + 依赖变化（页容量/排序）时回第 1 页
+  // 首次加载 + 依赖变化（页容量/排序/搜索/类型）时回第 1 页
   useEffect(() => {
     void loadPage(1);
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -174,7 +226,10 @@ export function MediaInboxPanel() {
     setErr('');
     try {
       const offset = (page - 1) * pageSize;
-      const r = await fetch(`/api/media-inbox/list?offset=${offset}&limit=${pageSize}&sort=${sortKey}&dir=${sortDir}`, { credentials: 'include' });
+      const qs = new URLSearchParams({ offset: String(offset), limit: String(pageSize), sort: sortKey, dir: sortDir });
+      if (search) qs.set('q', search);
+      if (typeFilter) qs.set('type', typeFilter);
+      const r = await fetch(`/api/media-inbox/list?${qs}`, { credentials: 'include' });
       if (!r.ok) throw new Error(`HTTP ${r.status}`);
       const j = await r.json();
       setFiles(Array.isArray(j.files) ? j.files : []);
@@ -192,7 +247,7 @@ export function MediaInboxPanel() {
     } finally {
       setLoading(false);
     }
-  }, [page, pageSize, sortKey, sortDir, loadPage]);
+  }, [page, pageSize, sortKey, sortDir, search, typeFilter, loadPage]);
 
   // 单个删除
   const del = useCallback(async (rel: string) => {
@@ -331,6 +386,13 @@ export function MediaInboxPanel() {
     });
   }, []);
 
+  // 类型筛选：点同类型取消，点其他切换（回第 1 页，清选择）
+  const toggleTypeFilter = useCallback((t: 'image' | 'text' | 'other') => {
+    setTypeFilter((prev) => (prev === t ? '' : t));
+    setSelected(new Set());
+    void loadPage(1);
+  }, [loadPage]);
+
   // 页码列表（首/尾 + 当前±1，移动端友好）
   const pageNums = useMemo(() => {
     const nums: number[] = [];
@@ -360,8 +422,32 @@ export function MediaInboxPanel() {
         </div>
       </div>
 
-      {/* 排序 + 页容量工具行 */}
+      {/* 搜索 + 类型筛选 + 排序 + 页容量工具行 */}
       <div className="mi-toolbar">
+        <div className="mi-search">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round">
+            <circle cx="11" cy="11" r="7" />
+            <path d="M21 21l-4.3-4.3" />
+          </svg>
+          <input
+            className="mi-search-input"
+            value={search}
+            placeholder="搜索文件名…"
+            onChange={(e) => {
+              const v = e.target.value;
+              setSearch(v);
+              setSelected(new Set());
+              clearTimeout((searchTimer.current ?? 0) as number);
+              searchTimer.current = window.setTimeout(() => { void loadPage(1); }, 280);
+            }}
+            disabled={loading || busy}
+          />
+        </div>
+        <div className="mi-type-filter">
+          <button className={`mi-chip ${typeFilter === 'image' ? 'on' : ''}`} onClick={() => toggleTypeFilter('image')} disabled={loading || busy}>图片</button>
+          <button className={`mi-chip ${typeFilter === 'text' ? 'on' : ''}`} onClick={() => toggleTypeFilter('text')} disabled={loading || busy}>文本</button>
+          <button className={`mi-chip ${typeFilter === 'other' ? 'on' : ''}`} onClick={() => toggleTypeFilter('other')} disabled={loading || busy}>其他</button>
+        </div>
         <div className="mi-sort">
           <button className={`mi-chip ${sortKey === 'mtime' ? 'on' : ''}`} onClick={() => toggleSort('mtime')}>
             时间{sortKey === 'mtime' ? (sortDir === 'asc' ? ' ↑' : ' ↓') : ''}
@@ -403,7 +489,7 @@ export function MediaInboxPanel() {
               </button>
               <button className="mi-card-main" onClick={() => void openPreview(f)}>
                 {isImage(f.name) ? (
-                  <img className="mi-thumb" src={`/api/media-inbox/file?thumb=1&path=${encodeURIComponent(f.rel)}`} alt={f.name} loading="lazy" />
+                  <ThumbImg rel={f.rel} name={f.name} />
                 ) : (
                   <span className="mi-icon"><TypeIcon name={f.name} /></span>
                 )}
