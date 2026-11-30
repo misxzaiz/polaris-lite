@@ -1,4 +1,4 @@
-/* pet-buddy：全局桌宠样式（禁 fixed——挂宿主 overlay root，由宿主提供定位上下文） */
+/* pet-buddy：全局桌宠样式（禁 fixed——overlay-global 容器由宿主 SlotLayout 提供定位上下文） */
 
 .pet-buddy {
   position: absolute;
@@ -46,12 +46,11 @@
   z-index: 5;
 }
 
-/* sprite：三层帧叠放，默认显示 f0，.hi 时跑三帧往返动画 */
+/* sprite：帧层叠放（opacity 由 JS 控制，引擎步进），呼吸为独立叠层 */
 .pet-sprite {
   position: relative;
   width: 96px;
   height: 96px;
-  animation: pet-breathe 3.2s ease-in-out infinite;
 }
 .pet-frame {
   position: absolute;
@@ -59,29 +58,15 @@
   background-size: contain;
   background-position: center;
   background-repeat: no-repeat;
-  opacity: 0;
+  transition: opacity 40ms linear;
 }
-.pet-frame.f0 { opacity: 1; }
-
-.pet-sprite.hi .pet-frame { animation: pet-hi 1.4s steps(1) infinite; }
-.pet-sprite.hi .pet-frame.f0 { animation-delay: 0s; }
-.pet-sprite.hi .pet-frame.f1 { animation-delay: 0s; }
-.pet-sprite.hi .pet-frame.f2 { animation-delay: 0s; }
-
-/* 帧序：f0(垂手) → f1(举手) → f2(挥动) → f1 往返。三层各用 opacity 关键帧错开 */
-@keyframes pet-hi {
-  0%, 100% { opacity: 0; }
-  25% { opacity: 0; }
-  50% { opacity: 0; }
-  75% { opacity: 0; }
+.pet-breathe {
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  animation: pet-breathe 3.2s ease-in-out infinite;
+  pointer-events: none;
 }
-.pet-sprite.hi .pet-frame.f0 { animation-name: pet-hi-f0; animation-duration: 1.4s; animation-iteration-count: infinite; animation-timing-function: steps(1); }
-.pet-sprite.hi .pet-frame.f1 { animation-name: pet-hi-f1; animation-duration: 1.4s; animation-iteration-count: infinite; animation-timing-function: steps(1); }
-.pet-sprite.hi .pet-frame.f2 { animation-name: pet-hi-f2; animation-duration: 1.4s; animation-iteration-count: infinite; animation-timing-function: steps(1); }
-@keyframes pet-hi-f0 { 0%, 100% { opacity: 1 } 25% { opacity: 0 } 50% { opacity: 0 } 75% { opacity: 0 } }
-@keyframes pet-hi-f1 { 0%, 100% { opacity: 0 } 25% { opacity: 1 } 50% { opacity: 0 } 75% { opacity: 1 } }
-@keyframes pet-hi-f2 { 0%, 100% { opacity: 0 } 25% { opacity: 0 } 50% { opacity: 1 } 75% { opacity: 0 } }
-
 @keyframes pet-breathe {
   0%, 100% { transform: scale(1); }
   50% { transform: scale(1.03); }
