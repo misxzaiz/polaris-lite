@@ -14,7 +14,7 @@
  * 但插件级常驻能力仍走 registry/grants 人工链，AI 不能自我提权。
  */
 import type { CapabilityHandler, LitePlugin, SlotHostApi } from '@sdk';
-import { AgentBashPanel } from './Panel';
+import { AgentBashPanel, setPanelApi } from './Panel';
 import './panel.css';
 
 export interface ToolDescriptor {
@@ -145,7 +145,10 @@ export const agentBashPlugin: LitePlugin = {
     id: 'agent-bash',
     name: 'Bash 工具',
     version: '0.1.0',
-    capabilities: [],
+    // 2026-11-30 修「面板永远配置加载中」：面板 Panel.tsx 经 api.dispatch 调自己的
+    // cap.tool.bash（getConfig/setMode/addPrefix/removePrefix），bus.assertAllowed 校验
+    // 的是调用方 manifest.capabilities——空数组=自己都无权调自己，dispatch 直接被拒。
+    capabilities: ['cap.tool.bash'],
     provides: ['cap.tool.bash'],
     events: ['tool-registered'],
     contributes: {
@@ -156,6 +159,9 @@ export const agentBashPlugin: LitePlugin = {
     },
   },
   setup(api: SlotHostApi) {
+    // 2026-11-30 修「面板永远配置加载中」：漏了这行——api 从未注入 Panel，refresh 里
+    // api 为 null，构建器判定其赋值链为死代码后把函数体一并消除（表现为永久加载中）。
+    setPanelApi(api);
     api.registerCapability.register('cap.tool.bash', createBashHandler());
     // 广播工具注册（loop 若已装配也能收到；主要发现路径是 loop 启动时主动拉取 describe）
     api.emit('tool-registered', { cap: 'cap.tool.bash', name: DESCRIPTOR.name });

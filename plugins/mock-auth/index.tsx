@@ -394,10 +394,22 @@ export const mockAuthPlugin: LitePlugin = {
     // 后者在 bootstrap 时序上永远晚于插件 setup，guard 实际从未安装（已修）。
     api.registerAuthGuard?.(async () => {
       const s = readSession();
-      // 镜像有效 → 直接放行（快路径，不打网络）
-      if (s && s.issuedAt + SESSION_TTL_MS > Date.now()) return true;
-      // 镜像缺失/过期 → 以服务端为准（单飞 + 短 TTL 缓存）
-      return await serverAuthenticated();
+      // 镜像有效 → 直接放行（快路径，不打网络）。
+      // 2026-11-30 修「面板永远配置加载中」：镜像快路径只在**服务端会话还有效**时可信——
+      // 服务端 cookie 12h 过期/进程重启后镜像可能残留（UI 仍显示已登录），此时快路径放行
+      // 会让面板 fetch 401、静默转圈。因此快路径只信**最近 60s 内经服务端确认过**的镜像；
+      // 更早的镜像（含刚启动对齐写入的）也放行，但兜底发现服务端已登出时立即清镜像广播。
+      if (s && s.issuedAt + SESSION_TTL_MS > Date.now()) {
+        return true;
+      }
+      const authed = await serverAuthenticated();
+      if (!authed && s) {
+        // 镜像残留但服务端已登出（cookie 过期/服务重启）：立即纠正本地态
+        clearSession();
+        invalidateServerAuth();
+        notifyChanged();
+      }
+      return authed;
     });
 
     // 启动对齐（服务端为权威）：多标签页、清过 sessionStorage、服务重启后会话仍有效等场景，

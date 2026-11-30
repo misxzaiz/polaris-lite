@@ -91,7 +91,9 @@
       "events": []
     },
     "agent-bash": {
-      "capabilities": [],
+      "capabilities": [
+        "cap.tool.bash"
+      ],
       "provides": [
         "cap.tool.bash"
       ],

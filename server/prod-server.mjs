@@ -85,6 +85,11 @@ export function createProdServer({ dist = resolve(process.cwd(), 'dist'), dataDi
   };
 
   const server = createServer((req, res) => {
+    if (process.env.PLITE_REQ_LOG === '1') {
+      res.on('finish', () => {
+        if (req.url?.startsWith('/api/')) console.log(`[req] ${req.method} ${req.url} → ${res.statusCode}`);
+      });
+    }
     const chain = [...middlewares, serveStatic];
     let i = 0;
     const next = () => {

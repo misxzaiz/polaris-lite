@@ -22,14 +22,24 @@ export function AgentBashPanel() {
   const [cfg, setCfg] = useState<ToolConfig | null>(null);
   const [prefix, setPrefix] = useState('');
   const [err, setErr] = useState('');
+  const [retryTick, setRetryTick] = useState(0);
 
   const refresh = async () => {
-    if (!api) return;
-    const res = await api.dispatch<{ config: ToolConfig | null }>({ target: 'cap.tool.bash', action: 'getConfig' });
-    setCfg(res.data?.config ?? null);
+    // 写法注意：早退守卫 + await 的组合会触发 esbuild 0.21 minify 的死代码消除 bug
+    // （return 后整段被吞掉，面板永远「配置加载中」）——用 if/else 包裹全程规避。2026-11-30。
+    if (api !== null && api !== undefined) {
+      const res = await api.dispatch({ target: 'cap.tool.bash', action: 'getConfig' } as { target: string; action: string });
+      const next = (res?.data as { config: ToolConfig | null } | undefined)?.config ?? null;
+      if (!next && !res?.ok) {
+        setErr('配置加载失败（登录态过期或服务端不可达）');
+      } else {
+        setErr('');
+        setCfg(next);
+      }
+    }
   };
 
-  useEffect(() => { void refresh(); }, []);
+  useEffect(() => { void refresh(); }, [retryTick]);
 
   const setMode = async (mode: ToolConfig['mode']) => {
     const res = await api?.dispatch({ target: 'cap.tool.bash', action: 'setMode', payload: { command: mode } });
@@ -54,6 +64,9 @@ export function AgentBashPanel() {
       <div className="cap-panel agent-bash" data-testid="agent-bash">
         <h3>Bash 工具</h3>
         <p className="ab-hint">{err || '配置加载中…（服务端 /api/tool/config 不可达时工具不可用）'}</p>
+        {err && (
+          <button className="ab-btn" onClick={() => { setErr(''); setRetryTick((t) => t + 1); }}>重试</button>
+        )}
       </div>
     );
   }
