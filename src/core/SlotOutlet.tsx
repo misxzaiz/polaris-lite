@@ -219,6 +219,7 @@ export function SlotOutlet({ slot }: { slot: SlotId }) {
       key: entryKey(e.pluginId, e.component),
       title: nameOf(e),
       pinned: pins.includes(entryKey(e.pluginId, e.component)),
+      addedAt: e.addedAt,
     })),
     activeKey: entryKey(ordered[activeIdx].pluginId, ordered[activeIdx].component),
     onSelect: select,

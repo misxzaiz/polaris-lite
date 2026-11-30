@@ -244,3 +244,30 @@
   .sc-menu-search { height: 40px; font-size: 14px; }
   .sc-wrap.sc-narrow .sc-refresh { width: 46px; }
 }
+
+/* ===== 新面板红点（2026-11-30）：带 addedAt 且未点开过的 tab 标「新」 =====
+ * 三处渲染点共用：桌面 tab / 窄屏 tab / ＋n 收纳菜单。
+ * 颜色一律走语义令牌（主题门禁：禁止硬编码色值）；不选中宿主类名（构建门禁），
+ * 激活态降饱和改由 data-active 属性传递（JSX 侧设置）。 */
+.sc-newdot {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  margin-left: 5px;
+  padding: 1px 5px;
+  border-radius: 8px;
+  background: var(--danger-soft);
+  color: var(--danger);
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1.3;
+  vertical-align: 1px;
+}
+.sc-newdot-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--danger);
+}
+.sc-newdot[data-active='true'] { opacity: 0.75; }
+.sc-menu-cell .sc-newdot { margin-left: 6px; }

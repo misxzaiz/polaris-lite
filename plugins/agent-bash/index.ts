@@ -149,8 +149,10 @@ export const agentBashPlugin: LitePlugin = {
     provides: ['cap.tool.bash'],
     events: ['tool-registered'],
     contributes: {
-      // title 是面板 tab 文本（四等分后每格约 74px，写全名「Bash 工具」会被截断）
-      slots: [{ slot: 'panel', component: 'AgentBashPanel', order: 3, title: 'Bash' }],
+      // title 是面板 tab 文本（四等分后每格约 74px，写全名会被截断）。
+      // 2026-11-30 改名「审批」：该面板管的是全局工具审批模式（agent-runner 三档裁决
+      // 对所有工具生效，配置落 tool-exec.json），不是 bash 专属——叫「Bash」会误导用户。
+      slots: [{ slot: 'panel', component: 'AgentBashPanel', order: 3, title: '审批' }],
     },
   },
   setup(api: SlotHostApi) {

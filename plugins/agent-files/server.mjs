@@ -414,7 +414,12 @@ export function createServerPart(options = {}) {
     if (typeof newString !== 'string') return { error: 'new_string required（删除内容请传空串）', code: 'BAD_REQUEST' };
     const expected = args.expected_replacements === undefined || args.expected_replacements === null
       ? null : Number(args.expected_replacements);
-    const matches = content.split(oldString).length - 1;
+    // CRLF/LF 兼容（2026-11-30）：仓库文件多为 CRLF，而模型发出的 old_string 是 LF，
+    // 严格按字节匹配会 0 命中（实测高发）。这里双侧归一化到 LF 做匹配计数与替换，
+    // 写回时按文件原行尾还原（沿用下方 detectLineEndings/applyLineEndings），语义不变、纯放宽匹配。
+    const normContent = content.replace(/\r\n/g, '\n');
+    const normOld = oldString.replace(/\r\n/g, '\n');
+    const matches = normContent.split(normOld).length - 1;
     if (matches === 0) {
       const hint = closestLineHint(content, oldString);
       return {
@@ -431,7 +436,8 @@ export function createServerPart(options = {}) {
     if (expected !== null && expected !== matches) {
       return { error: `old_string appears ${matches} times, but expected_replacements=${expected}`, code: 'COUNT_MISMATCH' };
     }
-    const updated = matches > 1 ? content.split(oldString).join(newString) : content.replace(oldString, newString);
+    const normNew = newString.replace(/\r\n/g, '\n');
+    const updated = matches > 1 ? normContent.split(normOld).join(normNew) : normContent.replace(normOld, normNew);
     const eol = detectLineEndings(content);
     const fixed = applyLineEndings(updated, eol);
     writeFileSync(real, fixed, 'utf8');

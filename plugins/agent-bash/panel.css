@@ -11,6 +11,9 @@
 .ab-hint { font-size: 11.5px; color: var(--text-dim); line-height: 1.6; margin: 6px 0; overflow-wrap: anywhere; }
 .ab-hint.ab-warn { color: var(--warn); background: var(--warn-soft); border-radius: var(--radius); padding: 6px 9px; }
 .ab-hint.ab-foot { margin-top: 12px; opacity: 0.85; }
+/* 全局生效说明横幅（2026-11-30 改名「审批」时加：用户此前误以为该面板只管 bash） */
+.ab-hint.ab-global { color: var(--accent); background: var(--accent-soft); border-radius: var(--radius); padding: 6px 9px; }
+.ab-hint.ab-global b { color: var(--accent); }
 
 .ab-modes { display: flex; flex-direction: column; gap: 6px; margin: 10px 0; }
 .ab-mode {

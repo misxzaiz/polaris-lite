@@ -20,6 +20,65 @@ import type { LitePlugin, SlotHostApi, TabChromeProps } from '@sdk';
 import { getIsNarrow, subscribeNarrow } from './narrowBridge';
 import './chrome.css';
 
+/**
+ * 新面板红点（2026-11-30）：带 addedAt 的面板且未点开过 → tab 出红点+「新」徽章。
+ * seen 态存服务端 cap.kv（命名空间 shell-chrome，key=panel-seen，value=面板id→时间戳）：
+ * 换设备/清缓存不丢，手机点开后电脑端红点同步消失。
+ * 这里用模块级外置存储而非组件 useState：它是服务端事实的本地镜像（跨会话持续），
+ * 不是 UI 表现态；组件每次挂载从它同步。组件纪律（零自持持久状态）不破。
+ */
+const SEEN_NS = 'shell-chrome';
+const SEEN_KEY = 'panel-seen';
+const seenStore = new Map<string, number>();
+let seenLoaded = false;
+/** 宿主 api 引用（setup 时存下，供 SlotTabChrome 调 cap.kv） */
+const hostApiRef: { current: SlotHostApi | null } = { current: null };
+
+/** 拉取 seen（kv get）；失败静默降级——红点只是提示涵义，不因 kv 不可用影响 tab 可用性 */
+async function loadSeen(api: SlotHostApi): Promise<void> {
+  try {
+    const res = await api.dispatch<{ value?: Record<string, number> | null }>({
+      target: 'cap.kv',
+      action: 'get',
+      payload: { namespace: SEEN_NS, key: SEEN_KEY },
+    });
+    const val = res?.data?.value ?? null;
+    if (val && typeof val === 'object') {
+      for (const [k, ts] of Object.entries(val)) if (typeof ts === 'number') seenStore.set(k, ts);
+    }
+  } catch { /* kv 不可用：降级为会话内提示 */ }
+  seenLoaded = true;
+}
+
+/** 点开面板时记 seen（乐观本地先行，kv set 后台） */
+async function markSeen(api: SlotHostApi, panelId: string): Promise<void> {
+  if (seenStore.has(panelId)) return;
+  seenStore.set(panelId, Date.now());
+  const snapshot: Record<string, number> = {};
+  for (const [k, ts] of seenStore) snapshot[k] = ts;
+  try {
+    await api.dispatch({
+      target: 'cap.kv',
+      action: 'set',
+      payload: { namespace: SEEN_NS, key: SEEN_KEY, value: snapshot },
+    });
+  } catch { /* 写失败：本地已记，下次连上再写 */ }
+}
+
+/**
+ * 红点装饰：tab 文本 + 可选红点/「新」徽章。
+ * 三处渲染点共用（桌面 tab / 窄屏 tab / ＋n 收纳菜单）。
+ */
+function TabDot({ tab, active }: { tab: TabChromeProps['tabs'][number]; active?: boolean }): React.ReactNode {
+  if (!tab.addedAt || seenStore.has(tab.key)) return null;
+  return (
+    <span className="sc-newdot" data-active={active ? 'true' : undefined} aria-hidden="true">
+      <span className="sc-newdot-dot" />
+      新
+    </span>
+  );
+}
+
 /** ⟳ 刷新图标（SVG 替代文本字形：390px 视口下字形渲染偏小且基线不稳） */
 function RefreshIcon() {
   return (
@@ -37,6 +96,21 @@ function RefreshIcon() {
 
 /** tab 条 chrome 主组件：签名严格对齐 @sdk 的 TabChromeProps */
 export function SlotTabChrome({ slot, tabs, activeKey, onSelect, onRefresh }: TabChromeProps) {
+  // 红点 seen 同步：每个组件实例挂载时拉一次 kv（已加载则跳过），
+  // 加载完成后 bump 一轮重渲染让红点消失/出现。
+  const [, bumpSeenTick] = useState(0);
+  useEffect(() => {
+    if (seenLoaded || !hostApiRef.current) return;
+    let alive = true;
+    void loadSeen(hostApiRef.current).then(() => { if (alive) bumpSeenTick((n) => n + 1); });
+    return () => { alive = false; };
+  }, []);
+  /** 选中带 addedAt 的 tab 时顺手记 seen（红点消失，cap.kv 跨设备同步） */
+  const selectWithSeen = (key: string): void => {
+    const tab = tabs.find((t) => t.key === key);
+    if (tab?.addedAt && hostApiRef.current && !seenStore.has(key)) void markSeen(hostApiRef.current, key);
+    onSelect(key);
+  };
   const [focusIdx, setFocusIdx] = useState(() => Math.max(0, tabs.findIndex((t) => t.key === activeKey)));
   const [menuOpen, setMenuOpen] = useState(false);
   const [query, setQuery] = useState('');
@@ -220,12 +294,13 @@ export function SlotTabChrome({ slot, tabs, activeKey, onSelect, onRefresh }: Ta
           key={t.key}
           title={t.title}
           onClick={() => {
-            onSelect(t.key);
+            selectWithSeen(t.key);
             setMenuOpen(false);
             setQuery('');
           }}
         >
           {t.title}
+          <TabDot tab={t} />
         </button>
       ))}
     </div>
@@ -261,9 +336,10 @@ export function SlotTabChrome({ slot, tabs, activeKey, onSelect, onRefresh }: Ta
               className={`slot-tab sc-tab ${t.key === activeKey ? 'active' : ''} ${t.pinned ? 'sc-pinned' : ''}`}
               title={t.title}
               style={i >= narrowVis ? { display: 'none' } : undefined}
-              onClick={() => onSelect(t.key)}
+              onClick={() => selectWithSeen(t.key)}
             >
               {t.title}
+              <TabDot tab={t} active={t.key === activeKey} />
             </button>
           ))}
         </div>
@@ -329,9 +405,10 @@ export function SlotTabChrome({ slot, tabs, activeKey, onSelect, onRefresh }: Ta
             tabIndex={i === focusIdx ? 0 : -1}
             className={`slot-tab sc-tab ${t.key === activeKey ? 'active' : ''} ${t.pinned ? 'sc-pinned' : ''}`}
             title={t.title}
-            onClick={() => onSelect(t.key)}
+            onClick={() => selectWithSeen(t.key)}
           >
             {t.title}
+            <TabDot tab={t} active={t.key === activeKey} />
           </button>
         ))}
       </div>
@@ -367,7 +444,7 @@ export const shellChromePlugin: LitePlugin = {
     id: 'shell-chrome',
     name: 'Shell Chrome',
     version: '0.1.0',
-    capabilities: [],
+    capabilities: ['cap.kv'],
     provides: [],
     events: [],
     contributes: {
@@ -375,8 +452,10 @@ export const shellChromePlugin: LitePlugin = {
       containers: [{ container: 'slot-tabs', component: 'SlotTabChrome', order: 1 }],
     },
   },
-  setup(_api: SlotHostApi) {
-    /* chrome 组件经 manifest containers 声明即可,无运行时 setup 逻辑 */
+  setup(api: SlotHostApi) {
+    /* chrome 组件经 manifest containers 声明即可。setup 存下 api 引用，
+     * 供 SlotTabChrome 调 cap.kv 读写红点 seen 态（跨设备同步）。 */
+    hostApiRef.current = api;
   },
 };
 

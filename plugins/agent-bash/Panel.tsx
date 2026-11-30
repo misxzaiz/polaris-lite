@@ -60,9 +60,9 @@ export function AgentBashPanel() {
 
   return (
     <div className="cap-panel agent-bash" data-testid="agent-bash">
-      <h3>Bash 工具</h3>
+      <h3>工具审批</h3>
       {cfg.hardOff && <p className="ab-hint ab-warn">已被环境变量 PLITE_TOOL_EXEC=0 整体禁用（公网部署形态）。</p>}
-      <p className="ab-hint">AI 可用 bash 读写文件、跑脚本、装依赖——衍生一切一次性能力。审批模式由服务端强制裁决。</p>
+      <p className="ab-hint ab-global">此设置对 AI 的<b>全部工具</b>生效（bash、文件写入、浏览器、渲染…30+ 个），不只是 bash。</p>
       <div className="ab-modes">
         {(['confirm', 'allowlist', 'yolo'] as const).map((m) => (
           <label key={m} className={`ab-mode ${cfg.mode === m ? 'active' : ''}`}>
@@ -74,7 +74,7 @@ export function AgentBashPanel() {
       </div>
       {cfg.mode !== 'yolo' && (
         <>
-          <label className="ab-label">前缀白名单（allowlist 模式自动放行；confirm 模式「总是允许」也会追加到这里）</label>
+          <label className="ab-label">前缀白名单（allowlist 模式自动放行；confirm 模式「总是允许」也会追加到这里；对全部工具的审批键生效）</label>
           <div className="ab-addrow">
             <input value={prefix} onChange={(e) => setPrefix(e.target.value)} placeholder="如: node, git status, ls" />
             <button className="ab-btn" onClick={() => void addPrefix()} disabled={!prefix.trim()}>添加</button>

@@ -90,6 +90,13 @@ export interface SlotDescriptor {
    * （mock-auth 既提供登录页，也提供登录后的账号面板），单一插件名无法同时命名它们。
    */
   title?: string;
+  /**
+   * 面板「上新」日期戳（YYYY-MM-DD，构建期由 build-plugins 的 writePanelIndex
+   * 与上一版 panels.json diff 自动打上；老面板无此字段）。
+   * 运行时消费方：SlotOutlet 组装 TabChromeProps 透传，shell-chrome 的 tab 条
+   * 据此渲染红点+「新」徽章（seen 态存 cap.kv 跨设备同步）。
+   */
+  addedAt?: string;
 }
 
 /**
@@ -123,7 +130,7 @@ export interface ViewDescriptor {
  */
 export interface TabChromeProps {
   /** 有序条目（已按用户顺序+置顶排好） */
-  tabs: { key: string; title: string; pinned: boolean }[];
+  tabs: { key: string; title: string; pinned: boolean; addedAt?: string }[];
   /** 激活条目 key */
   activeKey: string;
   /** 选择（点击/键盘/菜单统一入口） */

@@ -842,25 +842,42 @@ function writeRegistry(entries) {
  */
 function writePanelIndex(manifests) {
   const enabledNow = (p) => p.enabled !== false && EXISTING_ENABLED.get(p.id) !== false;
+  const file = resolve(hostPublic, 'panels.json');
+  // 与上一版 diff 打 addedAt（新面板红点机制 2026-11-30）：上次索引里没有的面板视为「新面板」，打当天日期戳。
+  // 运行时（shell-chrome tab 条）用它渲染红点+「新」徽章，用户点开一次（seen 落 cap.kv 跨设备同步）后消失。
+  // 首次构建（无旧索引）不补打——避免机制上线时全部面板标红造成误报。
+  let prevPanels = [];
+  try {
+    const prev = JSON.parse(readFileSync(file, 'utf8'));
+    if (Array.isArray(prev?.panels)) prevPanels = prev.panels;
+  } catch { /* 首次构建或索引损坏：按无旧版处理 */ }
+  const prevIds = new Set(prevPanels.map((x) => x.id));
+  const prevAt = new Map(prevPanels.filter((x) => x.addedAt).map((x) => [x.id, x.addedAt]));
+  const today = new Date().toISOString().slice(0, 10);
   const panels = [];
   for (const p of plugins) {
     if (!enabledNow(p)) continue;
     for (const s of manifests.get(p.id).slots) {
       if (s.slot !== 'panel' || !s.component) continue;
-      panels.push({
-        id: `${p.id}.${s.component}`,
+      const id = `${p.id}.${s.component}`;
+      const entry = {
+        id,
         pluginId: p.id,
         component: s.component,
         title: s.title ?? p.id,
         order: s.order ?? 0,
-      });
+      };
+      // addedAt 一旦打过就沿用旧值（改名/重建不重置红点）；全新面板才打今天。
+      if (!prevIds.has(id)) entry.addedAt = prevAt.get(id) ?? today;
+      else if (prevAt.has(id)) entry.addedAt = prevAt.get(id);
+      panels.push(entry);
     }
   }
   panels.sort((a, b) => a.order - b.order);
-  const file = resolve(hostPublic, 'panels.json');
   writeFileSync(file, `${JSON.stringify({ panels }, null, 2)}
 `);
-  ok(`panels.json（${panels.length} 个面板）已生成`);
+  const nNew = prevIds.size === 0 ? 0 : panels.filter((x) => !prevIds.has(x.id)).length;
+  ok(`panels.json（${panels.length} 个面板${nNew ? `，${nNew} 个新增标 addedAt` : ''}）已生成`);
 }
 
 // ============================================================================
