@@ -74,9 +74,8 @@ export function useFrames(charId: string, count: number): string[] {
   return frames;
 }
 
-/** 兼容旧引用：未知形象回退空帧（由调用方按动态帧数组渲染） */
-export function framesOf(petId: string): string[] {
-  // 旧代码用 framesOf(inst.id) 拿静态帧；现在改由调用方用 useFrames + count 动态加载。
-  // 保留签名兼容，返回空（调用方接管）。
+/** 兼容旧引用：未知形象回退空帧（由调用方按动态帧数组渲染）。
+ *  已由 useFrames 取代；保留签名兼容返回空（调用方接管）。 */
+export function framesOf(_petId: string): string[] {
   return [];
 }

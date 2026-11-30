@@ -26,10 +26,10 @@ export const FALLBACK_CHARS: PetCharacter[] = [
   { id: 'jianwan', name: '见晚', builtin: true, frames: [] },
 ];
 
-/** 拉取形象列表（失败回退内置兜底，保证面板永远能列出双子） */
-export async function fetchCharacters(api: unknown): Promise<PetCharacter[]> {
-  // 用宿主 api dispatch 调自有端点？——宿主 dispatch 只支持 cap.kv 等 target。
-  // 形象资产走自有 HTTP 端点，客户端用 fetch 直连（同源，cookie 自动带）。
+/** 拉取形象列表（失败回退内置兜底，保证面板永远能列出双子）。
+ *  形象资产走自有 HTTP 端点，客户端用 fetch 直连（同源，cookie 自动带）。
+ *  api 参数保留以兼容调用方签名（未用）；实际走同源 fetch。 */
+export async function fetchCharacters(_api: unknown): Promise<PetCharacter[]> {
   try {
     const r = await fetch('/api/pet-buddy/characters', { credentials: 'same-origin' });
     if (r.ok) {
