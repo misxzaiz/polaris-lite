@@ -27,10 +27,18 @@ import { chatAvailable } from './petChat';
 import './pet.css';
 
 /* ---------------- sprite 帧（构建期内联 base64，产物自足） ---------------- */
-import frame0 from './frames/hi-0.png';
-import frame1 from './frames/hi-1.png';
-import frame2 from './frames/hi-2.png';
-const FRAMES = [frame0, frame1, frame2];
+import hi0 from './frames/hi-0.png';
+import hi1 from './frames/hi-1.png';
+import hi2 from './frames/hi-2.png';
+import jw0 from './frames/jianwan-0.png';
+import jw1 from './frames/jianwan-1.png';
+import jw2 from './frames/jianwan-2.png';
+/** 按 petId 选帧集：见夏=披外套 JK 酷飒版 / 见晚=披毛绒外套白金格纹妹妹版 */
+const FRAME_SETS: Record<string, string[]> = {
+  jianxia: [hi0, hi1, hi2],
+  jianwan: [jw0, jw1, jw2],
+};
+const framesOf = (petId: string): string[] => FRAME_SETS[petId] ?? FRAME_SETS.jianxia;
 
 const KV_NS = 'pet-buddy';
 const KV_KEY_STATE = 'state';
@@ -79,11 +87,11 @@ const clamp = (v: number, lo: number, hi: number): number => Math.min(hi, Math.m
 
 /* ---------------- 桌宠组件 ---------------- */
 
-function PetSprite({ frameIdx, size }: { frameIdx: number; size: number }): JSX.Element {
+function PetSprite({ frameIdx, size, frames }: { frameIdx: number; size: number; frames: string[] }): JSX.Element {
   return (
     <div className="pet-sprite" style={{ width: size, height: size }}>
       {/* 无白圈：透明帧直接透在内容上；CSS drop-shadow 保辨识 */}
-      {FRAMES.map((f, i) => (
+      {frames.map((f, i) => (
         <div
           key={i}
           className="pet-frame"
@@ -161,7 +169,7 @@ function PetBuddy(): JSX.Element {
     const act = actions.find((a) => a.id === id) ?? actions.find((a) => a.trigger === 'manual');
     if (!act) return;
     cancelRef.current?.();
-    cancelRef.current = playAction(act, FRAMES.length - 1, setFrameIdx);
+    cancelRef.current = playAction(act, framesOf(cfg.petId).length - 1, setFrameIdx);
   };
   // 组件卸载取消动画
   useEffect(() => () => { cancelRef.current?.(); }, []);
@@ -170,16 +178,23 @@ function PetBuddy(): JSX.Element {
   // 保证面板开关一开就有效果。拖拽中/隐藏/后台跳过，避免打扰。
   useEffect(() => {
     const onChatDone = (): void => {
-      if (!cfg.autoReact || !cfg.shown || drag.current) return;
+      // 对话气泡打开时不挥手：边聊边挥手是打扰，关掉气泡后回复结束才回应
+      if (chatOpen || !cfg.autoReact || !cfg.shown || drag.current) return;
       if (document.visibilityState !== 'visible') return;
       const act = actions.find((a) => a.trigger === 'auto') ?? actions.find((a) => a.id === 'hi');
       if (!act) return;
       cancelRef.current?.();
-      cancelRef.current = playAction(act, FRAMES.length - 1, setFrameIdx);
+      cancelRef.current = playAction(act, framesOf(cfg.petId).length - 1, setFrameIdx);
     };
     autoHandlers.add(onChatDone);
     return () => { autoHandlers.delete(onChatDone); };
-  }, [cfg.autoReact, cfg.shown, actions]);
+  }, [cfg.autoReact, cfg.shown, actions, chatOpen, cfg.petId]);
+
+  // 切换形象：停掉当前动作、帧归位，避免新形象停在上一个形象的挥手帧
+  useEffect(() => {
+    cancelRef.current?.();
+    setFrameIdx(0);
+  }, [cfg.petId]);
 
   const toggleHi = (): void => play('hi');
 
@@ -285,7 +300,7 @@ function PetBuddy(): JSX.Element {
           onPointerUp={endDrag}
           onClick={() => { if (justDragged.current) { justDragged.current = false; return; } setMenuOpen(false); toggleHi(); }}
         >
-          <PetSprite frameIdx={frameIdx} size={size} />
+          <PetSprite frameIdx={frameIdx} size={size} frames={framesOf(cfg.petId)} />
         </div>
       </div>
       {chatOpen && (
