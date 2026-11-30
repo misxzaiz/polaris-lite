@@ -1,5 +1,5 @@
 /**
- * PetSettingsPanel：桌宠管理面板（形象大小 / 随机游走 / 显隐 / 归位）。
+ * PetSettingsPanel：桌宠管理面板（形象大小 / 随机游走 / 显隐 / 对话后回应 / 动作列表 / 归位）。
  *
  * 与桌宠 overlay 共用 store.ts 的 apiRef（setup 里 setPetApi 注入），
  * 配置落 cap.kv 跨设备同步、进程内订阅即时通知桌宠重渲染。
@@ -7,8 +7,9 @@
  * 图标用 SVG 细线（项目纪律：不用 emoji/符号字符）。
  */
 import { useEffect, useState } from 'react';
+import { fetchActions, type PetAction } from './actions';
 import {
-  DEFAULT_CONFIG, loadConfig, saveConfig, resetPosition, type PetConfig,
+  DEFAULT_CONFIG, getPetApi, loadConfig, saveConfig, resetPosition, type PetConfig,
 } from './store';
 import './panel.css';
 
@@ -28,9 +29,11 @@ function PetIcon() {
 export function PetSettingsPanel() {
   const [cfg, setCfg] = useState<PetConfig>({ ...DEFAULT_CONFIG });
   const [loaded, setLoaded] = useState(false);
+  const [actions, setActions] = useState<PetAction[]>([]);
 
   useEffect(() => {
     void loadConfig().then((c) => { setCfg(c); setLoaded(true); });
+    void fetchActions(getPetApi()).then(setActions);
   }, []);
 
   const patch = (next: Partial<PetConfig>): void => {
@@ -85,6 +88,35 @@ export function PetSettingsPanel() {
         <span className="pet-switch" aria-hidden="true" />
       </label>
 
+      <label className="pet-toggle-row">
+        <span className="pet-toggle-label">对话后自动回应</span>
+        <input
+          type="checkbox"
+          checked={cfg.autoReact}
+          onChange={(e) => patch({ autoReact: e.target.checked })}
+        />
+        <span className="pet-switch" aria-hidden="true" />
+      </label>
+
+      <div className="pet-field">
+        <div className="pet-field-head">
+          <span>已注册动作</span>
+          <span className="pet-field-val">{actions.length} 个</span>
+        </div>
+        {actions.length ? (
+          <ul className="pet-action-list">
+            {actions.map((a) => (
+              <li key={a.id}>
+                <span className="pet-action-name">{a.name}</span>
+                <span className="pet-action-tag">{a.trigger === 'auto' ? '自动' : '点击'}</span>
+              </li>
+            ))}
+          </ul>
+        ) : (
+          <div className="pet-panel-hint">暂无动作（点小人打招呼）</div>
+        )}
+      </div>
+
       <button className="pet-reset-btn" type="button" onClick={resetPosition}>
         <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
           <path d="M3 12a9 9 0 1 0 2.6-6.4L3 8" />
@@ -93,7 +125,7 @@ export function PetSettingsPanel() {
         归位
       </button>
 
-      <p className="pet-panel-foot">拖动小人换位置 · 点她打招呼 · 设置自动保存</p>
+      <p className="pet-panel-foot">拖动小人换位置 · 点她打招呼 · AI 回复结束自动回应 · 设置自动保存</p>
     </div>
   );
 }

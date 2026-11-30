@@ -525,7 +525,10 @@
         "cap.kv"
       ],
       "provides": [],
-      "events": []
+      "events": [
+        "user.prompt",
+        "cap.ai.chat:event"
+      ]
     }
   }
 }

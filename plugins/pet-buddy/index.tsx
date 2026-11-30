@@ -6,9 +6,11 @@
  * - 形象=见夏「披外套JK酷飒版」设定卡 sprite（3 帧打招呼，pet-sprite skill 管线产物）
  * - 动作系统（actions.ts）：动作=声明式脚本（帧序列+间隔+循环+触发方式），
  *   AI 经 pet_action 工具注册新动作（kv 动作表 30s 轮询同步），客户端引擎按脚本播放
- * - 管理面板（Panel.tsx + store.ts）：形象大小 / 随机游走 / 显隐 / 归位，cap.kv 跨设备同步
- * - MVP 行为：待机呼吸 + 点击播放 manual 动作（默认 hi）+ 拖拽移动 + 随机游走 + 收纳到边缘
+ * - 管理面板（Panel.tsx + store.ts）：形象大小 / 随机游走 / 显隐 / 对话后回应 / 动作列表 / 归位，cap.kv 跨设备同步
+ * - MVP 行为：待机呼吸（帧层动画）+ 点击播 manual 动作 + 对话结束自动播 auto 动作
+ *   + 拖拽移动 + 随机游走 + 收纳到边缘
  * - 无白圈：两屏统一走透明帧 PetSprite + drop-shadow；窄屏按 0.6 缩放悬浮，不套白底卡片
+ * - auto 触发：setup 订阅 cap.ai.chat:event，message.done 时通知组件播 auto 动作（开关走面板）
  * - 位置/开关持久化走 cap.kv（namespace pet-buddy）
  */
 import { useEffect, useRef, useState } from 'react';
@@ -35,6 +37,10 @@ interface PetPos { x: number; y: number }
 
 /** 宿主 api 引用（setup 注入；agent-bash 教训：漏注入=死代码消除） */
 const hostApiRef: { current: SlotHostApi | null } = { current: null };
+
+/** auto 触发订阅：setup 里一次 api.listen，组件按需注册处理器（卸载即清，防重复触发） */
+type AutoHandler = () => void;
+const autoHandlers = new Set<AutoHandler>();
 
 /** dispatch 的窄类型视图（只用到的面） */
 type Dispatcher = <T = unknown>(req: Record<string, unknown>) => Promise<{ data?: T }>;
@@ -82,8 +88,6 @@ function PetSprite({ frameIdx, size }: { frameIdx: number; size: number }): JSX.
           style={{ backgroundImage: `url(${f})`, opacity: i === frameIdx ? 1 : 0 }}
         />
       ))}
-      {/* 呼吸叠层：帧上面盖一层 scale 动画（待机感） */}
-      <div className="pet-breathe" />
     </div>
   );
 }
@@ -147,7 +151,7 @@ function PetBuddy(): JSX.Element {
     return () => { stopped = true; if (timer) clearTimeout(timer); };
   }, [cfg.walk]);
 
-  // 播放动作（manual 入口：点击；auto 入口：后续事件广播接这里）
+  // 播放动作：manual=点击；auto=对话结束事件（动作表由 kv 驱动，30s 轮询感知 AI 注册）
   const play = (id: string): void => {
     const act = actions.find((a) => a.id === id) ?? actions.find((a) => a.trigger === 'manual');
     if (!act) return;
@@ -156,6 +160,21 @@ function PetBuddy(): JSX.Element {
   };
   // 组件卸载取消动画
   useEffect(() => () => { cancelRef.current?.(); }, []);
+
+  // auto 触发：setup 转发 message.done → 播 trigger:'auto' 动作；没有则回退 hi，
+  // 保证面板开关一开就有效果。拖拽中/隐藏/后台跳过，避免打扰。
+  useEffect(() => {
+    const onChatDone = (): void => {
+      if (!cfg.autoReact || !cfg.shown || drag.current) return;
+      if (document.visibilityState !== 'visible') return;
+      const act = actions.find((a) => a.trigger === 'auto') ?? actions.find((a) => a.id === 'hi');
+      if (!act) return;
+      cancelRef.current?.();
+      cancelRef.current = playAction(act, FRAMES.length - 1, setFrameIdx);
+    };
+    autoHandlers.add(onChatDone);
+    return () => { autoHandlers.delete(onChatDone); };
+  }, [cfg.autoReact, cfg.shown, actions]);
 
   const toggleHi = (): void => play('hi');
 
@@ -224,8 +243,13 @@ function PetBuddy(): JSX.Element {
       <button
         className="pet-fold"
         onClick={() => { void saveConfig({ ...cfg, shown: false }); }}
-        aria-label="收起"
-      >－</button>
+        aria-label="收起桌宠"
+        title="收起桌宠"
+      >
+        <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+          <path d="M6 9l6 6 6-6" />
+        </svg>
+      </button>
     </div>
   );
 }
@@ -239,7 +263,7 @@ export const petBuddyPlugin: LitePlugin = {
     version: '0.4.0',
     capabilities: ['cap.kv'],
     provides: [],
-    events: [],
+    events: ['cap.ai.chat:event'],
     contributes: {
       // 桌宠以 overlay 挂件身份常驻：经 containers 契约贡献 overlay 容器组件，
       // 宿主 SlotLayout 若无此容器则静默不渲染（不破可用性）。
@@ -251,6 +275,13 @@ export const petBuddyPlugin: LitePlugin = {
   setup(api: SlotHostApi) {
     hostApiRef.current = api;
     setPetApi(api);
+    // 对话结束自动触发：与 app-updater 同一 envelope（{source, kind, payload}，
+    // 无 source 不认），只认 message.done；stream.error 不触发（避免半截回复误触发）。
+    api.listen('cap.ai.chat:event', (raw) => {
+      const env = raw as { source?: string; kind?: string } | null;
+      if (!env?.source || env.kind !== 'message.done') return;
+      autoHandlers.forEach((fn) => fn());
+    });
   },
 };
 

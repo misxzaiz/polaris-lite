@@ -23,16 +23,28 @@
 }
 .pet-grab:active { cursor: grabbing; transform: scale(1.06); }
 
+/* 收起键：默认隐身，hover（桌面）/常驻低透明（手机）才浮现；
+   深色半透明圆底 + var(--accent) 细描边，呼应披外套 JK 黑金调性，不贴白膏药 */
 .pet-fold {
-  border: 1px solid rgba(0, 0, 0, 0.08);
-  background: rgba(255, 255, 255, 0.85);
-  color: #9a938c;
-  border-radius: 10px;
-  font-size: 10px;
-  line-height: 1;
-  padding: 2px 7px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 1px solid var(--accent);
+  border-radius: 50%;
+  background: rgba(0, 0, 0, 0.34);
+  color: var(--accent);
+  opacity: 0;
   cursor: pointer;
+  backdrop-filter: blur(4px);
+  transition: opacity 0.18s ease, transform 0.15s ease;
 }
+.pet-buddy:hover .pet-fold,
+.pet-fold:focus-visible { opacity: 0.9; }
+.pet-narrow .pet-fold { opacity: 0.5; }
+.pet-fold:active { transform: scale(0.9); }
 
 .pet-dock {
   position: absolute;
@@ -49,11 +61,15 @@
   z-index: 5;
 }
 
-/* sprite：帧层叠放（opacity 由 JS 控制，引擎步进），呼吸为独立叠层 */
+/* sprite：帧层叠放（opacity 由 JS 控制，引擎步进）。
+   呼吸动画挂在容器本身（不是空叠层）：切帧只改子层 opacity，动画不重置；
+   transform-origin 设在脚底，人物像站着起伏而不是整块飘。 */
 .pet-sprite {
   position: relative;
   width: 96px;
   height: 96px;
+  animation: pet-breathe 3.2s ease-in-out infinite;
+  transform-origin: center bottom;
 }
 /* 去白圈（2026-11-30）：帧为透明底 PNG，直接透在内容上。
    drop-shadow 只作用于非透明像素，给深格纹人物一圈极淡描边保辨识，不产生方块底 */
@@ -67,16 +83,9 @@
   z-index: 1;
   filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.32));
 }
-.pet-breathe {
-  position: absolute;
-  inset: 0;
-  border-radius: 50%;
-  animation: pet-breathe 3.2s ease-in-out infinite;
-  pointer-events: none;
-}
 @keyframes pet-breathe {
   0%, 100% { transform: scale(1); }
-  50% { transform: scale(1.03); }
+  50% { transform: scale(1.035); }
 }
 
 /* 窄屏：与桌面共用 .pet-buddy（透明帧，无白圈），仅按 NARROW_SCALE 缩小尺寸。

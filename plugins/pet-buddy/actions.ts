@@ -5,7 +5,8 @@
  * AI 经 pet_action 工具注册/更新）。客户端职责：
  * - 拉取动作表（cap.kv pet-buddy/actions，30s 轮询感知 AI 注册的新动作）
  * - 按脚本驱动 sprite：frames 帧序列 × interval 帧间隔 × repeat 循环
- * - manual 触发源：点击小人；auto 触发源：后续事件广播（行情提醒/对话结束）
+ * - manual 触发源：点击小人；auto 触发源：对话结束事件（cap.ai.chat:event message.done，
+ *   setup 订阅后转发，面板可关）
  *
  * MVP sprite 帧固定 3 帧（0 垂手 1 举手 2 挥动），frames 引用这些序号；
  * AI 注册引用不存在帧位时引擎夹到最大帧（不崩，静默降级）。
@@ -22,7 +23,6 @@ export interface PetAction {
 
 export const DEFAULT_ACTIONS: PetAction[] = [
   { id: 'hi', name: '打招呼', frames: [0, 1, 2, 1], interval: 350, repeat: 3, trigger: 'manual' },
-  { id: 'idle-breathe', name: '待机呼吸', frames: [0], interval: 0, repeat: 0, trigger: 'auto' },
 ];
 
 /** 拉取动作表（失败回退默认） */

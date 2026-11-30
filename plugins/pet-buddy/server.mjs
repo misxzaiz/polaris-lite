@@ -20,7 +20,6 @@ export function createServerPart(options = {}) {
 
   const DEFAULT_ACTIONS = [
     { id: 'hi', name: '打招呼', frames: [0, 1, 2, 1], interval: 350, repeat: 3, trigger: 'manual' },
-    { id: 'idle-breathe', name: '待机呼吸', frames: [0], interval: 0, repeat: 0, trigger: 'auto' },
   ];
 
   function listActions() {

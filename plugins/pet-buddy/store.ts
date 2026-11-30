@@ -19,12 +19,15 @@ export interface PetConfig {
   walk: boolean;
   /** 是否显示桌宠（默认开） */
   shown: boolean;
+  /** 对话结束后自动播动作（默认开；无 auto 动作时回退 hi） */
+  autoReact: boolean;
 }
 
 export const DEFAULT_CONFIG: PetConfig = {
   size: 96,
   walk: true,
   shown: true,
+  autoReact: true,
 };
 
 const KV_NS = 'pet-buddy';
@@ -37,6 +40,10 @@ export const NARROW_SCALE = 0.6;
 const apiRef: { current: SlotHostApi | null } = { current: null };
 export function setPetApi(api: SlotHostApi | null): void {
   apiRef.current = api;
+}
+/** 面板只读动作表时取 api（setup 注入后可用） */
+export function getPetApi(): SlotHostApi | null {
+  return apiRef.current;
 }
 
 /** dispatch 的窄类型视图（与 index/actions 一致，避免裸 Function 断言） */
@@ -56,6 +63,7 @@ function sanitize(v: unknown): PetConfig | null {
       ? clamp(Math.round(o.size), 48, 200) : DEFAULT_CONFIG.size,
     walk: typeof o.walk === 'boolean' ? o.walk : DEFAULT_CONFIG.walk,
     shown: typeof o.shown === 'boolean' ? o.shown : DEFAULT_CONFIG.shown,
+    autoReact: typeof o.autoReact === 'boolean' ? o.autoReact : DEFAULT_CONFIG.autoReact,
   };
 }
 
