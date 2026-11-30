@@ -76,9 +76,6 @@ export interface AuthLogoutResult {
   ok: true;
 }
 
-/** 面板分类（全局面板 tab 分组用；缺省按插件 id 兜底归类） */
-export type PanelCategory = 'core' | 'tools' | 'dev' | 'ops';
-
 /** 槽位贡献描述：插件声明自己要填哪个槽 */
 export interface SlotDescriptor {
   slot: SlotId;
@@ -100,11 +97,6 @@ export interface SlotDescriptor {
    * 据此渲染红点+「新」徽章（seen 态存 cap.kv 跨设备同步）。
    */
   addedAt?: string;
-  /**
-   * 面板分类（可选）：shell-chrome 的分组切换条据此过滤。
-   * 未声明时宿主按插件 id 查默认归类（src/core/panelCategory.ts），不会丢面板。
-   */
-  category?: PanelCategory;
 }
 
 /**
@@ -138,7 +130,7 @@ export interface ViewDescriptor {
  */
 export interface TabChromeProps {
   /** 有序条目（已按用户顺序+置顶排好） */
-  tabs: { key: string; title: string; pinned: boolean; addedAt?: string; category?: PanelCategory }[];
+  tabs: { key: string; title: string; pinned: boolean; addedAt?: string }[];
   /** 激活条目 key */
   activeKey: string;
   /** 选择（点击/键盘/菜单统一入口） */

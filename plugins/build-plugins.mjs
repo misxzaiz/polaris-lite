@@ -249,7 +249,7 @@ function readSlotContributions(literal, pluginId) {
         const m = new RegExp(`\\b${field}\\s*:\\s*(-?\\d+(?:\\.\\d+)?)`).exec(body);
         return m ? Number(m[1]) : undefined;
       };
-      items.push({ slot: str('slot'), component: str('component'), order: num('order'), title: str('title'), category: str('category') });
+      items.push({ slot: str('slot'), component: str('component'), order: num('order'), title: str('title') });
       i += body.length;
       continue;
     }
@@ -854,20 +854,6 @@ function writePanelIndex(manifests) {
   const prevIds = new Set(prevPanels.map((x) => x.id));
   const prevAt = new Map(prevPanels.filter((x) => x.addedAt).map((x) => [x.id, x.addedAt]));
   const today = new Date().toISOString().slice(0, 10);
-  // 面板分类兜底（与 src/core/panelCategory.ts 保持一致；插件可在 slots 里显式声明覆盖）
-  const PANEL_CATEGORY = {
-    'chat-lite': 'core', 'file-browser': 'core', 'long-memory': 'core', 'pocket-ledger': 'core',
-    'personal-hub': 'core', 'html-preview': 'core', 'notification-center': 'core',
-    'plugin-manager': 'tools', 'plugin-market': 'tools', 'git-panel': 'tools', 'translate': 'tools',
-    'browser-lite': 'tools', 'media-inbox': 'tools', 'cron-agent': 'tools', 'pet-buddy': 'tools',
-    'voice-radio': 'tools', 'agent-files': 'tools',
-    'cap-panel': 'dev', 'model-admin': 'dev', 'agent-bash': 'dev', 'mcp-bridge': 'dev',
-    'hook-bridge': 'dev', 'skill-loader': 'dev', 'chat-commands': 'dev', 'system-prompt': 'dev',
-    'token-ledger': 'dev', 'ai-console': 'dev', 'ai-events': 'dev', 'phone-agent': 'dev',
-    'transcript-share': 'dev',
-    'app-updater': 'ops', 'standalone-mode': 'ops', 'mock-auth': 'ops', 'mobile-companion': 'ops',
-    'starter-suggestions': 'ops',
-  };
   const panels = [];
   for (const p of plugins) {
     if (!enabledNow(p)) continue;
@@ -880,7 +866,6 @@ function writePanelIndex(manifests) {
         component: s.component,
         title: s.title ?? p.id,
         order: s.order ?? 0,
-        category: s.category ?? PANEL_CATEGORY[p.id] ?? 'ops',
       };
       // addedAt 一旦打过就沿用旧值（改名/重建不重置红点）；全新面板才打今天。
       if (!prevIds.has(id)) entry.addedAt = prevAt.get(id) ?? today;
