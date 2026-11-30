@@ -1,0 +1,113 @@
+/**
+ * pet-buddy 共享配置（形象大小 / 随机游走 / 显隐）：cap.kv 单一事实源 + 进程内订阅。
+ *
+ * 面板（PetSettingsPanel）与 overlay 桌宠（PetBuddy）是两个独立 React 树，
+ * 但同处一个页面、共用同一份 SlotHostApi。配置读写统一走本模块：
+ * - 落盘：cap.kv namespace=pet-buddy key=config（跨设备同步）
+ * - 内存订阅：面板改完立即通知桌宠重渲染（不等 30s 轮询）
+ *
+ * 注意 agent-bash 教训：api 必须在 setup 里注入（setPetApi），否则 dispatch 链
+ * 被构建器判死代码消除，读写静默失效。
+ */
+
+import type { SlotHostApi } from '@sdk';
+
+export interface PetConfig {
+  /** 形象尺寸（px，48~200，默认 96；窄屏形态按 0.6 缩放） */
+  size: number;
+  /** 随机游走开关（默认开） */
+  walk: boolean;
+  /** 是否显示桌宠（默认开） */
+  shown: boolean;
+}
+
+export const DEFAULT_CONFIG: PetConfig = {
+  size: 96,
+  walk: true,
+  shown: true,
+};
+
+const KV_NS = 'pet-buddy';
+const KV_KEY_CONFIG = 'config';
+
+/** 窄屏悬浮形态尺寸系数（避免大图挡住手机输入区） */
+export const NARROW_SCALE = 0.6;
+
+/** 宿主 api 引用（setup 注入） */
+const apiRef: { current: SlotHostApi | null } = { current: null };
+export function setPetApi(api: SlotHostApi | null): void {
+  apiRef.current = api;
+}
+
+/** dispatch 的窄类型视图（与 index/actions 一致，避免裸 Function 断言） */
+type Dispatcher = <T = unknown>(req: Record<string, unknown>) => Promise<{ data?: T }>;
+function dispatcher(): Dispatcher | null {
+  const d = (apiRef.current as unknown as { dispatch?: unknown } | null)?.dispatch;
+  return typeof d === 'function' ? (d as Dispatcher) : null;
+}
+
+const clamp = (v: number, lo: number, hi: number): number => Math.min(hi, Math.max(lo, v));
+
+function sanitize(v: unknown): PetConfig | null {
+  if (!v || typeof v !== 'object') return null;
+  const o = v as Partial<PetConfig>;
+  return {
+    size: typeof o.size === 'number' && Number.isFinite(o.size)
+      ? clamp(Math.round(o.size), 48, 200) : DEFAULT_CONFIG.size,
+    walk: typeof o.walk === 'boolean' ? o.walk : DEFAULT_CONFIG.walk,
+    shown: typeof o.shown === 'boolean' ? o.shown : DEFAULT_CONFIG.shown,
+  };
+}
+
+/** 读配置（失败回退默认） */
+export async function loadConfig(): Promise<PetConfig> {
+  const dispatch = dispatcher();
+  if (!dispatch) return { ...DEFAULT_CONFIG };
+  try {
+    const res = await dispatch<{ value?: unknown }>({
+      target: 'cap.kv', action: 'get', payload: { namespace: KV_NS, key: KV_KEY_CONFIG },
+    });
+    const v = sanitize(res?.data?.value);
+    if (v) return v;
+  } catch { /* kv 不可用：默认兜底 */ }
+  return { ...DEFAULT_CONFIG };
+}
+
+/** 写配置（cap.kv 落盘 + 进程内广播，面板改完桌宠即时生效） */
+export async function saveConfig(cfg: PetConfig): Promise<void> {
+  const next = sanitize(cfg) ?? { ...DEFAULT_CONFIG };
+  const dispatch = dispatcher();
+  if (dispatch) {
+    try {
+      await dispatch({
+        target: 'cap.kv', action: 'set',
+        payload: { namespace: KV_NS, key: KV_KEY_CONFIG, value: next },
+      });
+    } catch { /* 后台保存失败静默 */ }
+  }
+  emit(next);
+}
+
+/* ---------------- 进程内订阅（同页面板 ↔ 桌宠即时同步） ---------------- */
+type Listener = (cfg: PetConfig) => void;
+const listeners = new Set<Listener>();
+
+export function subscribeConfig(fn: Listener): () => void {
+  listeners.add(fn);
+  return () => { listeners.delete(fn); };
+}
+
+function emit(cfg: PetConfig): void {
+  listeners.forEach((fn) => fn(cfg));
+}
+
+/* ---------------- 归位（面板 → 桌宠一次性命令，不持久化） ---------------- */
+type PosListener = () => void;
+const posListeners = new Set<PosListener>();
+export function subscribeReset(fn: PosListener): () => void {
+  posListeners.add(fn);
+  return () => { posListeners.delete(fn); };
+}
+export function resetPosition(): void {
+  posListeners.forEach((fn) => fn());
+}
