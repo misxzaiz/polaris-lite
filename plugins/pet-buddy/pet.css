@@ -130,87 +130,91 @@
 /* 窄屏：与桌面共用 .pet-buddy（透明帧，无白圈），仅按 NARROW_SCALE 缩小尺寸。
    白圈悬浮球/白底卡片（.pet-fab*）已移除，避免两屏视觉割裂。 */
 
-/* ---- 就地对话气泡（portal 到宿主 overlay.root，视口锚点；禁 fixed，由宿主锚定）---- */
+/* ---- 就地对话气泡（极简双气泡：半透明玻璃 + 金细边，无背景块，贴桌宠不挡人）----
+   portal 到宿主 overlay.root（视口锚点；禁 fixed，由宿主锚定），位置由 JS 按桌宠实时位置算。 */
 .pet-chat {
   position: absolute;
-  z-index: 1;
-  display: flex;
-  flex-direction: column;
-  border: 1px solid var(--accent);
-  border-radius: 12px;
-  background: var(--panel-bg, rgba(24, 22, 28, 0.96));
-  box-shadow: 0 10px 36px rgba(0, 0, 0, 0.45);
-  overflow: hidden;
-  backdrop-filter: blur(8px);
-  font-size: 13px;
-}
-/* × 收成右上小角标：不单独占一行，气泡只留回复框+输入框两框 */
-.pet-chat-close {
-  position: absolute;
-  top: 4px; right: 5px;
-  z-index: 2;
-  display: inline-flex; align-items: center; justify-content: center;
-  width: 18px; height: 18px; padding: 0;
-  border: 0; border-radius: 5px; background: rgba(0, 0, 0, 0.28);
-  color: var(--text-dim, #aaa); cursor: pointer;
-}
-.pet-chat-close:hover { background: rgba(255, 255, 255, 0.12); color: var(--text, #eee); }
-/* 回复框：限高可上下滚，右上角留角标空间 */
-.pet-chat-body {
-  flex: 1 1 auto;
-  min-height: 64px;
-  max-height: 210px;
-  overflow-y: auto;
-  padding: 12px 9px 8px;
+  z-index: 4; /* 低于桌宠本体 z-index:5：即便计算有偏差也绝不压住她 */
   display: flex;
   flex-direction: column;
   gap: 7px;
+  width: 240px;
+  max-width: 74vw;
+}
+/* 回复框：限高可上下滚，不设背景（背景在每条气泡上，减少遮挡面积） */
+.pet-chat-body {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  max-height: 190px;
+  overflow-y: auto;
+  padding: 2px;
   scrollbar-width: thin;
   scrollbar-color: var(--accent) transparent;
 }
-.pet-chat-body::-webkit-scrollbar { width: 5px; }
+.pet-chat-body::-webkit-scrollbar { width: 4px; }
 .pet-chat-body::-webkit-scrollbar-thumb { background: var(--accent); border-radius: 3px; }
-.pet-chat-empty { color: var(--text-dim, #999); text-align: center; margin: auto 0; }
 .pet-chat-msg { display: flex; }
 .pet-chat-msg.mine { justify-content: flex-end; }
 .pet-chat-msg.theirs { justify-content: flex-start; }
 .pet-chat-bubble-text {
   display: inline-block;
-  max-width: 86%;
-  padding: 7px 10px;
-  border-radius: 10px;
+  max-width: 88%;
+  padding: 8px 10px;
+  border-radius: 12px;
+  font-size: 13px;
   line-height: 1.5;
+  color: var(--text, #eee);
   white-space: pre-wrap;
   word-break: break-word;
+  background: rgba(18, 16, 22, 0.42);
+  border: 1px solid rgba(199, 166, 107, 0.5);
+  backdrop-filter: blur(7px);
+  -webkit-backdrop-filter: blur(7px);
+  animation: pet-chat-pop 0.2s ease both;
 }
-.pet-chat-msg.mine .pet-chat-bubble-text { background: rgba(199, 166, 107, 0.2); color: var(--text, #eee); }
-.pet-chat-msg.theirs .pet-chat-bubble-text { background: rgba(255, 255, 255, 0.07); color: var(--text, #eee); }
+.pet-chat-msg.mine .pet-chat-bubble-text {
+  background: rgba(199, 166, 107, 0.16);
+  border-color: rgba(199, 166, 107, 0.75);
+}
+@keyframes pet-chat-pop {
+  from { opacity: 0; transform: translateY(5px); }
+  to { opacity: 1; transform: none; }
+}
+.pet-chat-empty { color: var(--text-dim, #999); font-size: 12px; text-align: center; padding: 4px; }
 .pet-chat-typing { color: var(--text-dim, #999); font-size: 12px; padding-left: 4px; }
-.pet-chat-input {
-  display: flex;
-  gap: 6px;
-  padding: 8px;
-  border-top: 1px solid var(--border, rgba(255, 255, 255, 0.08));
-}
-.pet-chat-input input {
+.pet-chat-input { display: flex; gap: 6px; padding-top: 2px; }
+.pet-chat-input textarea {
   flex: 1 1 auto;
   min-width: 0;
+  resize: none;
   padding: 8px 10px;
-  border: 1px solid var(--border, rgba(255, 255, 255, 0.16));
-  border-radius: 8px;
-  background: rgba(0, 0, 0, 0.25);
+  border-radius: 10px;
+  border: 1px solid rgba(199, 166, 107, 0.45);
+  background: rgba(18, 16, 22, 0.5);
+  backdrop-filter: blur(7px);
+  -webkit-backdrop-filter: blur(7px);
   color: var(--text, #eee);
   font-size: 13px;
+  line-height: 1.5;
+  outline: none;
 }
-.pet-chat-input input:focus { outline: none; border-color: var(--accent); }
+.pet-chat-input textarea:focus { border-color: var(--accent); }
 .pet-chat-input button {
   flex: 0 0 auto;
+  min-height: 44px; /* 手机触达 */
   padding: 0 14px;
+  border-radius: 10px;
   border: 1px solid var(--accent);
-  border-radius: 8px;
-  background: transparent;
+  background: rgba(199, 166, 107, 0.16);
   color: var(--accent);
   font-size: 13px;
+  font-weight: 600;
   cursor: pointer;
 }
 .pet-chat-input button:disabled { opacity: 0.4; cursor: not-allowed; }
+@media (max-width: 480px) {
+  .pet-chat { width: min(74vw, 260px); }
+  .pet-chat-body { max-height: 150px; }
+  .pet-chat-input textarea { font-size: 16px; } /* 防 iOS 聚焦自动缩放 */
+}

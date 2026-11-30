@@ -7,8 +7,8 @@
  * - 动作系统（actions.ts）：动作=声明式脚本（帧序列+间隔+循环+触发方式），
  *   AI 经 pet_action 工具注册新动作（kv 动作表 30s 轮询同步），客户端引擎按脚本播放
  * - 管理面板（Panel.tsx + store.ts）：形象大小 / 随机游走 / 显隐 / 对话后回应 / 动作列表 / 归位，cap.kv 跨设备同步
- * - MVP 行为：待机呼吸（帧层动画）+ 点击播 manual 动作 + 对话结束自动播 auto 动作
- *   + 拖拽移动 + 随机游走 + 收纳到边缘
+ * - MVP 行为：待机呼吸（帧层动画）+ 点本体开关就地对话气泡（引擎未就绪时回退打招呼）
+ *   + 对话结束自动播 auto 动作 + 拖拽移动 + 随机游走 + 收纳到边缘
  * - 无白圈：两屏统一走透明帧 PetSprite + drop-shadow；窄屏按 0.6 缩放悬浮，不套白底卡片
  * - auto 触发：setup 订阅 cap.ai.chat:event，message.done 时通知组件播 auto 动作（开关走面板）
  * - 位置/开关持久化走 cap.kv（namespace pet-buddy）
@@ -298,7 +298,13 @@ function PetBuddy(): JSX.Element {
           onPointerDown={startDrag}
           onPointerMove={onDrag}
           onPointerUp={endDrag}
-          onClick={() => { if (justDragged.current) { justDragged.current = false; return; } setMenuOpen(false); toggleHi(); }}
+          onClick={() => {
+            if (justDragged.current) { justDragged.current = false; return; }
+            setMenuOpen(false);
+            // 点她本人直接开关就地气泡；对话引擎未就绪时回退为打招呼
+            if (chatAvailable()) setChatOpen((v) => !v);
+            else toggleHi();
+          }}
         >
           <PetSprite frameIdx={frameIdx} size={size} frames={framesOf(cfg.petId)} />
         </div>
@@ -313,6 +319,7 @@ function PetBuddy(): JSX.Element {
           memoryScope={memoryScopeOf(cfg.memoryMode, cfg.petId)}
           modelId={cfg.modelId}
           pos={pos}
+          size={size}
           narrow={narrow}
           onClose={() => setChatOpen(false)}
         />

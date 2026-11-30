@@ -49,7 +49,13 @@ export function installPetBridge(deps: {
     const session = useSessionStore.getState().sessions.find((s) => s.id === sessionId);
     if (!session) return [];
     return session.messages
-      .filter((m) => !isToolCard(m) && (m.role === 'user' || m.role === 'assistant'))
+      .filter((m) => {
+        if (isToolCard(m) || (m.role !== 'user' && m.role !== 'assistant')) return false;
+        // 纯工具/思考/媒体块的 assistant 消息可见文本为空——不进气泡，避免一片空白。
+        // 流式中的空消息保留（气泡显示 …），流结束仍为空则自然不显示。
+        const streaming = !!(m as { streaming?: boolean }).streaming;
+        return m.role === 'user' || streaming || deps.visibleText(m).trim() !== '';
+      })
       .map((m) => ({
         id: m.id,
         role: m.role as 'user' | 'assistant',

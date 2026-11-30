@@ -1,14 +1,14 @@
 /**
- * PetChatBubble：桌宠就地对话气泡（2026-11-30）。
+ * PetChatBubble：桌宠就地对话气泡（极简版，2026-11-30 收敛）。
  *
- * 点桌宠头顶 ··· 菜单的「对话」弹出。消息渲染/发送/流式全部经 petChat 门面
- * 复用 chat-lite 对话引擎（零重造），本组件只是挂在桌宠旁的输入/展示 UI。
- * portal 到宿主 overlay.root（视口锚点，不随面板滚动漂移）；按桌宠 pos 定位。
+ * 形态按用户定稿：一条用户消息=一个气泡，一条 AI 回复=一个气泡，贴桌宠头顶/旁边
+ * 「最空」的一侧，绝不压住她本体；半透明玻璃 + 金细边、无背景块，尽量少遮挡。
+ * 内容只保留「回复区 + 输入框」两框，输入框 textarea 自动增高（Enter 发送、Shift+Enter 换行）。
  *
- * 形态（2026-11-30 生产级收敛）：只保留「回复框 + 输入框」两框，去掉占地方的
- * 标题栏；× 收成右上角小角标；限宽限高、消息区可上下滚；贴桌宠左上/右上侧。
+ * 消息渲染/发送/流式全部经 petChat 门面复用 chat-lite 对话引擎（零重造），本组件只是
+ * 挂在桌宠旁的输入/展示 UI。portal 到宿主 overlay.root（视口锚点，不随面板滚动漂移）。
  */
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
   ensurePetChat, sendToPetChat, petChatSnapshot, subscribePetChat, petChatStreaming,
@@ -25,17 +25,32 @@ export interface BubbleProps {
   memoryScope: string;
   modelId: string;
   pos: { x: number; y: number };
+  /** 桌宠当前边长（px），用于算避让距离，保证气泡不压本体 */
+  size: number;
   narrow: boolean;
   onClose: () => void;
 }
 
+type Placement = { left: number; top: number };
+const clamp = (v: number, lo: number, hi: number): number => Math.min(hi, Math.max(lo, v));
+
 export function PetChatBubble(props: BubbleProps): JSX.Element | null {
-  const { hostApi, overlayRoot, petId, title, persona, memoryScope: scope, modelId, pos, narrow, onClose } = props;
+  const {
+    hostApi, overlayRoot, petId, title, persona, memoryScope: scope, modelId,
+    pos, size, narrow, onClose,
+  } = props;
   const [sid, setSid] = useState<string | null>(null);
   const [msgs, setMsgs] = useState<PetChatMessage[]>([]);
   const [draft, setDraft] = useState('');
   const [streaming, setStreaming] = useState(false);
+  const [placement, setPlacement] = useState<Placement | null>(null);
+  const [tick, setTick] = useState(0);
+  const boxRef = useRef<HTMLDivElement | null>(null);
   const bodyRef = useRef<HTMLDivElement | null>(null);
+  const taRef = useRef<HTMLTextAreaElement | null>(null);
+  // 关闭按钮不占布局；点桌宠本体/ESC 关（见 index.tsx 与下方键盘监听），ref 保持最新回调。
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
 
   // 建/复用会话 + 订阅消息变化。会话按 petId 定位（kind='pet'），
   // 切换形象只是换一条会话、各自持久化，关气泡再开会读回同一条，不丢记录。
@@ -58,6 +73,64 @@ export function PetChatBubble(props: BubbleProps): JSX.Element | null {
     if (el) el.scrollTop = el.scrollHeight;
   }, [msgs]);
 
+  // textarea 自动增高（1~3 行）
+  useEffect(() => {
+    const ta = taRef.current;
+    if (!ta) return;
+    ta.style.height = 'auto';
+    ta.style.height = `${Math.min(ta.scrollHeight, 74)}px`;
+  }, [draft]);
+
+  // ESC 关闭（鼠标/触屏关靠点桌宠本体，见 index.tsx）
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent): void => { if (e.key === 'Escape') onCloseRef.current(); };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
+
+  // 视口变化时重算避让位置
+  useEffect(() => {
+    const onResize = (): void => setTick((t) => t + 1);
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, []);
+
+  // 按桌宠实时位置挑最空一侧贴上去，绝不压本体：
+  // 候选 = 头顶 / 右 / 左 / 下，优先选完整落在可视区（避开顶栏与底部输入区）且离人最近的一侧。
+  useLayoutEffect(() => {
+    const el = boxRef.current;
+    if (!el || typeof window === 'undefined') return;
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    const bw = el.offsetWidth;
+    const bh = el.offsetHeight;
+    if (!bw || !bh) return;
+    const pad = 8;
+    const px = pos.x * vw;
+    const py = pos.y * vh;
+    const half = size / 2 + 10;
+    const topLimit = narrow ? 56 : 52;
+    const bottomLimit = vh - (narrow ? 84 : 40);
+    const cand: Array<{ l: number; t: number }> = [
+      { l: px - bw / 2, t: py - half - bh - pad }, // 头顶
+      { l: px + half + pad, t: py - bh / 2 },      // 右
+      { l: px - half - bw - pad, t: py - bh / 2 }, // 左
+      { l: px - bw / 2, t: py + half + pad },      // 下
+    ];
+    let best = cand[0];
+    let bestScore = -Infinity;
+    cand.forEach((c) => {
+      const fits = c.l >= pad && c.l + bw <= vw - pad && c.t >= topLimit && c.t + bh <= bottomLimit;
+      const score = fits
+        ? 1000 - (Math.abs(c.l - px) + Math.abs(c.t - py)) / 10
+        : -Math.abs(c.l - px) / 10 - Math.abs(c.t - py) / 10;
+      if (score > bestScore) { bestScore = score; best = c; }
+    });
+    const left = clamp(best.l, pad, Math.max(pad, vw - bw - pad));
+    const top = clamp(best.t, topLimit, Math.max(topLimit, bottomLimit - bh));
+    setPlacement((p) => (p && p.left === left && p.top === top ? p : { left, top }));
+  }, [msgs, pos.x, pos.y, size, narrow, tick]);
+
   const submit = (): void => {
     const text = draft.trim();
     if (!sid || !text) return;
@@ -67,27 +140,15 @@ export function PetChatBubble(props: BubbleProps): JSX.Element | null {
 
   if (!overlayRoot) return null;
 
-  // 定位：贴桌宠上方偏侧。靠右则气泡翻到左侧，避免溢出视口。
-  // 桌面限宽 280 / 高 300；窄屏收窄到 74vw、限高 42vh，底部留输入区空间。
-  const style: React.CSSProperties = narrow
-    ? { left: '50%', bottom: '44%', transform: 'translateX(-50%)', width: 'min(74vw, 300px)', maxHeight: '42vh' }
-    : {
-        left: pos.x > 0.55 ? undefined : `${Math.min(pos.x * 100 + 6, 68)}%`,
-        right: pos.x > 0.55 ? `${Math.max(100 - pos.x * 100 - 6, 2)}%` : undefined,
-        bottom: `${Math.min((1 - pos.y) * 100 + 6, 92)}%`,
-        width: 280,
-        maxHeight: 220,
-      };
+  // 首帧先移到视口外，useLayoutEffect 测量后立即定位（布局期完成，不会闪一下）。
+  const style: React.CSSProperties = placement
+    ? { left: placement.left, top: placement.top }
+    : { left: -9999, top: -9999 };
 
   return createPortal(
     <div className="pet-chat" style={style} onPointerDown={(e) => e.stopPropagation()}>
-      <button className="pet-chat-close" onClick={onClose} aria-label="关闭对话" title="关闭">
-        <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
-          <path d="M6 6l12 12M18 6L6 18" />
-        </svg>
-      </button>
       <div className="pet-chat-body" ref={bodyRef}>
-        {msgs.length === 0 && <div className="pet-chat-empty">跟我说点什么吧～</div>}
+        {msgs.length === 0 && <div className="pet-chat-empty">说点什么吧～</div>}
         {msgs.map((m) => (
           <div key={m.id} className={`pet-chat-msg ${m.role === 'user' ? 'mine' : 'theirs'}`}>
             <span className="pet-chat-bubble-text">{m.text || (m.streaming ? '…' : '')}</span>
@@ -96,12 +157,16 @@ export function PetChatBubble(props: BubbleProps): JSX.Element | null {
         {streaming && <div className="pet-chat-typing">…</div>}
       </div>
       <div className="pet-chat-input">
-        <input
+        <textarea
+          ref={taRef}
+          rows={1}
           value={draft}
           onChange={(e) => setDraft(e.target.value)}
-          onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); submit(); } }}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); submit(); }
+          }}
           placeholder={`和${title}说…`}
-          aria-label="发给桌宠的消息"
+          aria-label={`发给${title}的消息`}
         />
         <button onClick={submit} disabled={!draft.trim() || !sid} aria-label="发送">发送</button>
       </div>
