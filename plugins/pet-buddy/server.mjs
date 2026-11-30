@@ -84,7 +84,7 @@ export function createServerPart(options = {}) {
 
   // AI 工具：pet_action（list / register / remove）
   if (registry?.registerTool && !registry.getService?.('__pet_buddy_tool__')) {
-    registry.registerService('__pet_buddy_tool__', true); // 幂等标记
+    registry.registerService('__pet_buddy_tool__', Object.freeze({ registered: true })); // 幂等标记（registerService 要求实现为对象）
     registry.registerTool({
       name: 'pet_action',
       noApproval: true,
