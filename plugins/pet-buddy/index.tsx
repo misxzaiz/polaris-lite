@@ -19,9 +19,10 @@ import type { LitePlugin, SlotHostApi } from '@sdk';
 import { getIsNarrow, subscribeNarrow } from '../shell-chrome/narrowBridge';
 import { emitAutoReact } from './autoBus';
 import { fetchActions, type PetAction } from './actions';
+import { fetchCharacters, type PetCharacter } from './characters';
 import {
   createDefaultConfig, loadConfig, loadPositions, petNameOf, saveConfig, savePosition,
-  subscribeConfig, subscribeReset, setPetApi, type PetConfig, type WorldId,
+  setCharacterNames, subscribeConfig, subscribeReset, setPetApi, type PetConfig, type WorldId,
 } from './store';
 import { PetOne } from './PetOne';
 import { PetWorld } from './PetWorld';
@@ -40,6 +41,7 @@ function PetBuddy(): JSX.Element {
   const [narrow, setNarrow] = useState(getIsNarrow());
   const [cfg, setCfg] = useState<PetConfig>(createDefaultConfig);
   const [actions, setActions] = useState<PetAction[]>([]);
+  const [characters, setCharacters] = useState<PetCharacter[]>([]);
   const [positions, setPositions] = useState<PosMap>({});
   const [overlayRoot, setOverlayRoot] = useState<HTMLElement | null>(null);
   const [resetSignal, setResetSignal] = useState(0);
@@ -62,6 +64,15 @@ function PetBuddy(): JSX.Element {
     let stop = false;
     const pull = (): void => { void fetchActions(api).then((a) => { if (!stop) setActions(a); }); };
     pull();
+    // 形象资产库：拉取后注入名字映射（petNameOf 用），帧数由 characters 元数据决定
+    const pullChars = (): void => {
+      void fetchCharacters(api).then((cs) => {
+        if (stop) return;
+        setCharacters(cs);
+        setCharacterNames(cs);
+      });
+    };
+    pullChars();
     const timer = setInterval(pull, 30_000);
     return () => { stop = true; clearInterval(timer); offNarrow(); offCfg(); offReset(); };
   }, []);
@@ -118,6 +129,11 @@ function PetBuddy(): JSX.Element {
 
   const shown = cfg.instances.filter((i) => i.shown);
 
+  // 形象帧数映射（characters 元数据）；未拉到前默认 3 帧（内置双子种子）
+  const frameCounts: Record<string, number> = {};
+  for (const c of characters) frameCounts[c.id] = c.frames?.length ?? 0;
+  const frameCountOf = (id: string): number => frameCounts[id] ?? (id === 'jianxia' || id === 'jianwan' ? 3 : 0);
+
   return (
     <>
       {cfg.world !== 'desk' ? (
@@ -134,6 +150,7 @@ function PetBuddy(): JSX.Element {
           onWorld={setWorld}
           onHidePet={(id) => patchInstance(id, { shown: false })}
           onDrop={onDrop}
+          frameCounts={frameCounts}
         />
       ) : (
         <>
@@ -154,6 +171,7 @@ function PetBuddy(): JSX.Element {
               onWorld={setWorld}
               onHide={(id) => patchInstance(id, { shown: false })}
               onDrop={onDrop}
+              frameCount={frameCountOf(inst.id)}
             />
           ))}
           {shown.length === 0 && (

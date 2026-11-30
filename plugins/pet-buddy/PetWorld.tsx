@@ -26,6 +26,8 @@ export interface PetWorldProps {
   onWorld: (w: WorldId) => void;
   onHidePet: (id: string) => void;
   onDrop: (id: string, pos: { x: number; y: number }) => void;
+  /** 形象帧数映射（characters 元数据），PetOne 动态加载帧 */
+  frameCounts: Record<string, number>;
 }
 
 function RoomScene(): JSX.Element {
@@ -82,7 +84,7 @@ const WORLD_TITLE: Record<Exclude<WorldId, 'desk'>, string> = {
 };
 
 export function PetWorld(props: PetWorldProps): JSX.Element {
-  const { cfg, narrow, actions, overlayRoot, hostApi, hiding, resetSignal } = props;
+  const { cfg, narrow, actions, overlayRoot, hostApi, hiding, resetSignal, frameCounts } = props;
   const world = cfg.world === 'seaside' ? 'seaside' : 'room';
   const pets = cfg.instances.filter((i) => i.shown);
   const isRoom = world === 'room';
@@ -112,6 +114,7 @@ export function PetWorld(props: PetWorldProps): JSX.Element {
           onHide={props.onHidePet}
           onDrop={props.onDrop}
           inWorld
+          frameCount={frameCounts[inst.id] ?? 0}
         />
       ))}
 

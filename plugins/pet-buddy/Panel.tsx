@@ -9,12 +9,13 @@
  * 配置落 cap.kv 跨设备同步、进程内订阅即时通知桌宠重渲染。
  * 移动端适配（用户手机端为主）：滑块满宽、开关 44px 触达、单列卡片。
  */
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { fetchActions, type PetAction } from './actions';
+import { fetchCharacters, frameUrl, type PetCharacter } from './characters';
 import { listPetWorkspaces } from './petChat';
 import {
   createDefaultConfig, getPetApi, instanceOf, loadConfig, saveConfig, resetPosition,
-  petNameOf, type MemoryMode, type PetConfig, type PetInstance, type PetLayer, type WorldId,
+  petNameOf, setCharacterNames, type MemoryMode, type PetConfig, type PetInstance, type PetLayer, type WorldId,
 } from './store';
 import './panel.css';
 
@@ -59,8 +60,14 @@ export function PetSettingsPanel() {
   const [loaded, setLoaded] = useState(false);
   const [selected, setSelected] = useState<string>('jianxia');
   const [actions, setActions] = useState<PetAction[]>([]);
+  const [characters, setCharacters] = useState<PetCharacter[]>([]);
   const [models, setModels] = useState<{ value: string; label: string }[]>([]);
   const [workspaces, setWorkspaces] = useState<{ id: string; label: string }[]>([]);
+  const [charMsg, setCharMsg] = useState('');
+  const [newCharId, setNewCharId] = useState('');
+  const [newCharName, setNewCharName] = useState('');
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const [uploadCharId, setUploadCharId] = useState<string | null>(null);
 
   useEffect(() => {
     void loadConfig().then((c) => {
@@ -70,6 +77,7 @@ export function PetSettingsPanel() {
     });
     void fetchActions(getPetApi()).then(setActions);
     void listPetWorkspaces().then((ws) => setWorkspaces(ws.map((w) => ({ id: w.id, label: w.label }))));
+    void fetchCharacters(getPetApi()).then((cs) => { setCharacters(cs); setCharacterNames(cs); });
     // 模型列表（cap.model.admin，masked；失败静默留空=跟随全局默认）
     const api = getPetApi();
     if (api) {
@@ -99,6 +107,88 @@ export function PetSettingsPanel() {
   const [providerId, modelId] = (current?.modelId ?? '').split('|');
   const modelValue = current?.modelId ? `${providerId}|${modelId}` : '';
 
+  /* ---------------- 形象资产库操作（自有 HTTP 端点，同源 fetch） ---------------- */
+
+  const refreshChars = async (): Promise<void> => {
+    const cs = await fetchCharacters(getPetApi());
+    setCharacters(cs);
+    setCharacterNames(cs);
+  };
+
+  const flash = (msg: string): void => { setCharMsg(msg); setTimeout(() => setCharMsg(''), 2000); };
+
+  const seedChars = async (): Promise<void> => {
+    try {
+      const r = await fetch('/api/pet-buddy/seed', { method: 'POST', credentials: 'same-origin' });
+      const j = (await r.json()) as { ok?: boolean; added?: number };
+      flash(j.ok ? `导入 ${j.added} 个内置形象` : '导入失败');
+      await refreshChars();
+    } catch {
+      flash('导入失败（服务未就绪）');
+    }
+  };
+
+  const addChar = async (): Promise<void> => {
+    const id = newCharId.trim().toLowerCase();
+    if (!/^[a-z0-9-]{1,40}$/.test(id)) { flash('id 需为 1-40 位小写字母/数字/连字符'); return; }
+    try {
+      const r = await fetch('/api/pet-buddy/characters', {
+        method: 'POST', credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id, name: newCharName.trim() || id }),
+      });
+      if (!r.ok) { const j = await r.json().catch(() => ({})); flash(j?.error ?? '添加失败'); return; }
+      flash('已添加，可上传帧');
+      setNewCharId(''); setNewCharName('');
+      // 同时补一个默认不显示的实例（面板可开启）
+      if (!instanceOf(cfg, id)) {
+        save({ ...cfg, instances: [...cfg.instances, { id, shown: false, x: 0.5, y: 0.5, size: 96, walk: true, layer: 'front', persona: '', memoryMode: 'private', modelId: '', workspaceId: '' }] });
+      }
+      await refreshChars();
+    } catch {
+      flash('添加失败');
+    }
+  };
+
+  const delChar = async (id: string): Promise<void> => {
+    try {
+      const r = await fetch(`/api/pet-buddy/characters/${id}`, { method: 'DELETE', credentials: 'same-origin' });
+      if (!r.ok) { flash('删除失败'); return; }
+      // 从配置移除对应实例
+      save({ ...cfg, instances: cfg.instances.filter((i) => i.id !== id) });
+      flash(`已删除 ${petNameOf(id)}`);
+      await refreshChars();
+    } catch {
+      flash('删除失败');
+    }
+  };
+
+  const uploadFrames = async (charId: string, files: FileList | null): Promise<void> => {
+    if (!files || !files.length) return;
+    setUploadCharId(charId);
+    const idx0 = parseInt(files[0].name.replace(/\D/g, ''), 10);
+    const startIdx = Number.isFinite(idx0) ? idx0 : 0;
+    try {
+      for (let i = 0; i < files.length; i += 1) {
+        const buf = await files[i].arrayBuffer();
+        const base64 = btoa(String.fromCharCode(...new Uint8Array(buf)));
+        const idx = startIdx + i;
+        await fetch(`/api/pet-buddy/characters/${charId}/frame`, {
+          method: 'POST', credentials: 'same-origin',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ index: idx, data: base64 }),
+        });
+      }
+      flash(`已上传 ${files.length} 帧到 ${petNameOf(charId)}`);
+      await refreshChars();
+    } catch {
+      flash('上传失败');
+    } finally {
+      setUploadCharId(null);
+      if (fileInputRef.current) fileInputRef.current.value = '';
+    }
+  };
+
   return (
     <div className="pet-panel">
       <h3 className="pet-panel-title"><PetIcon /> 桌宠设置</h3>
@@ -120,6 +210,73 @@ export function PetSettingsPanel() {
             {petNameOf(i.id)}
           </button>
         ))}
+      </div>
+
+      {/* ---- 形象资产库（应用数据：帧落数据目录、不提交 git；面板管理） ---- */}
+      <div className="pet-field">
+        <div className="pet-field-head">
+          <span>形象资产库</span>
+          <span className="pet-field-val">{characters.length} 个</span>
+        </div>
+        {charMsg && <div className="pet-panel-hint pet-char-msg">{charMsg}</div>}
+
+        <div className="pet-char-list">
+          {characters.map((c) => (
+            <div key={c.id} className="pet-char-card">
+              <div className="pet-char-thumb">
+                {c.frames.length ? (
+                  <img src={frameUrl(c.id, c.frames[0].index)} alt={c.name} loading="lazy" />
+                ) : (
+                  <span className="pet-char-noimg">无帧</span>
+                )}
+              </div>
+              <div className="pet-char-meta">
+                <div className="pet-char-name">
+                  {c.name} <em>{c.id}</em>
+                  {c.builtin && <span className="pet-action-tag">内置</span>}
+                </div>
+                <div className="pet-char-frames">{c.frames.length} 帧</div>
+                <div className="pet-char-actions">
+                  <label className="pet-mini-btn pet-file-label">
+                    {uploadCharId === c.id ? '上传中…' : '加帧'}
+                    <input
+                      ref={uploadCharId === c.id ? fileInputRef : undefined}
+                      type="file"
+                      accept="image/png"
+                      multiple
+                      hidden
+                      onChange={(e) => void uploadFrames(c.id, e.target.files)}
+                    />
+                  </label>
+                  <button type="button" className="pet-mini-btn danger" onClick={() => void delChar(c.id)}>删除</button>
+                </div>
+              </div>
+            </div>
+          ))}
+        </div>
+
+        <div className="pet-inline-actions">
+          <button type="button" className="pet-mini-btn" onClick={() => void seedChars()}>导入内置形象</button>
+        </div>
+
+        <div className="pet-add-char">
+          <input
+            className="pet-input"
+            placeholder="新形象 id（小写字母/数字/-）"
+            value={newCharId}
+            onChange={(e) => setNewCharId(e.target.value)}
+          />
+          <input
+            className="pet-input"
+            placeholder="名字（可留空=id）"
+            value={newCharName}
+            onChange={(e) => setNewCharName(e.target.value)}
+          />
+          <button type="button" className="pet-mini-btn primary" onClick={() => void addChar()}>添加形象</button>
+        </div>
+        <div className="pet-panel-hint">
+          帧 PNG 存数据目录 media/pet/characters（不提交 git）；帧序号按文件名数字，可传多张成序列。
+        </div>
       </div>
 
       {current && (

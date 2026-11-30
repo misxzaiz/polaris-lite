@@ -63,7 +63,16 @@ export interface PetConfig {
 
 export const PET_IDS = ['jianxia', 'jianwan'] as const;
 
+/** 运行时形象名映射（由 characters 拉到后注入；未注入时兜底内置双子名） */
+const charNameMap = new Map<string, string>();
+export function setCharacterNames(chars: { id: string; name: string }[]): void {
+  charNameMap.clear();
+  for (const c of chars ?? []) if (c?.id && c?.name) charNameMap.set(c.id, c.name);
+}
+
 export function petNameOf(id: string): string {
+  const n = charNameMap.get(id);
+  if (n) return n;
   if (id === 'jianwan') return '见晚';
   if (id === 'jianxia') return '见夏';
   return id;

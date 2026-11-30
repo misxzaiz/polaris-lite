@@ -17,7 +17,7 @@ import { subscribeAutoReact } from './autoBus';
 import { PetChatBubble } from './PetChatBubble';
 import { chatAvailable } from './petChat';
 import { NARROW_SCALE, memoryScopeOf, petNameOf, type PetInstance, type WorldId } from './store';
-import { framesOf, PetSprite } from './sprite';
+import { useFrames, PetSprite } from './sprite';
 
 const clamp = (v: number, lo: number, hi: number): number => Math.min(hi, Math.max(lo, v));
 
@@ -43,10 +43,12 @@ export interface PetOneProps {
   onDrop: (id: string, pos: { x: number; y: number }) => void;
   /** 世界场景内渲染（提升 z-index，坐标范围收窄在地面上） */
   inWorld?: boolean;
+  /** 形象帧数（来自 characters 元数据；动作引用超出时 playAction 夹到最大帧） */
+  frameCount: number;
 }
 
 export function PetOne(props: PetOneProps): JSX.Element {
-  const { inst, narrow, autoReact, actions, overlayRoot, hostApi, initialPos, resetSignal, hiding, inWorld } = props;
+  const { inst, narrow, autoReact, actions, overlayRoot, hostApi, initialPos, resetSignal, hiding, inWorld, frameCount } = props;
   const [pos, setPos] = useState(() => initialPos ?? { x: inst.x, y: inst.y });
   const [frameIdx, setFrameIdx] = useState(0);
   const [menuOpen, setMenuOpen] = useState(false);
@@ -61,7 +63,7 @@ export function PetOne(props: PetOneProps): JSX.Element {
 
   const size = Math.round(inst.size * (narrow ? NARROW_SCALE : 1));
   const name = petNameOf(inst.id);
-  const frames = framesOf(inst.id);
+  const frames = useFrames(inst.id, frameCount);
 
   // 归位：面板点「归位」→ 回到实例配置坐标（不写盘，用户拖过才落盘）
   useEffect(() => {
@@ -106,11 +108,12 @@ export function PetOne(props: PetOneProps): JSX.Element {
   }, [inst.walk, chatOpen, hiding, inWorld]);
 
   // 播放动作：manual=点击；auto=对话结束（动作表 kv 驱动，30s 轮询感知 AI 注册）
+  const maxFrame = Math.max(0, frames.length ? frames.length - 1 : frameCount - 1);
   const play = (id: string): void => {
     const act = actions.find((a) => a.id === id) ?? actions.find((a) => a.trigger === 'manual');
     if (!act) return;
     cancelRef.current?.();
-    cancelRef.current = playAction(act, frames.length - 1, setFrameIdx);
+    cancelRef.current = playAction(act, maxFrame, setFrameIdx);
   };
   useEffect(() => () => { cancelRef.current?.(); }, []);
 
@@ -122,10 +125,10 @@ export function PetOne(props: PetOneProps): JSX.Element {
       const act = actions.find((a) => a.trigger === 'auto') ?? actions.find((a) => a.id === 'hi');
       if (!act) return;
       cancelRef.current?.();
-      cancelRef.current = playAction(act, frames.length - 1, setFrameIdx);
+      cancelRef.current = playAction(act, maxFrame, setFrameIdx);
     };
     return subscribeAutoReact(handler);
-  }, [autoReact, actions, chatOpen, hiding, frames.length]);
+  }, [autoReact, actions, chatOpen, hiding, maxFrame]);
 
   // 切换形象（实例 id 变化）时帧归位，避免停在上一个形象的动作帧
   useEffect(() => { cancelRef.current?.(); setFrameIdx(0); }, [inst.id]);

@@ -215,3 +215,34 @@
 }
 .pet-mini-btn:hover:not(:disabled) { border-color: var(--accent); color: var(--accent); }
 .pet-mini-btn:disabled { opacity: 0.4; cursor: not-allowed; }
+
+/* ---- 形象资产库（2026-11-30）：卡片 / 上传 / 添加 / 提示 ---- */
+.pet-char-list { display: flex; flex-direction: column; gap: 8px; margin: 6px 0; }
+.pet-char-card {
+  display: flex; gap: 10px; align-items: center;
+  padding: 8px; border: 1px solid var(--border); border-radius: var(--ctl-radius);
+  background: var(--bg);
+}
+.pet-char-thumb {
+  width: 56px; height: 56px; flex: 0 0 56px;
+  border-radius: 10px; background: rgba(199, 166, 107, 0.08);
+  display: flex; align-items: center; justify-content: center;
+  overflow: hidden;
+}
+.pet-char-thumb img { width: 100%; height: 100%; object-fit: contain; image-rendering: pixelated; }
+.pet-char-noimg { font-size: 11px; color: var(--text-dim, #888); }
+.pet-char-meta { flex: 1; min-width: 0; }
+.pet-char-name { font-size: 13px; font-weight: 600; color: var(--text); display: flex; align-items: center; gap: 6px; }
+.pet-char-name em { font-style: normal; font-weight: 400; font-size: 11px; color: var(--text-dim, #888); }
+.pet-char-frames { font-size: 11.5px; color: var(--text-dim, #888); margin: 2px 0 6px; }
+.pet-char-actions { display: flex; gap: 6px; flex-wrap: wrap; }
+.pet-file-label { display: inline-flex; align-items: center; cursor: pointer; }
+.pet-mini-btn.danger:hover:not(:disabled) { border-color: #e0555a; color: #e0555a; }
+.pet-mini-btn.primary { border-color: var(--accent); color: var(--accent); }
+.pet-add-char { display: flex; gap: 6px; margin: 8px 0; flex-wrap: wrap; }
+.pet-input {
+  flex: 1; min-width: 0; min-height: 34px; padding: 0 10px;
+  border: 1px solid var(--border); border-radius: var(--ctl-radius);
+  background: var(--bg); color: var(--text); font-size: 12px;
+}
+.pet-char-msg { color: var(--accent); font-weight: 500; }
