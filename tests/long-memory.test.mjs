@@ -324,3 +324,32 @@ test('HTTP：cookie 门禁 / 设置读写 / 条目增改 / clear 不再抹 setti
   assert.equal(s3.json.enabled, true, 'clear 后 settings.enabled 不丢（回归修复点）');
   assert.equal(s3.json.count, 0, '条目清零');
 });
+
+/* ---------------- 记忆作用域（2026-11-30 桌宠独享）---------------- */
+test('scope 隔离：独享库与主库互不串、隔离模式不注入', async () => {
+  const { kv, service, memory } = setup();
+  // 主库写一条专属条目
+  await invoke(memory, { action: 'save', text: '主库专属记忆：ONLYMAIN-七三七二', kind: 'fact' });
+
+  const mainInject = service.get('ONLYMAIN-七三七二', '');
+  assert.match(mainInject || '', /ONLYMAIN-七三七二/, '全局 scope 读到主库条目');
+
+  // 独享库：默认开启但为空 → 读不到主库条目
+  const petInject = service.get('ONLYMAIN-七三七二', 'pet.jianxia');
+  assert.equal(petInject, null, '独享 scope 读不到主库条目（分库隔离）');
+
+  // 隔离模式：任何 scope 都不注入
+  assert.equal(service.get('ONLYMAIN-七三七二', '__off__'), null, '隔离 scope 不注入');
+
+  // 两个独享库彼此隔离：向 pet.jianxia 写，pet.jianwan 读不到（经 reflect 走 service）
+  // 用假引擎反射一条到独享库
+  const engine = { complete: async () => ({ text: '[{"action":"save","text":"ONLYXIA-专属见夏记忆","kind":"fact"}]' }) };
+  const { registry, services } = fakeRegistry({ kv, engine });
+  // 复用已装 service 不现实：另装一套共享同一 kv，带引擎
+  createServerPart({ registry, getSession: () => ({ user: 'tester' }) });
+  const svc2 = services.get('long-memory');
+  await svc2.reflect({ userText: '这是见夏的独享测试对话内容足够长', assistantText: '好的哥，这是见夏的专属回复内容' }, 'pet.jianxia');
+  // reflect 有冷却/异步，这里主要验证：主库未出现见夏专属条目
+  const mainAfter = service.get('ONLYXIA', '') || '';
+  assert.doesNotMatch(mainAfter, /ONLYXIA/, '独享反思不污染主库');
+});

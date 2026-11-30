@@ -22,6 +22,7 @@ import { notifyRootsChanged } from './workspace-prefs';
 import { setRunnerGlobalConsumer, startRunnerRun, resolveRunnerApproval, interruptRunnerRun, restoreRunnerRuns, probeRunner, resumeRunnerRun, setRunnerRestoreHandler, findRunningRun } from './runnerBridge';
 import { createLiveTurn, attachRunnerLive } from './liveTurn';
 import { setRunnerAttach } from './liveOverlay';
+import { installPetBridge } from './petBridge';
 import { bindEngineCatalog, loadEngines, supportsSlashSkills, supportsTools } from './engineCatalog';
 export type { StreamEnvelope } from './runnerTypes';
 import type { StreamEnvelope } from './runnerTypes';
@@ -150,6 +151,8 @@ export const chatLitePlugin: LitePlugin = {
   },
   setup(api) {
     hostApi = api;
+    // 桌宠对话桥：把本插件的完整对话引擎暴露给 pet-buddy（就地对话复用，零重造）。
+    installPetBridge({ send: sendToSession, visibleText: assistantVisibleText });
     bindEngineCatalog(api);
     // 会话跳转意图（notification-center 等派发）：切到指定会话。sessionId 无效时 no-op。
     window.addEventListener(CHANNEL_SESSION_INTENT, (ev) => {
@@ -370,14 +373,21 @@ export const chatLitePlugin: LitePlugin = {
 // StreamEnvelope 已上移 plugins/chat-lite/runnerTypes.ts（runnerBridge 与本文件共用同一形状；
 // 服务端 agent-runner 的 SSE 事件同构，渲染层零改动）。
 
-/** 由 ChatInput / 快捷建议 / 队列泵调用：发送用户消息并触发流式回复 */
+/** 由 ChatInput / 快捷建议 / 队列泵调用：向当前活跃会话发送用户消息并触发流式回复。 */
 export async function sendUserMessage(text: string, attachments?: Attachment[]): Promise<void> {
+  const store = useSessionStore.getState();
+  let sessionId = store.activeId;
+  if (!sessionId) sessionId = store.createSession();
+  return sendToSession(sessionId, text, attachments);
+}
+
+/** 指定会话发送（桌宠就地对话桥用）：与 sendUserMessage 共用同一发送体，
+ *  但不抢占 activeId——桌宠会话在自己的气泡里渲染，不切走主面板当前对话。 */
+export async function sendToSession(sessionId: string, text: string, attachments?: Attachment[]): Promise<void> {
   const api = hostApi;
   const hasAttachments = !!attachments && attachments.length > 0;
   if (!api || (!text.trim() && !hasAttachments)) return;
   const store = useSessionStore.getState();
-  let sessionId = store.activeId;
-  if (!sessionId) sessionId = store.createSession();
   const sid: string = sessionId;
 
   // /name 斜杠命令（P2，plans/extension-capability-pure-plugin-plan.md §2.2）：
@@ -554,6 +564,8 @@ export async function sendUserMessage(text: string, attachments?: Attachment[]):
       workspaceId: session?.workspaceId,
       linkedWorkspaceIds: session?.linkedWorkspaceIds,
       ctxPolicy: ctxPolicyOf(sid),
+      // 记忆作用域：桌宠独享记忆经会话字段透传到 runner（空=全局库主对话零回归）
+      memoryScope: session?.memoryScope ?? '',
       ...(hasAttachments && attachments ? { attachments } : {}),
       // P0：user 消息 id 传服务端，runner 落档复用（消灭双写）
       userId,

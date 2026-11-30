@@ -56,6 +56,24 @@
   color: var(--text-dim);
   margin-top: 2px;
 }
+/* 下拉 / 文本域（形象 / 记忆 / 模型 / 角色卡） */
+.pet-select, .pet-textarea {
+  width: 100%;
+  box-sizing: border-box;
+  border: 1px solid var(--border, rgba(255, 255, 255, 0.16));
+  border-radius: 8px;
+  background: var(--bg);
+  color: var(--text, #eee);
+  font-size: 13px;
+  padding: 8px 10px;
+}
+.pet-select:focus, .pet-textarea:focus { outline: none; border-color: var(--accent); }
+.pet-textarea {
+  min-height: 84px;
+  resize: vertical;
+  line-height: 1.5;
+  font-family: inherit;
+}
 
 .pet-action-list {
   list-style: none;

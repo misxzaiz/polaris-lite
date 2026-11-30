@@ -97,6 +97,14 @@ export type ChatSessionShape = Omit<ChatSession, 'messages'> & {
    *  消息 id——仅作溯源展示，无运行时引用（分叉=复制语义，原会话零改动）。 */
   forkFromSessionId?: string;
   forkAtMsgId?: string;
+  /** 会话类型（2026-11-30 桌宠就地对话）：'pet'=桌宠专属会话，从主会话列表过滤；
+   *  缺省/其它=普通对话。对话引擎（发送/流式/工具卡/记忆/工作区）与普通会话完全共用。 */
+  kind?: 'pet';
+  /** 桌宠实例 id（kind='pet' 时标识见夏/见晚等；kind 分片与记忆域均以它命名） */
+  petId?: string;
+  /** 记忆域：''=共用全局 long-memory；'pet.<petId>'=该桌宠独享分库。
+   *  经 runner 透传到 long-memory 的 namespace；空值走原路径，主对话零回归。 */
+  memoryScope?: string;
 };
 
 /** 会话列表排序口径（唯一权威）：按创建时间倒序（最新创建在前）。
@@ -137,7 +145,7 @@ interface SessionState {
   conflicts: Record<string, { serverVersion: number }>;
   /** 正在执行编排 loop 的会话表（服务端运行态；侧栏「执行中」徽标消费） */
   runningLoops: Record<string, LoopRunState>;
-  createSession: (title?: string) => string;
+  createSession: (title?: string, extra?: { kind?: 'pet'; petId?: string; memoryScope?: string }) => string;
   setActive: (id: string) => void;
   renameSession: (id: string, title: string) => void;
   /** 置顶/取消置顶（置顶组常驻列表顶部；随会话 JSON 上云，多端一致） */
@@ -146,6 +154,8 @@ interface SessionState {
   setSessionWorkspace: (id: string, workspaceId: string | undefined) => void;
   /** 设置会话的关联只读目录（最多 3 个；主目录自动排除） */
   setSessionLinkedWorkspaces: (id: string, linked: string[]) => void;
+  /** 局部更新会话元数据（桌宠会话的记忆域/标题；随 meta 上云，多端一致） */
+  setSessionMeta: (id: string, patch: Partial<Pick<ChatSessionShape, 'memoryScope' | 'title'>>) => void;
   /** 局部更新会话级 modelRef（undefined 字段=删除该键，回到跟随全局默认）。
    *  一个入口覆盖引擎/供应商/模型/自带变体，新增引擎不再新增专属 setter。 */
   setSessionModelRef: (id: string, patch: Partial<ModelRef>) => void;
@@ -392,7 +402,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
   conflicts: {},
   runningLoops: {},
 
-  createSession: (title) => {
+  createSession: (title, extra) => {
     const id = `s-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
     // 新会话默认绑定：用户显式设过「新对话默认使用」才继承，否则跟随全局（undefined）
     const defaultWs = loadWorkspacePrefs().defaultWorkspaceId;
@@ -403,12 +413,23 @@ export const useSessionStore = create<SessionState>((set, get) => ({
       id, title: title ?? '新会话', messages: [], createdAt: Date.now(),
       ...(defaultWs ? { workspaceId: defaultWs } : {}),
       ...(defaults.modelRef ? { modelRef: defaults.modelRef } : {}),
+      ...(extra?.kind ? { kind: extra.kind } : {}),
+      ...(extra?.petId ? { petId: extra.petId } : {}),
+      ...(extra?.memoryScope ? { memoryScope: extra.memoryScope } : {}),
     });
-    set((st) => ({ sessions: sortSessions([session, ...st.sessions]), activeId: id }));
-    saveActiveHint(id);
+    // 桌宠会话不抢占活跃会话：它经窗口桥在桌宠气泡里渲染，切走主面板会话会打断用户当前对话。
+    set((st) => ({ sessions: sortSessions([session, ...st.sessions]), activeId: extra?.kind === 'pet' ? st.activeId : id }));
+    if (extra?.kind !== 'pet') saveActiveHint(id);
     versions[id] = versions[id] ?? 0;
     // 新建会话落档：meta 端点建壳（服务端 upsert）；消息此后走 /messages 增量
-    pushMetaNow(id, { title: session.title, ...(session.workspaceId ? { workspaceId: session.workspaceId } : {}), ...(session.modelRef ? { modelRef: session.modelRef } : {}) });
+    pushMetaNow(id, {
+      title: session.title,
+      ...(session.workspaceId ? { workspaceId: session.workspaceId } : {}),
+      ...(session.modelRef ? { modelRef: session.modelRef } : {}),
+      ...(session.kind ? { kind: session.kind } : {}),
+      ...(session.petId ? { petId: session.petId } : {}),
+      ...(session.memoryScope ? { memoryScope: session.memoryScope } : {}),
+    });
     return id;
   },
 
@@ -492,6 +513,11 @@ export const useSessionStore = create<SessionState>((set, get) => ({
       sessions: sortSessions(st.sessions.map((s) => (s.id === id ? touch({ ...s, linkedWorkspaceIds: linked }) : s))),
     }));
     pushMetaNow(id, { linkedWorkspaceIds: linked });
+  },
+
+  setSessionMeta: (id, patch) => {
+    set((st) => ({ sessions: sortSessions(st.sessions.map((s) => (s.id === id ? touch({ ...s, ...patch }) : s))) }));
+    pushMetaNow(id, patch);
   },
 
   setSessionModelRef: (id, patch) => {

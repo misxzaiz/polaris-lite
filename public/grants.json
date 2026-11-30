@@ -522,7 +522,8 @@
     },
     "pet-buddy": {
       "capabilities": [
-        "cap.kv"
+        "cap.kv",
+        "cap.model.admin"
       ],
       "provides": [],
       "events": [

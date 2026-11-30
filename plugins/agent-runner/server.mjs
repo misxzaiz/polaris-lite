@@ -1066,7 +1066,7 @@ function syncUserMessage(run, prompt, createdAt, userId, attachments) {
       try {
         const lmService = registry?.getService?.('long-memory');
         if (typeof lmService?.reflect === 'function' && finalAssistantText.trim()) {
-          Promise.resolve(lmService.reflect({ userText: run.userPrompt, assistantText: finalAssistantText }))
+          Promise.resolve(lmService.reflect({ userText: run.userPrompt, assistantText: finalAssistantText }, run.memoryScope ?? ''))
             .catch(() => { /* 反思失败静默 */ });
         }
       } catch { /* 反思不可用：跳过 */ }
@@ -1103,6 +1103,7 @@ function syncUserMessage(run, prompt, createdAt, userId, attachments) {
         ctxWindow: run.ctxWindow, ctxPolicy: run.ctxPolicy, acc: run.acc,
         extraToolDefs: run.extraToolDefs, shellHint: run.shellHint,
         boundRootId: run.boundRootId, execCwd: run.execCwd, device: run.device,
+        memoryScope: run.memoryScope ?? '',
       });
       while (resumableRuns.size > MAX_RESUMABLE_RUNS) {
         const oldest = resumableRuns.keys().next().value;
@@ -1268,7 +1269,9 @@ function syncUserMessage(run, prompt, createdAt, userId, attachments) {
     // prompt 作 hint 传入（v2.1 auto-recall）：插件按本轮消息关键词扫描相关条目附注入。
     try {
       const lmService = registry?.getService?.('long-memory');
-      const lm = lmService?.get?.(prompt);
+      // memoryScope（2026-11-30 桌宠独享记忆）：缺省/空=全局库（零回归）；
+      // 'pet.<id>'=独享分库；'__off__'=隔离（service 返回 null，不注入）。
+      const lm = lmService?.get?.(prompt, run.memoryScope ?? '');
       if (typeof lm === 'string' && lm.trim()) {
         seg('长期记忆', `\n\n${lm.trim()}`);
       }
@@ -1476,6 +1479,9 @@ function syncUserMessage(run, prompt, createdAt, userId, attachments) {
         assistantId,
         // 发起端设备名（「执行中」徽标 hover 展示「xx 发起 · 已执行 Ns」用）
         device: String(body.device ?? '编排服务端').slice(0, 40),
+        // 记忆作用域（2026-11-30 桌宠独享记忆）：''=全局库 / 'pet.<id>'=独享 / '__off__'=隔离。
+        // 前端 startRunnerRun 从会话 memoryScope 透传；缺省空串=主对话零回归。
+        memoryScope: String(body.memoryScope ?? '').slice(0, 64),
         phase: 'running',
         startedAt: Date.now(),
         seq: 0,
@@ -1564,7 +1570,7 @@ function syncUserMessage(run, prompt, createdAt, userId, attachments) {
         model: snap.model, execCwd: snap.execCwd, boundRootId: snap.boundRootId, shellHint: snap.shellHint,
         acc: snap.acc ?? new UsageAccumulator(), ctxWindow: snap.ctxWindow ?? 0, ctxPolicy: snap.ctxPolicy ?? { autoCompact: true, threshold: 0.75, keepRecent: 6 },
         shadow: [...snap.shadow], compacting: false,
-        guardrail: readGuardrail(),
+        guardrail: readGuardrail(), memoryScope: snap.memoryScope ?? '',
       };
       // 半截 prefill：shadow 尾是 assistant 半截，续写时下方 runLoop 会自然接续；
       // 追加续写提示（对齐前端 resume 不带 prompt 的语义：直接续，不注入用户问句）。

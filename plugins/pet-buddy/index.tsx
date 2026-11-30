@@ -19,9 +19,11 @@ import { getIsNarrow, subscribeNarrow } from '../shell-chrome/narrowBridge';
 import { fetchActions, playAction, type PetAction } from './actions';
 import {
   DEFAULT_CONFIG, NARROW_SCALE, loadConfig, saveConfig, subscribeConfig, subscribeReset, setPetApi,
-  type PetConfig,
+  memoryScopeOf, type PetConfig,
 } from './store';
 import { PetSettingsPanel } from './Panel';
+import { PetChatBubble } from './PetChatBubble';
+import { chatAvailable } from './petChat';
 import './pet.css';
 
 /* ---------------- sprite 帧（构建期内联 base64，产物自足） ---------------- */
@@ -103,6 +105,9 @@ function PetBuddy(): JSX.Element {
   const posRef = useRef(pos);
   const justDragged = useRef(false);
   const cancelRef = useRef<(() => void) | null>(null);
+  /** 头顶 ··· 菜单开合 + 就地对话气泡开合 */
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [chatOpen, setChatOpen] = useState(false);
 
   // 挂载：窄屏订阅 + 配置订阅 + 归位订阅 + 恢复存档 + 拉动作表（+30s 轮询感知 AI 注册）
   useEffect(() => {
@@ -129,7 +134,7 @@ function PetBuddy(): JSX.Element {
   // 页面隐藏或正在拖拽时跳过，不写 kv（避免频繁写盘），用 transition 平滑滑行。
   // cfg.walk 关闭时整个定时器不启动。
   useEffect(() => {
-    if (!cfg.walk) return;
+    if (!cfg.walk || chatOpen) return; // 对话气泡打开时暂停游走，免得她跑掉气泡跟不上
     let timer: ReturnType<typeof setTimeout> | null = null;
     let stopped = false;
     const schedule = (): void => {
@@ -149,7 +154,7 @@ function PetBuddy(): JSX.Element {
     };
     schedule();
     return () => { stopped = true; if (timer) clearTimeout(timer); };
-  }, [cfg.walk]);
+  }, [cfg.walk, chatOpen]);
 
   // 播放动作：manual=点击；auto=对话结束事件（动作表由 kv 驱动，30s 轮询感知 AI 注册）
   const play = (id: string): void => {
@@ -226,31 +231,78 @@ function PetBuddy(): JSX.Element {
   // 两屏统一渲染：同一透明帧 PetSprite + 呼吸 + 动作 + 拖拽 + 随机游走；
   // 唯一差别是窄屏按 NARROW_SCALE 缩放（不套白底卡片，去掉与桌面的视觉割裂）。
   const size = narrow ? Math.round(cfg.size * NARROW_SCALE) : cfg.size;
+  const petName = cfg.petId === 'jianwan' ? '见晚' : '见夏';
+  const overlayRoot = typeof window !== 'undefined' ? document.getElementById('plite-overlay-root') : null;
   return (
-    <div
-      className={`pet-buddy${narrow ? ' pet-narrow' : ''}${dragging ? ' dragging' : ''}`}
-      style={{ left: `${pos.x * 100}%`, top: `${pos.y * 100}%` }}
-    >
+    <>
       <div
-        className="pet-grab"
-        onPointerDown={startDrag}
-        onPointerMove={onDrag}
-        onPointerUp={endDrag}
-        onClick={() => { if (justDragged.current) { justDragged.current = false; return; } toggleHi(); }}
+        className={`pet-buddy${narrow ? ' pet-narrow' : ''}${dragging ? ' dragging' : ''}`}
+        style={{ left: `${pos.x * 100}%`, top: `${pos.y * 100}%` }}
       >
-        <PetSprite frameIdx={frameIdx} size={size} />
+        {/* 头顶 ··· 菜单：对话 / 打招呼 / 收起（取代脚下箭头） */}
+        <div className="pet-menu-anchor">
+          <button
+            className="pet-kebab"
+            onClick={(e) => { e.stopPropagation(); setMenuOpen((v) => !v); }}
+            aria-label="桌宠菜单"
+            title="桌宠菜单"
+          >
+            <svg viewBox="0 0 24 24" width="14" height="14" fill="currentColor">
+              <circle cx="5" cy="12" r="1.7" /><circle cx="12" cy="12" r="1.7" /><circle cx="19" cy="12" r="1.7" />
+            </svg>
+          </button>
+          {menuOpen && (
+            <div className="pet-menu" onPointerDown={(e) => e.stopPropagation()}>
+              <button
+                onClick={() => { setMenuOpen(false); setChatOpen((v) => !v); }}
+                disabled={!chatAvailable()}
+                title={chatAvailable() ? `和${petName}对话` : '对话引擎未就绪'}
+              >
+                <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
+                  <path d="M21 11.5a8.4 8.4 0 0 1-9 8.4 9 9 0 0 1-4-.9L3 20l1.1-4.6A8.4 8.4 0 0 1 12 3a8.4 8.4 0 0 1 9 8.5z" />
+                </svg>
+                对话
+              </button>
+              <button onClick={() => { setMenuOpen(false); toggleHi(); }}>
+                <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
+                  <path d="M12 3v9M8 7l4-4 4 4M5 13v6M19 13v6" />
+                </svg>
+                打招呼
+              </button>
+              <button onClick={() => { setMenuOpen(false); void saveConfig({ ...cfg, shown: false }); }}>
+                <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
+                  <path d="M6 9l6 6 6-6" />
+                </svg>
+                收起
+              </button>
+            </div>
+          )}
+        </div>
+        <div
+          className="pet-grab"
+          onPointerDown={startDrag}
+          onPointerMove={onDrag}
+          onPointerUp={endDrag}
+          onClick={() => { if (justDragged.current) { justDragged.current = false; return; } setMenuOpen(false); toggleHi(); }}
+        >
+          <PetSprite frameIdx={frameIdx} size={size} />
+        </div>
       </div>
-      <button
-        className="pet-fold"
-        onClick={() => { void saveConfig({ ...cfg, shown: false }); }}
-        aria-label="收起桌宠"
-        title="收起桌宠"
-      >
-        <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
-          <path d="M6 9l6 6 6-6" />
-        </svg>
-      </button>
-    </div>
+      {chatOpen && (
+        <PetChatBubble
+          hostApi={hostApiRef.current}
+          overlayRoot={overlayRoot}
+          petId={cfg.petId}
+          title={petName}
+          persona={cfg.persona}
+          memoryScope={memoryScopeOf(cfg.memoryMode, cfg.petId)}
+          modelId={cfg.modelId}
+          pos={pos}
+          narrow={narrow}
+          onClose={() => setChatOpen(false)}
+        />
+      )}
+    </>
   );
 }
 
@@ -260,8 +312,8 @@ export const petBuddyPlugin: LitePlugin = {
   manifest: {
     id: 'pet-buddy',
     name: '桌宠',
-    version: '0.4.0',
-    capabilities: ['cap.kv'],
+    version: '0.5.0',
+    capabilities: ['cap.kv', 'cap.model.admin'],
     provides: [],
     events: ['cap.ai.chat:event'],
     contributes: {

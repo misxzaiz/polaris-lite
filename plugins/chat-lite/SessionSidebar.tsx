@@ -154,12 +154,14 @@ export function SessionSidebar() {
   }, [q]);
 
   const filtered = useMemo(() => {
-    if (!q) return sessions;
-    const local = sessions.filter((s) => `${s.title} ${s.messages[0]?.content ?? ''}`.toLowerCase().includes(q));
+    // 桌宠专属会话（kind='pet'）不污染主对话列表——它们走桌宠气泡 UI，不在侧栏出现。
+    const visible = sessions.filter((s) => s.kind !== 'pet');
+    if (!q) return visible;
+    const local = visible.filter((s) => `${s.title} ${s.messages[0]?.content ?? ''}`.toLowerCase().includes(q));
     const hitIds = new Set(local.map((s) => s.id));
     for (const h of remoteHits ?? []) {
       if (hitIds.has(h.sessionId)) continue;
-      const s = sessions.find((x) => x.id === h.sessionId);
+      const s = visible.find((x) => x.id === h.sessionId);
       if (s) local.push(s); // 已同步列表里存在但本地筛漏了 → 远端命中补回
     }
     return local;

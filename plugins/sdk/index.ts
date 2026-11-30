@@ -133,6 +133,11 @@ export const CHANNEL_CHAT_COMMANDS = '__PLITE_CHAT_COMMANDS__';
 /** 命令登记变更事件（CustomEvent 名）：登记/注销后派发，命令面板与「命令」管理面板即时刷新。 */
 export const CHANNEL_CHAT_COMMANDS_EVENT = 'plite-chat-commands-changed';
 
+/** 桌宠对话桥（window 键，chat-lite 在 setup 挂、pet-buddy 消费）：桌宠就地对话复用
+ *  chat-lite 的完整对话引擎（会话/发送/流式/工具卡/记忆/工作区/同步），pet-buddy 只做 UI 门面。
+ *  实现见 plugins/chat-lite/petBridge.ts 的 PetChatBridge 契约。 */
+export const CHANNEL_PET_CHAT = '__PLITE_PET_CHAT__';
+
 /** 插件自定义命令贡献契约（详见 docs/plugin-commands.md）。
  *  三种 kind 对应三种执行语义：
  *  - 'insert'：选中后把命令 token（缺省 title）带入输入框，用户继续补参数后自行发送；

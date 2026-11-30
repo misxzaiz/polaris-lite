@@ -433,6 +433,41 @@ export function createServerPart(options = {}) {
   const hardOff = process.env.PLITE_LONG_MEMORY === '0';
   const kv = () => registry?.getService?.('kv-store') ?? null;
 
+  // ---- 记忆作用域（2026-11-30 桌宠独享记忆）----
+  // scope 为空 → 原全局库（主对话行为完全不变，零回归）；
+  // scope='pet.<petId>' → namespace 加后缀的独立库，见夏/见晚各记各的；
+  // scope=SCOPE_OFF（隔离）→ service 直接拒绝注入/反思，不留任何数据。
+  // 实现：包装 kv service，把 get/set/del/keys/keysWithPrefix 的 namespace 参数
+  // （内部一律传模块常量 NS）自动替换为 NS+'.'+scope。上层所有函数（settingsOf/
+  // itemsOf/buildInjectText/execToolAction…）零改动，只是收到不同的 kv 视图。
+  const SCOPE_OFF = '__off__';
+  const scopeNs = (scope) => `${NS}.${scope}`;
+  function kvFor(scope) {
+    const raw = kv();
+    if (!raw || !scope || scope === SCOPE_OFF) return raw;
+    const ns = scopeNs(scope);
+    const call = (fn, args) => {
+      if (typeof raw[fn] !== 'function') return undefined;
+      const a = Array.from(args); // 兼容 arguments（类数组无 slice）
+      if (a[0] === NS) a[0] = ns;
+      return raw[fn].apply(raw, a);
+    };
+    return {
+      get(namespace, key) {
+        const v = call('get', [namespace, key]);
+        // 独享库零配置即用：settings 缺失时给默认开启（全局库 settings 语义不变）
+        if (key === 'settings' && !v) {
+          return { enabled: true, injectLimit: DEFAULT_INJECT_LIMIT, summaryOn: true, reflectOn: true };
+        }
+        return v;
+      },
+      set: (...a) => call('set', a),
+      del: (...a) => call('del', a),
+      keys: (...a) => call('keys', a),
+      keysWithPrefix: (...a) => call('keysWithPrefix', a),
+    };
+  }
+
   // 编译/反思的进程内节流（单实例单进程，无需分布式锁）
   const compileState = { running: false, lastAt: 0, lastError: '' };
   const reflectState = { running: false, lastAt: 0, lastError: '', lastApplied: 0 };
@@ -557,8 +592,8 @@ export function createServerPart(options = {}) {
   // ---- 反思：会话结束后批量抽取（agent-runner fire-and-forget 调用）----
   // reflectState 记录 lastSkip/lastApplied/lastError：面板「活动流水」据此展示
   // 反思是否跑过、抽了几条、为什么没跑（此前全程静默，用户无从得知）。
-  async function reflectOnce({ userText, assistantText } = {}) {
-    const k = kv();
+  async function reflectOnce({ userText, assistantText } = {}, kArg) {
+    const k = kArg ?? kv();
     if (!k || hardOff) return { ok: false, skipped: 'off' };
     const st = settingsOf(k);
     if (!st.enabled || !st.reflectOn) { reflectState.lastSkip = '已关闭'; return { ok: false, skipped: 'disabled' }; }
@@ -621,13 +656,14 @@ export function createServerPart(options = {}) {
   // ---- 1. service 表注册（seedShadow 消费）----
   if (registry?.registerService && !registry.getService?.('long-memory')) {
     registry.registerService('long-memory', {
-      /** 读注入段；promptHint 传本轮用户消息时启用 auto-recall。禁用/关闭/无记忆返回 null。 */
-      get(promptHint) {
+      /** 读注入段；promptHint 传本轮用户消息时启用 auto-recall。禁用/关闭/无记忆返回 null。
+       *  scope 缺省/空=全局库；'pet.<id>'=独享库；'__off__'=隔离（不注入）。 */
+      get(promptHint, scope) {
         try {
-          if (hardOff) return null;
+          if (hardOff || scope === SCOPE_OFF) return null;
           ensureSeeded();
           scheduleCompile(); // 攒批触达即后台检查（冷却+阈值内部把关，不阻塞注入）
-          return buildInjectText(kv(), promptHint);
+          return buildInjectText(kvFor(scope), promptHint);
         } catch {
           return null;
         }
@@ -670,9 +706,10 @@ export function createServerPart(options = {}) {
           return { enabled: false, injectLimit: DEFAULT_INJECT_LIMIT, count: 0 };
         }
       },
-      /** 会话结束反思（agent-runner fire-and-forget；失败静默） */
-      reflect(input) {
-        return reflectOnce(input);
+      /** 会话结束反思（agent-runner fire-and-forget；失败静默）。scope 同 get。 */
+      reflect(input, scope) {
+        if (scope === SCOPE_OFF) return Promise.resolve({ ok: false, skipped: 'isolated' });
+        return reflectOnce(input, scope ? kvFor(scope) : kv());
       },
     });
   }

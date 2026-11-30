@@ -107,6 +107,8 @@ export async function startRunnerRun(payload: {
   linkedWorkspaceIds?: string[];
   /** 会话级上下文压缩策略 */
   ctxPolicy?: { autoCompact?: boolean; threshold?: number; keepRecent?: number };
+  /** 记忆作用域（桌宠独享记忆）：''=全局库 / 'pet.<id>'=独享 / '__off__'=隔离。缺省走全局库 */
+  memoryScope?: string;
   /** 附件（图片 base64 data URL / 文本内容；vision 由服务端能力表裁定） */
   attachments?: { name?: string; mime?: string; size?: number; content?: string; textContent?: string; thumb?: string }[];
   /** P0 回显修复：前端生成的 user 消息 id，服务端落档复用（消灭双写 id 撕裂） */

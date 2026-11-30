@@ -12,6 +12,9 @@
 
 import type { SlotHostApi } from '@sdk';
 
+/** 记忆模式：shared=共用主对话全局记忆库 / private=该桌宠独享 / off=隔离不记 */
+export type MemoryMode = 'shared' | 'private' | 'off';
+
 export interface PetConfig {
   /** 形象尺寸（px，48~200，默认 96；窄屏形态按 0.6 缩放） */
   size: number;
@@ -21,6 +24,14 @@ export interface PetConfig {
   shown: boolean;
   /** 对话结束后自动播动作（默认开；无 auto 动作时回退 hi） */
   autoReact: boolean;
+  /** 当前形象 id（见夏 jianxia / 见晚 jianwan；切换=换会话+角色卡，为多桌宠留地基） */
+  petId: string;
+  /** 记忆模式（默认 private=独享） */
+  memoryMode: MemoryMode;
+  /** 角色卡/人设提示词（写进 system-prompt 会话段；空则用插件内置默认） */
+  persona: string;
+  /** 会话级模型 id（空=跟随全局默认；对话桥 ensure 会话后由面板设置） */
+  modelId: string;
 }
 
 export const DEFAULT_CONFIG: PetConfig = {
@@ -28,7 +39,18 @@ export const DEFAULT_CONFIG: PetConfig = {
   walk: true,
   shown: true,
   autoReact: true,
+  petId: 'jianxia',
+  memoryMode: 'private',
+  persona: '',
+  modelId: '',
 };
+
+/** 记忆模式 → runner memoryScope（''=全局库 / pet.<id>=独享 / __off__=隔离） */
+export function memoryScopeOf(mode: MemoryMode, petId: string): string {
+  if (mode === 'shared') return '';
+  if (mode === 'off') return '__off__';
+  return `pet.${petId}`;
+}
 
 const KV_NS = 'pet-buddy';
 const KV_KEY_CONFIG = 'config';
@@ -64,6 +86,10 @@ function sanitize(v: unknown): PetConfig | null {
     walk: typeof o.walk === 'boolean' ? o.walk : DEFAULT_CONFIG.walk,
     shown: typeof o.shown === 'boolean' ? o.shown : DEFAULT_CONFIG.shown,
     autoReact: typeof o.autoReact === 'boolean' ? o.autoReact : DEFAULT_CONFIG.autoReact,
+    petId: typeof o.petId === 'string' && o.petId.trim() ? o.petId.trim().slice(0, 40) : DEFAULT_CONFIG.petId,
+    memoryMode: o.memoryMode === 'shared' || o.memoryMode === 'off' ? o.memoryMode : DEFAULT_CONFIG.memoryMode,
+    persona: typeof o.persona === 'string' ? o.persona.slice(0, 4000) : DEFAULT_CONFIG.persona,
+    modelId: typeof o.modelId === 'string' ? o.modelId.slice(0, 120) : DEFAULT_CONFIG.modelId,
   };
 }
 
