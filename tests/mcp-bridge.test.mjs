@@ -9,6 +9,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync, existsSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { createServer } from 'node:http';
 import { createServerPart } from '../plugins/mcp-bridge/server.mjs';
 
 const FAKE_SERVER = `
@@ -197,4 +198,95 @@ test('mcp: 连续 3 次启动失败自动禁用（僵尸 server 不再拖慢聚�
   // 第 4 次聚合：已禁用的 server 不再尝试（不再产生失败）
   const tools = await call('/api/mcp/tools');
   assert.ok(!tools.json.tools.some((x) => x.name.startsWith('mcp__dead__')));
+});
+
+// ===== http 传输支持（JSON-RPC over HTTP） =====
+function startHttpMcpServer(t) {
+  // 极简 MCP-over-HTTP server：POST /mcp 收 JSON-RPC 请求，返回 JSON 响应。
+  const tools = [
+    { name: 'httpEcho', description: 'http 回声', inputSchema: { type: 'object', properties: { msg: { type: 'string' } } } },
+    { name: 'httpFail', description: '总是失败', inputSchema: { type: 'object', properties: {} } },
+  ];
+  const srv = createServer((req, res) => {
+    let b = '';
+    req.on('data', (c) => { b += c; });
+    req.on('end', () => {
+      // 每个响应后销毁连接，避免 --test-force-exit 时悬挂 handle 触发 libuv 断言
+      res.on('finish', () => { try { req.socket.destroy(); } catch { /* 忽略 */ } });
+      let msg;
+      try { msg = JSON.parse(b); } catch { res.writeHead(400).end('bad json'); return; }
+      if (msg.method === 'initialize') {
+        res.setHeader('content-type', 'application/json');
+        res.end(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { protocolVersion: '2024-11-05', capabilities: { tools: {} }, serverInfo: { name: 'http-fake', version: '0' } } }));
+      } else if (msg.method === 'notifications/initialized') {
+        res.setHeader('content-type', 'application/json');
+        res.end(JSON.stringify({ jsonrpc: '2.0', result: null }));
+      } else if (msg.method === 'tools/list') {
+        res.setHeader('content-type', 'application/json');
+        res.end(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { tools } }));
+      } else if (msg.method === 'tools/call') {
+        const r = msg.params.name === 'httpFail'
+          ? { content: [{ type: 'text', text: 'http 故意失败' }], isError: true }
+          : { content: [{ type: 'text', text: 'HTTP_ECHO:' + ((msg.params.arguments || {}).msg ?? '') }] };
+        res.setHeader('content-type', 'application/json');
+        res.end(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: r }));
+      } else {
+        res.setHeader('content-type', 'application/json');
+        res.end(JSON.stringify({ jsonrpc: '2.0', id: msg.id, error: { code: -32601, message: 'nope' } }));
+      }
+    });
+  });
+  srv.unref(); // 不因 server 存活阻止进程退出（配合 --test-force-exit）
+  return new Promise((resolve) => {
+    srv.listen(0, '127.0.0.1', () => {
+      const port = srv.address().port;
+      resolve({
+        url: `http://127.0.0.1:${port}/mcp`,
+        close: () => new Promise((r) => srv.close(() => r())),
+      });
+    });
+  });
+}
+
+test('mcp: http 型 server 登记 + tools 聚合 + 调用 + active 排除', async (t) => {
+  const { url, close } = await startHttpMcpServer(t);
+  const { call, dataDir } = tempEnv(t);
+
+  // 静态校验：http 型缺 url → 400
+  const noUrl = await call('/api/mcp/servers', { name: 'h', transport: 'http' });
+  assert.equal(noUrl.status, 400);
+  assert.match(String(noUrl.json.error), /url/);
+
+  // 登记 http server（probe 走 fetch 握手）
+  const add = await call('/api/mcp/servers', { name: 'hhttp', transport: 'http', url, description: 'http test' });
+  assert.equal(add.json.ok, true, String(add.json.error ?? ''));
+  assert.equal(add.json.transport, 'http');
+  assert.ok(existsSync(join(dataDir, 'mcp-servers.json')));
+
+  // tools 聚合：http server 工具以 mcp__hhttp__* 出现
+  const tools = await call('/api/mcp/tools');
+  const names = tools.json.tools.map((x) => x.name);
+  assert.deepEqual(names.sort(), ['mcp__hhttp__httpEcho', 'mcp__hhttp__httpFail'].sort());
+
+  // 调用往返
+  const ok = await call('/api/mcp/call', { name: 'mcp__hhttp__httpEcho', arguments: { msg: 'hello-http' } });
+  assert.equal(ok.json.ok, true);
+  assert.equal(ok.json.stdout, 'HTTP_ECHO:hello-http');
+
+  // isError 传导
+  const bad = await call('/api/mcp/call', { name: 'mcp__hhttp__httpFail', arguments: {} });
+  assert.equal(bad.json.ok, false);
+  assert.match(String(bad.json.error), /http 故意失败/);
+
+  // active（CLI 引擎透传）应排除 http 型
+  const active = await call('/api/mcp/active');
+  assert.ok(!active.json.mcpServers.some((s) => s.server_name === 'hhttp'), 'http 型不应透传给 CLI 引擎');
+
+  await close();
+});
+
+test('mcp: http 型 url 非法 → 400 拒绝', async (t) => {
+  const { call } = tempEnv(t);
+  const bad = await call('/api/mcp/servers', { name: 'badhttp', transport: 'http', url: 'not-a-url' });
+  assert.equal(bad.status, 400);
 });

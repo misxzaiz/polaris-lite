@@ -13,6 +13,10 @@
 .mcp-dot.disabled, .mcp-dot.stopped { color: var(--text-dim, var(--text)); }
 .mcp-server-name { font-weight: 600; }
 .mcp-badge { font-size: 10px; border: 1px solid var(--border); border-radius: 4px; padding: 0 4px; color: var(--text-dim, var(--text)); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 45%; }
+.mcp-transport-badge.http { color: #4a90d9; border-color: #4a90d9; }
+.mcp-transport-row { display: flex; align-items: center; gap: 6px; }
+.mcp-transport-label { font-size: 12px; color: var(--text-dim, var(--text)); white-space: nowrap; }
+.mcp-transport-select { width: auto; min-width: 160px; }
 .mcp-count { margin-left: auto; color: var(--text-dim, var(--text)); font-size: 11px; white-space: nowrap; }
 .mcp-server-cmd { font-family: var(--font-mono, monospace); font-size: 11px; color: var(--text-dim, var(--text)); margin-top: 4px; word-break: break-all; }
 .mcp-server-err { color: #d64545; font-size: 11px; margin-top: 4px; word-break: break-all; }

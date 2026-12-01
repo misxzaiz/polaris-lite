@@ -7,6 +7,8 @@
  *
  * 配置（原生格式，唯一写目标）：<dataDir>/mcp-servers.json
  *   { "servers": { "<name>": { "command": "node", "args": ["x.js"], "env": {}, "cwd": "", "enabled": true, "timeoutMs": 30000 } } }
+ *   http 型 server：{ "transport": "http", "url": "http://host:port/mcp", "headers": {}, "enabled": true, "timeoutMs": 30000 }
+ *   注：stdio 型（默认，无 transport 或 transport=stdio）走子进程 NDJSON；http 型走 JSON-RPC over HTTP（fetch）。
  *
  * 端点：
  *   GET  /api/mcp/servers      → { servers: [{name, command, args, enabled, status, tools[], source}] }
@@ -23,6 +25,64 @@
 import { spawn } from 'node:child_process';
 import { existsSync, readFileSync, writeFileSync, appendFileSync, mkdirSync } from 'node:fs';
 import { join, resolve, dirname } from 'node:path';
+import { request as httpRequest } from 'node:http';
+import { request as httpsRequest } from 'node:https';
+
+// MCP JSON-RPC over HTTP（Streamable HTTP 传输）：POST 到 endpoint，body 为单个 JSON-RPC 请求，
+// 响应为 JSON（单个 result/error 或 JSON-RPC batch）。兼容 SSE 响应的 text/event-stream 也一并解析。
+// 用 node:http/https 直连（每请求一个 socket + Connection: close）而非全局 fetch（undici）：
+// 避免 undici 连接池在 --test-force-exit 下产生悬挂 libuv handle（Windows libuv 断言）。
+async function httpRpc(url, body, { headers = {}, timeoutMs = 30000 } = {}) {
+  const u = new URL(url);
+  const isHttps = u.protocol === 'https:';
+  const send = isHttps ? httpsRequest : httpRequest;
+  const result = await new Promise((resolve, reject) => {
+    const req = send(
+      u,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Accept': 'application/json, text/event-stream',
+          'Connection': 'close',
+          ...headers,
+        },
+      },
+      (res) => {
+        let raw = '';
+        res.setEncoding('utf8');
+        res.on('data', (c) => { raw += c; });
+        res.on('end', () => {
+          if (res.statusCode && res.statusCode >= 400) {
+            reject(new Error(`HTTP ${res.statusCode} ${res.statusMessage ?? ''} from ${url}`.trim()));
+            return;
+          }
+          resolve({ status: res.statusCode, headers: res.headers, text: raw });
+        });
+        res.on('error', reject);
+      },
+    );
+    req.on('error', reject);
+    const timer = setTimeout(() => {
+      req.destroy(new Error(`MCP http 请求超时（${timeoutMs}ms）: ${url}`));
+    }, timeoutMs);
+    req.on('close', () => clearTimeout(timer));
+    req.end(JSON.stringify(body));
+  });
+  const ct = String(result.headers?.['content-type'] ?? '');
+  let text = result.text;
+  // SSE 响应（某些 http MCP server 对 POST 也回 event-stream）：解析 data: 行拼 JSON
+  if (ct.includes('text/event-stream') || text.trimStart().startsWith('event:') || text.trimStart().startsWith('data:')) {
+    const datas = text.split('\n').filter((l) => l.startsWith('data:')).map((l) => l.slice(5).trim()).filter(Boolean);
+    text = datas[datas.length - 1] ?? '';
+  }
+  let msg;
+  try { msg = JSON.parse(text); } catch { throw new Error(`MCP http 响应非 JSON: ${text.slice(0, 200)}`); }
+  if (msg && Array.isArray(msg)) msg = msg.find((m) => m.id === body.id) ?? msg[0];
+  if (!msg) throw new Error(`MCP http 无响应: ${url}`);
+  if (msg.error) throw new Error(msg.error.message ?? String(msg.error));
+  return msg.result;
+}
 
 const PROTOCOL_VERSION = '2024-11-05';
 const START_TIMEOUT_MS = 15_000;
@@ -81,8 +141,15 @@ export function createServerPart(options = {}) {
     } catch { /* 审计失败不阻塞 */ }
   }
 
-  /** 注册静态校验：空 args / Windows 裸 .cmd 命令 / 脚本路径不存在——第一时间拒绝（E2E 实测模型高发坑） */
+  /** 注册静态校验：空 args / Windows 裸 .cmd 命令 / 脚本路径不存在——第一时间拒绝（E2E 实测模型高发坑）。
+   *  http 型：command/args 不强制，但 url 必填。 */
   function validateServerConfig(body) {
+    const transport = String(body.transport ?? 'stdio').toLowerCase();
+    if (transport === 'http') {
+      if (typeof body.url !== 'string' || !body.url.trim()) return 'http 型 server 必须提供 url（MCP endpoint，如 http://127.0.0.1:3000/mcp）';
+      try { new URL(body.url); } catch { return `url 非法: ${body.url}`; }
+      return null;
+    }
     if (typeof body.command !== 'string' || !body.command.trim()) return 'command 必须为非空字符串';
     const args = Array.isArray(body.args) ? body.args.map(String) : [];
     if (args.length === 0) return 'args 不能为空——command 必须带要执行的脚本/包路径参数，空 args 的 server 注定起不来';
@@ -102,11 +169,29 @@ export function createServerPart(options = {}) {
 
   /** 试启动握手（不落盘）：起子进程 → initialize → tools/list，返回 {ok,title,tools,error} */
   async function probeServer(body) {
+    const timeoutMs = Number(body.timeoutMs) || 15000;
+    const transport = String(body.transport ?? 'stdio').toLowerCase();
+    if (transport === 'http') {
+      // http 型握手：initialize → initialized → tools/list，全走 fetch，无子进程。
+      try {
+        const headers = body.headers && typeof body.headers === 'object' ? body.headers : {};
+        const init = await httpRpc(body.url, {
+          jsonrpc: '2.0', id: 1, method: 'initialize',
+          params: { protocolVersion: PROTOCOL_VERSION, capabilities: {}, clientInfo: { name: 'polaris-lite', version: '0.1.0' } },
+        }, { headers, timeoutMs });
+        const title = String(init?.serverInfo?.title ?? init?.serverInfo?.name ?? '');
+        await httpRpc(body.url, { jsonrpc: '2.0', method: 'notifications/initialized' }, { headers, timeoutMs });
+        const list = await httpRpc(body.url, { jsonrpc: '2.0', id: 2, method: 'tools/list' }, { headers, timeoutMs });
+        const tools = Array.isArray(list?.tools) ? list.tools.length : 0;
+        return { ok: true, title, tools };
+      } catch (e) {
+        return { ok: false, error: String(e?.message ?? e) };
+      }
+    }
     const cmd = String(body.command).trim();
     const args = Array.isArray(body.args) ? body.args.map(String) : [];
     const cwd = body.cwd ? String(body.cwd) : undefined;
     const env = { ...process.env, ...(body.env && typeof body.env === 'object' ? body.env : {}) };
-    const timeoutMs = Number(body.timeoutMs) || 15000;
     return await new Promise((resolveFn) => {
       let child;
       try {
@@ -147,10 +232,36 @@ export function createServerPart(options = {}) {
     });
   }
 
-  /** MCP stdio client：按需启动，进程级复用 */
+  /** MCP stdio client：按需启动，进程级复用。http 型走轻量 client（无子进程）。 */
   function getClient(name, cfg) {
     const existing = clients.get(name);
-    if (existing && existing.child && !existing.child.killed) return existing;
+    if (existing) {
+      if (existing.transport === 'http') return existing;
+      if (existing.child && !existing.child.killed) return existing;
+    }
+    const transport = String(cfg.transport ?? 'stdio').toLowerCase();
+    if (transport === 'http') {
+      const state = {
+        transport: 'http',
+        child: null,
+        tools: null,
+        ready: null,
+        rpc: (method, params) => httpRpc(cfg.url, { jsonrpc: '2.0', id: state.nextId++, method, params }, {
+          headers: cfg.headers ?? {}, timeoutMs: cfg.timeoutMs ?? 30000,
+        }),
+        nextId: 1,
+      };
+      state.ready = (async () => {
+        const init = await Promise.race([
+          state.rpc('initialize', { protocolVersion: PROTOCOL_VERSION, capabilities: {}, clientInfo: { name: 'polaris-lite', version: '0.1.0' } }),
+          new Promise((_, rej) => setTimeout(() => rej(new Error(`MCP ${name} http 启动超时（${cfg.timeoutMs ?? 30000}ms）`)), cfg.timeoutMs ?? 30000)),
+        ]);
+        await state.rpc('notifications/initialized', undefined).catch(() => { /* 某些 server 不实现 */ });
+        return init;
+      })();
+      clients.set(name, state);
+      return state;
+    }
     return startClient(name, cfg);
   }
 
@@ -294,7 +405,7 @@ export function createServerPart(options = {}) {
           } else {
             status = 'disabled';
           }
-          servers.push({ name, command: s.command, args: s.args ?? [], enabled: s.enabled !== false, status, tools, toolError: s.lastError ?? toolError, source: s.source ?? 'native', description: s.description ?? '', title: s.title ?? '' });
+          servers.push({ name, command: s.command, args: s.args ?? [], enabled: s.enabled !== false, status, tools, toolError: s.lastError ?? toolError, source: s.source ?? 'native', description: s.description ?? '', title: s.title ?? '', transport: s.transport ?? 'stdio', url: s.url ?? '' });
         }
         return sendJson(200, { servers });
       }
@@ -330,8 +441,9 @@ export function createServerPart(options = {}) {
           toolCount = info.tools;
         }
         const cfg = loadConfig();
+        const transport = String(body.transport ?? 'stdio').toLowerCase();
         cfg.servers[name] = {
-          command: body.command.trim(),
+          command: body.command ? String(body.command).trim() : undefined,
           args,
           env: body.env && typeof body.env === 'object' ? body.env : {},
           cwd: body.cwd ? String(body.cwd) : undefined,
@@ -340,11 +452,16 @@ export function createServerPart(options = {}) {
           source: 'native',
           description: String(body.description ?? '').trim(),
           title: title || undefined,
+          // http 型专属字段
+          transport,
+          ...(transport === 'http'
+            ? { url: String(body.url ?? '').trim(), headers: body.headers && typeof body.headers === 'object' ? body.headers : {} }
+            : {}),
         };
         saveConfig(cfg);
         invalidateClient(name); // 覆盖更新时旧连接/旧工具表立即失效
-        audit({ kind: 'config', server: name, action: 'upsert', probe: body.skipProbe !== true ? 'ok' : 'skipped' });
-        return sendJson(200, { ok: true, name, autoNamed, args, title: title || undefined, tools: toolCount });
+        audit({ kind: 'config', server: name, action: 'upsert', transport, probe: body.skipProbe !== true ? 'ok' : 'skipped' });
+        return sendJson(200, { ok: true, name, autoNamed, args, transport, title: title || undefined, tools: toolCount });
       }
 
       if (pathname === '/api/mcp/servers/remove' && req.method === 'POST') {
@@ -427,10 +544,10 @@ export function createServerPart(options = {}) {
       }
 
       if (pathname === '/api/mcp/active' && req.method === 'GET') {
-        // CLI 引擎（codebuddy）透传用：仅返回启用的 stdio server
+        // CLI 引擎（codebuddy）透传用：仅返回启用的 stdio server（http 型 CLI 引擎不支持，排除）
         const cfg = loadConfig();
         const mcpServers = Object.entries(cfg.servers)
-          .filter(([, s]) => s.enabled !== false)
+          .filter(([, s]) => s.enabled !== false && String(s.transport ?? 'stdio') !== 'http')
           .map(([name, s]) => ({ server_name: name, command: s.command, args: s.args ?? [] }));
         return sendJson(200, { mcpServers });
       }

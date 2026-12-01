@@ -189,7 +189,7 @@ function createMcpAdminHandler(api: SlotHostApi): CapabilityHandler {
         return { ok: true, ...(await resp.json()) };
       }
       if (req.action === 'add') {
-        const payload = (req.payload ?? {}) as { name?: string; command?: string; args?: string[]; env?: Record<string, string>; enabled?: boolean; description?: string };
+        const payload = (req.payload ?? {}) as { name?: string; command?: string; args?: string[]; env?: Record<string, string>; enabled?: boolean; description?: string; transport?: string; url?: string; headers?: Record<string, string> };
         const resp = await fetch('/api/mcp/servers', {
           method: 'POST',
           credentials: 'include',
@@ -202,7 +202,7 @@ function createMcpAdminHandler(api: SlotHostApi): CapabilityHandler {
         return { ok: true };
       }
       if (req.action === 'probe') {
-        const payload = (req.payload ?? {}) as { name?: string; command?: string; args?: string[] };
+        const payload = (req.payload ?? {}) as { name?: string; command?: string; args?: string[]; transport?: string; url?: string; headers?: Record<string, string> };
         const resp = await fetch('/api/mcp/servers/probe', {
           method: 'POST',
           credentials: 'include',

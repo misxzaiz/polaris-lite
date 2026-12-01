@@ -32,6 +32,8 @@ interface McpServer {
   source: string;
   description?: string;
   title?: string;
+  transport?: 'stdio' | 'http';
+  url?: string;
 }
 
 async function admin<T>(action: string, payload?: Record<string, unknown>): Promise<T> {
@@ -96,7 +98,7 @@ export function McpPanel() {
   const [error, setError] = useState('');
   const [expanded, setExpanded] = useState<string | null>(null);
   const [armDelete, setArmDelete] = useState<string | null>(null);
-  const [form, setForm] = useState<{ name: string; command: string; args: string; description: string }>({ name: '', command: '', args: '', description: '' });
+  const [form, setForm] = useState<{ name: string; command: string; args: string; description: string; transport: 'stdio' | 'http'; url: string; headers: string }>({ name: '', command: '', args: '', description: '', transport: 'stdio', url: '', headers: '' });
   const [probe, setProbe] = useState<{ ok: boolean; title?: string; tools?: number; error?: string } | null>(null);
   const [showForm, setShowForm] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -120,21 +122,38 @@ export function McpPanel() {
     return () => off?.();
   }, [refresh]);
 
+  /** 解析 args：JSON 数组或每行一个 */
+  const parseArgs = (raw: string): string[] => {
+    const s = (raw ?? '').trim();
+    if (s.startsWith('[')) {
+      try {
+        const parsed = JSON.parse(s);
+        if (Array.isArray(parsed)) return parsed.map(String).filter(Boolean);
+      } catch { /* 非 JSON：按行解析兜底 */ }
+    }
+    return s.split('\n').map((x) => x.trim()).filter(Boolean);
+  };
+
   /** 试启动握手（不落盘）：先验证配置能起、MCP initialize 能过，通过才解锁保存 */
   const probeServer = async () => {
-    if (!form.command.trim() || !form.args.trim()) { setProbe({ ok: false, error: 'command 和 args 必填' }); return; }
+    if (form.transport === 'http') {
+      if (!form.url.trim()) { setProbe({ ok: false, error: 'http 型需填写 url' }); return; }
+    } else if (!form.command.trim() || !form.args.trim()) {
+      setProbe({ ok: false, error: 'command 和 args 必填' }); return;
+    }
     setBusy(true); setProbe(null);
     try {
-      let args: string[] = [];
-      const raw = form.args.trim();
-      if (raw.startsWith('[')) {
-        try {
-          const parsed = JSON.parse(raw);
-          if (Array.isArray(parsed)) args = parsed.map(String).filter(Boolean);
-        } catch { /* 非 JSON：按行解析兜底 */ }
+      const payload: Record<string, unknown> = { transport: form.transport, description: form.description.trim() };
+      if (form.transport === 'http') {
+        payload.url = form.url.trim();
+        if (form.headers.trim()) {
+          try { payload.headers = JSON.parse(form.headers.trim()); } catch { setProbe({ ok: false, error: 'headers 需为 JSON 对象' }); setBusy(false); return; }
+        }
+      } else {
+        payload.command = form.command.trim();
+        payload.args = parseArgs(form.args);
       }
-      if (!args.length) args = raw.split('\n').map((x) => x.trim()).filter(Boolean);
-      const r = await admin<{ ok: boolean; title?: string; tools?: number; error?: string }>('probe', { command: form.command.trim(), args });
+      const r = await admin<{ ok: boolean; title?: string; tools?: number; error?: string }>('probe', payload);
       setProbe(r);
     } catch (e) {
       setProbe({ ok: false, error: e instanceof Error ? e.message : String(e) });
@@ -144,22 +163,24 @@ export function McpPanel() {
   };
 
   const addServer = async () => {
-    if (!form.name.trim() || !form.command.trim()) return;
+    if (!form.name.trim()) return;
+    if (form.transport === 'http' && !form.url.trim()) return;
+    if (form.transport !== 'http' && !form.command.trim()) return;
     setBusy(true);
     try {
-      // args 兼容两种输入：JSON 数组粘贴（["a","b"]）或每行一个
-      let args: string[] = [];
-      const raw = form.args.trim();
-      if (raw.startsWith('[')) {
-        try {
-          const parsed = JSON.parse(raw);
-          if (Array.isArray(parsed)) args = parsed.map(String).filter(Boolean);
-        } catch { /* 非 JSON：按行解析兜底 */ }
+      const payload: Record<string, unknown> = { name: form.name.trim(), transport: form.transport, description: form.description.trim(), enabled: true };
+      if (form.transport === 'http') {
+        payload.url = form.url.trim();
+        if (form.headers.trim()) {
+          try { payload.headers = JSON.parse(form.headers.trim()); } catch { setError('headers 需为 JSON 对象'); setBusy(false); return; }
+        }
+      } else {
+        payload.command = form.command.trim();
+        payload.args = parseArgs(form.args);
       }
-      if (!args.length) args = raw.split('\n').map((s) => s.trim()).filter(Boolean);
       if (!form.description.trim()) { setError('请填写用途说明——面板上要靠它认清这个 server 是干啥的'); return; }
-      await admin('add', { name: form.name.trim(), command: form.command.trim(), args, description: form.description.trim(), enabled: true });
-      setForm({ name: '', command: '', args: '', description: '' });
+      await admin('add', payload);
+      setForm({ name: '', command: '', args: '', description: '', transport: 'stdio', url: '', headers: '' });
       setProbe(null);
       setShowForm(false);
       await refresh();
@@ -228,10 +249,11 @@ export function McpPanel() {
                 <span className="mcp-server-name">{s.name}</span>
                 {s.title ? <span className="mcp-title-tag">{s.title}</span> : null}
                 <span className="mcp-badge">{s.source}</span>
+                <span className={`mcp-badge mcp-transport-badge ${s.transport === 'http' ? 'http' : ''}`}>{s.transport === 'http' ? 'http' : 'stdio'}</span>
                 <span className="mcp-count">{s.tools.length} 工具</span>
               </div>
               {s.description ? <div className="mcp-server-desc">{s.description}</div> : null}
-              <div className="mcp-server-cmd">{s.command} {s.args.join(' ')}</div>
+              <div className="mcp-server-cmd">{s.transport === 'http' ? s.url : `${s.command} ${s.args.join(' ')}`}</div>
               {s.toolError && <div className="mcp-server-err">{s.toolError}</div>}
               {expanded === s.name && (
                 <div className="mcp-tools">
@@ -269,11 +291,31 @@ export function McpPanel() {
             <div className="mcp-form">
               <input className="mcp-input" placeholder="用途说明（必填）：这个 server 是干啥的，如 GitHub API 读写仓库" value={form.description} onChange={(e) => { setForm({ ...form, description: e.target.value }); }} />
               <input className="mcp-input" placeholder="名称（字母数字_-）" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} />
-              <input className="mcp-input" placeholder="command（如 node；Windows 下 npx 需写 npx.cmd 并带包名）" value={form.command} onChange={(e) => { setForm({ ...form, command: e.target.value }); setProbe(null); }} />
-              <textarea className="mcp-input" placeholder={'args 每行一个，或直接粘贴 JSON 数组\n如 ["D:/path/server.cjs", "stdio"]（路径须已存在）'} value={form.args} onChange={(e) => { setForm({ ...form, args: e.target.value }); setProbe(null); }} rows={3} />
+              <div className="mcp-transport-row">
+                <label className="mcp-transport-label">传输</label>
+                <select
+                  className="mcp-input mcp-transport-select"
+                  value={form.transport}
+                  onChange={(e) => { setForm({ ...form, transport: e.target.value as 'stdio' | 'http' }); setProbe(null); }}
+                >
+                  <option value="stdio">stdio（子进程）</option>
+                  <option value="http">http（远程 endpoint）</option>
+                </select>
+              </div>
+              {form.transport === 'http' ? (
+                <>
+                  <input className="mcp-input" placeholder="url（MCP endpoint，如 http://127.0.0.1:3000/mcp）" value={form.url} onChange={(e) => { setForm({ ...form, url: e.target.value }); setProbe(null); }} />
+                  <textarea className="mcp-input" placeholder={'headers（可选，JSON 对象，如 {"Authorization":"Bearer xxx"}）'} value={form.headers} onChange={(e) => { setForm({ ...form, headers: e.target.value }); setProbe(null); }} rows={2} />
+                </>
+              ) : (
+                <>
+                  <input className="mcp-input" placeholder="command（如 node；Windows 下 npx 需写 npx.cmd 并带包名）" value={form.command} onChange={(e) => { setForm({ ...form, command: e.target.value }); setProbe(null); }} />
+                  <textarea className="mcp-input" placeholder={'args 每行一个，或直接粘贴 JSON 数组\n如 ["D:/path/server.cjs", "stdio"]（路径须已存在）'} value={form.args} onChange={(e) => { setForm({ ...form, args: e.target.value }); setProbe(null); }} rows={3} />
+                </>
+              )}
               <div className="mcp-form-actions">
-                <button className="mcp-btn" disabled={busy || !form.command.trim() || !form.args.trim()} onClick={probeServer}>① 试启动握手</button>
-                <button className="mcp-btn primary" disabled={busy || !form.name.trim() || !form.command.trim() || !probe?.ok} onClick={addServer}>② 保存</button>
+                <button className="mcp-btn" disabled={busy || (form.transport === 'http' ? !form.url.trim() : !form.command.trim() || !form.args.trim())} onClick={probeServer}>① 试启动握手</button>
+                <button className="mcp-btn primary" disabled={busy || !form.name.trim() || (form.transport === 'http' ? !form.url.trim() || !probe?.ok : !form.command.trim() || !probe?.ok)} onClick={addServer}>② 保存</button>
                 <button className="mcp-btn" onClick={() => { setShowForm(false); setProbe(null); }}>取消</button>
               </div>
               {probe && (
@@ -292,7 +334,7 @@ export function McpPanel() {
         <div className="mcp-about">
           <p><b>MCP（Model Context Protocol）</b>：把外部工具服务器接入 AI 会话的标准协议。这里配置的每个 server 的工具会以 <code>mcp__服务器名__工具名</code> 出现在 AI 的工具列表中。</p>
           <p className="mcp-warn">[!] 新增 server = 允许 AI 调用其进程。只添加可信来源；来自仓库的 .mcp.json 首次导入时务必核对命令内容。</p>
-          <p>stdio server 由宿主按需拉起（15s 启动超时，崩溃自动回收）；http/sse 传输暂不支持。启用的 server 会同步透传给 CodeBuddy CLI 引擎。</p>
+          <p>stdio server 由宿主按需拉起（15s 启动超时，崩溃自动回收）；http server 走 JSON-RPC over HTTP（fetch 直连 endpoint，支持 SSE 响应）。http 型不会同步透传给 CodeBuddy CLI 引擎（CLI 只支持 stdio），但 polaris-lite 会话内工具 <code>mcp__&lt;server&gt;__&lt;tool&gt;</code> 可用。</p>
           <p>配置落盘：<code>&lt;dataDir&gt;/mcp-servers.json</code>；门控与调用均记录审计日志。</p>
         </div>
       )}
