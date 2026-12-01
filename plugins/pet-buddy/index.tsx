@@ -168,20 +168,6 @@ function PetBuddy(): JSX.Element {
               onResize={(id, scale) => patchInstance(id, { scale })}
             />
           ))}
-          {shown.length === 0 && (
-            <button
-              className="pet-dock"
-              onClick={() => cfg.instances.forEach((i) => patchInstance(i.id, { shown: true }))}
-              aria-label="展开桌宠"
-              title="展开桌宠"
-            >
-              <svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor" aria-hidden="true">
-                <circle cx="6" cy="9" r="1.6" /><circle cx="10" cy="6.2" r="1.6" />
-                <circle cx="14" cy="6.2" r="1.6" /><circle cx="18" cy="9" r="1.6" />
-                <path d="M12 10.5c2.6 0 5 2.4 5 4.6 0 1.7-1.4 2.7-3 2.7-1.1 0-1.7-.5-2-.5s-.9.5-2 .5c-1.6 0-3-1-3-2.7 0-2.2 2.4-4.6 5-4.6z" />
-              </svg>
-            </button>
-          )}
         </>
       )}
       {toast && <div className="pet-toast">{toast}</div>}
