@@ -13,8 +13,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
-  animFrames, createCharacter, deleteCharacter, fetchCharacters, fileToBase64,
-  previewAnimOf, uploadFrame, uploadView, viewUrl, type PetCharacter,
+  animFrames, bumpAssetsVersion, createCharacter, deleteCharacter, fetchCharacters, fileToBase64,
+  previewAnimOf, removeView, uploadFrame, uploadView, viewUrl, type PetCharacter,
 } from './characters';
 import { listPetWorkspaces } from './petChat';
 import {
@@ -144,6 +144,7 @@ export function PetSettingsPanel() {
   }, []);
 
   const refreshChars = useCallback(async (): Promise<void> => {
+    bumpAssetsVersion(); // 版本戳更新 → 所有资产 URL 变化 → 浏览器强制取新图（清缓存）
     const cs = await fetchCharacters();
     setCharacters(cs);
     setCharacterNames(cs);
@@ -265,6 +266,13 @@ export function PetSettingsPanel() {
     await refreshChars();
   };
 
+  const delView = async (charId: string, i: number): Promise<void> => {
+    const r = await removeView(charId, i);
+    if (!r.ok) { flash(r.error ?? '删除失败'); return; }
+    flash(`已删除参考图 ${i}`);
+    await refreshChars(); // 刷新时 bump 版本戳，剩余重排后的图也不会吃到旧缓存
+  };
+
   const current = characters.find((c) => c.id === manageId) ?? null;
 
   return (
@@ -296,6 +304,13 @@ export function PetSettingsPanel() {
           <div className="pet-manage-head">
             <button type="button" className="pet-mini-btn" onClick={() => setManageId(null)}>← 返回</button>
             <span>{current.name}</span>
+            <button
+              type="button"
+              className="pet-mini-btn"
+              onClick={() => { void refreshChars(); flash('已刷新形象（缓存已强制更新）'); }}
+            >
+              刷新
+            </button>
           </div>
           <div className="pet-drawer-preview">
             <AnimPreview char={current} anim={current.default} size={120} />
@@ -331,6 +346,14 @@ export function PetSettingsPanel() {
                       className="pet-anim-cell-img"
                       style={{ backgroundImage: `url("${viewUrl(current.id, idx)}")` }}
                     />
+                    <button
+                      type="button"
+                      className="pet-view-del"
+                      aria-label={`删除参考图 ${idx}`}
+                      onClick={(e) => { e.stopPropagation(); void delView(current.id, idx); }}
+                    >
+                      ×
+                    </button>
                     <span className="pet-anim-cell-idx">{idx}</span>
                   </div>
                 ))}

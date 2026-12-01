@@ -55,9 +55,13 @@ export async function fetchCharacters(): Promise<PetCharacter[]> {
   return FALLBACK_CHARS;
 }
 
+/** 资产版本戳（cache-bust）：上传/删除/刷新时更新，URL 变化强制浏览器取新图 */
+let assetsVersion = Date.now();
+export function bumpAssetsVersion(): void { assetsVersion = Date.now(); }
+
 /** 帧图 URL（按动画分组；i = 动画内下标，服务端按数字排序解析实际文件） */
 export function frameUrl(charId: string, anim: string, frameIdx: number): string {
-  return `/api/pet-buddy/asset?char=${encodeURIComponent(charId)}&anim=${encodeURIComponent(anim)}&i=${frameIdx}`;
+  return `/api/pet-buddy/asset?char=${encodeURIComponent(charId)}&anim=${encodeURIComponent(anim)}&i=${frameIdx}&v=${assetsVersion}`;
 }
 
 /** 某动画的完整帧 URL 列表 */
@@ -139,9 +143,9 @@ export function uploadFrame(
 }
 
 
-/** 多视图参考图 URL（i = views 内下标） */
+/** 多视图参考图 URL（i = views 内下标；带版本戳，防浏览器旧缓存） */
 export function viewUrl(charId: string, i: number): string {
-  return `/api/pet-buddy/view?char=${encodeURIComponent(charId)}&i=${i}`;
+  return `/api/pet-buddy/view?char=${encodeURIComponent(charId)}&i=${i}&v=${assetsVersion}`;
 }
 
 /** 上传一张多视图参考图（base64 PNG） */
@@ -153,6 +157,24 @@ export function uploadView(
     `/api/pet-buddy/characters/${encodeURIComponent(charId)}/view`,
     { data: base64 },
   );
+}
+
+/** 删除一张多视图参考图（服务端自动重排序号） */
+export async function removeView(
+  charId: string,
+  i: number,
+): Promise<{ ok: boolean; error?: string }> {
+  try {
+    const r = await fetch(
+      `/api/pet-buddy/characters/${encodeURIComponent(charId)}/view/${i}`,
+      { method: 'DELETE', credentials: 'same-origin' },
+    );
+    const j = (await r.json().catch(() => ({}))) as { ok?: boolean; error?: string };
+    if (r.ok && j.ok) return { ok: true };
+    return { ok: false, error: j.error ?? `HTTP ${r.status}` };
+  } catch (e) {
+    return { ok: false, error: e instanceof Error ? e.message : String(e) };
+  }
 }
 
 /** 文件 → base64（不含 data: 前缀） */
