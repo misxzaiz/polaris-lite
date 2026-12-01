@@ -8,9 +8,9 @@
  *
  * 实现形态：chat-lite setup 把本桥挂到 window[CHANNEL_PET_CHAT]，pet-buddy 读同一常量取用。
  * 与 CHANNEL_SESSION_ACTIVE/CHANNEL_FILE_BROWSER_COMPOSE 同一「window 桥」模式——跨插件
- * 零 import 依赖，字面量只在 @sdk 定义一次（构建门禁禁裸 __XXX__）。
+ * 零 import 依赖，字面量只在共享目录定义一次（构建门禁禁裸 __XXX__）。
  */
-import { CHANNEL_PET_CHAT } from '@sdk';
+import { CHANNEL_PET_CHAT } from '../shared/petBridgeChannel';
 import { useSessionStore, isToolCard } from './store';
 import type { StoreMessage } from './store';
 import { SRV } from './serverApi';

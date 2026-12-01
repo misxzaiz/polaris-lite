@@ -8,7 +8,8 @@
  *    key=session.<sid>，system-prompt 服务端 readKv 自动注入，零改该插件）；
  * 3. 发送/订阅/快照的薄封装；桥未就绪（chat-lite 未装）时优雅降级。
  */
-import { CHANNEL_PET_CHAT, type SlotHostApi } from '@sdk';
+import { CHANNEL_PET_CHAT } from '../shared/petBridgeChannel';
+import type { SlotHostApi } from '@sdk';
 
 export interface PetChatMessage {
   id: string;
