@@ -591,7 +591,9 @@ body.ws-dragging-tab { cursor: grabbing; }
      Android resizes-content 生效时变量≈0 无副作用 */
   .shell-input {
     padding: 0 12px calc(12px + env(safe-area-inset-bottom, 0px));
+    /* 2026-12-01：加 transition 缓动 + 初始 0px 兜底，避免 lift 瞬变时输入框生硬跳动 */
     transform: translateY(calc(-1 * var(--plite-kb-lift, 0px)));
+    transition: transform 0.18s var(--plite-ease);
   }
   .shell-gate::before { inset: 10px; }
   .shell-gate .slot-auth { padding: 32px 24px 28px; }

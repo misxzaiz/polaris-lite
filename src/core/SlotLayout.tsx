@@ -107,15 +107,35 @@ export function SlotLayout() {
     const vv = window.visualViewport;
     if (!vv) return;
     const onVV = (): void => {
+      // 2026-12-01 修复：仅键盘真弹出时让位。三个非键盘场景一律视为 0：
+      // ① 捏合缩放（vv.scale>1 → vv.height 按比例缩小，overlap 虚高，输入框被抬飞）
+      // ② iOS 地址栏收起/展开的 innerHeight/vv.height 异步不同步（瞬时 overlap 假值）
+      // ③ 边界回弹橡皮筋触发 vv scroll（offsetTop 抖动）
+      // 键盘弹出判定：焦点在可输入元素上，且 overlap ≥ 120px（键盘高度量级）。
+      if (vv.scale > 1.01) {
+        document.documentElement.style.setProperty('--plite-kb-lift', '0px');
+        return;
+      }
       const overlap = window.innerHeight - vv.height - vv.offsetTop;
-      document.documentElement.style.setProperty('--plite-kb-lift', `${Math.max(0, Math.round(overlap))}px`);
+      const ae = document.activeElement;
+      const typing =
+        !!ae &&
+        (ae.tagName === 'INPUT' || ae.tagName === 'TEXTAREA' || (ae as HTMLElement).isContentEditable === true);
+      const lift = typing && overlap >= 120 ? Math.round(overlap) : 0;
+      document.documentElement.style.setProperty('--plite-kb-lift', `${lift}px`);
     };
     vv.addEventListener('resize', onVV);
     vv.addEventListener('scroll', onVV);
+    // 焦点切换也重估：键盘收起瞬间 activeElement 仍是输入框、overlap 归零 → 0；
+    // 键盘弹出而 vv 事件早于 focus 到达时补一次。
+    window.addEventListener('focusin', onVV);
+    window.addEventListener('focusout', onVV);
     onVV();
     return () => {
       vv.removeEventListener('resize', onVV);
       vv.removeEventListener('scroll', onVV);
+      window.removeEventListener('focusin', onVV);
+      window.removeEventListener('focusout', onVV);
       document.documentElement.style.removeProperty('--plite-kb-lift');
     };
   }, []);
