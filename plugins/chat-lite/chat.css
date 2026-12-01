@@ -599,6 +599,10 @@
 
 @media (max-width: 768px), (hover: none) and (pointer: coarse) {
   .chat-stream { padding: 22px 16px 18px; }
+  /* 程序化滚动（⋮「跳到开头」scrollIntoView block:'start'）让位浮层顶栏：
+     无此项时目标被滚到容器顶 y≈0，钻进 60px 顶栏底下「跳过去找不到了」。
+     与既有 scroll-padding-bottom:140px（给底部输入区让位）对称补齐。 */
+  .chat-stream { scroll-padding-top: calc(env(safe-area-inset-top, 0px) + 70px); }
   .chat-conversation { gap: 24px; }
   .chat-msg { gap: 10px; }
   .chat-msg.user { max-width: 90%; }
