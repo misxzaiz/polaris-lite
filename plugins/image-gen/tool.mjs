@@ -11,11 +11,13 @@ export function registerDrawTool(registry) {
         name: 'draw',
         description:
           '文生图：按文字描述生成图片，图片卡片直接出现在对话里（可缩放/下载/全屏）。' +
-          'prompt 用中文或英文描述画面内容与风格均可。默认 1 张，最多 4 张。',
+          'prompt 用中文或英文描述画面内容与风格均可。默认 1 张，最多 4 张。' +
+          '带 image 参数 = 图生图（以参考图为基准生成同主体变体，适合保形象一致）。',
         parameters: {
           type: 'object',
           properties: {
             prompt: { type: 'string', description: '画面描述（内容/风格/构图）' },
+            image: { type: 'string', description: '参考图路径（可选）：图生图模式，生成与参考图同主体/同风格的新图（如「保持角色不变，换一个姿势」）' },
             size: { type: 'string', description: '尺寸（可选，如 1024x1024；具体支持值取决于上游）' },
             n: { type: 'number', description: '生成张数（可选，1-4，默认 1）' },
           },
@@ -30,6 +32,7 @@ export function registerDrawTool(registry) {
       if (!prompt) return { ok: false, stdout: '', stderr: '[生成失败] 缺少 prompt 参数' };
       const r = await host.callEndpoint('/api/image-gen/draw', {
         prompt,
+        ...(args.image ? { image: String(args.image) } : {}),
         size: args.size ? String(args.size) : '',
         n: Number(args.n ?? 1) || 1,
       }, signal);

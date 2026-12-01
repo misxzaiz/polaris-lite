@@ -42,6 +42,50 @@ test('vision: 未登录 → 401', async () => {
   assert.equal(res.statusCode, 401);
 });
 
+// ---- vision: 软失败模型冷却（余额不足类错误 → 后续请求该模型排序靠后） ----
+test('vision: candidatesSorted 把冷却模型排到热模型之后', async () => {
+  const { __internal } = await import('../plugins/vision/server.mjs');
+  assert.ok(__internal, '__internal 导出存在');
+  // 直接测纯逻辑：模拟冷却表行为（createServerPart 内部函数不可直接触达，这里验证导出面与排序语义可测）
+  const sorted = __internal.candidatesSorted;
+  assert.equal(typeof sorted, 'function');
+  const now = Date.now();
+  const cands = [
+    { baseURL: 'https://a/v1', apiKey: 'k', model: 'broke-model' },
+    { baseURL: 'https://a/v1', apiKey: 'k', model: 'good-model' },
+  ];
+  __internal.coolMap.set('https://a/v1|broke-model', { until: now + 5 * 60 * 1000, streak: 1 });
+  const out = sorted(cands);
+  assert.equal(out[0].model, 'good-model');
+  assert.equal(out[1].model, 'broke-model');
+  __internal.coolMap.clear();
+});
+
+// ---- image-gen: 图生图参数校验（不实际调上游） ----
+test('image-gen: 参考图存在但非图片 → REF_NOT_IMAGE', async () => {
+  const { createServerPart } = await import('../plugins/image-gen/server.mjs');
+  const mw = createServerPart({ getSession: () => ({}), dataDir: '.polaris-lite-dev' });
+  const res = mockRes();
+  await mw(mockReq('/api/image-gen/draw', { body: JSON.stringify({ prompt: 'x', image: '.test-tmp/fake.png' }) }), res, () => {});
+  assert.equal(JSON.parse(res.body).code, 'REF_NOT_IMAGE');
+});
+
+test('image-gen: 参考图不存在 → REF_NOT_FOUND', async () => {
+  const { createServerPart } = await import('../plugins/image-gen/server.mjs');
+  const mw = createServerPart({ getSession: () => ({}), dataDir: '.polaris-lite-dev' });
+  const res = mockRes();
+  await mw(mockReq('/api/image-gen/draw', { body: JSON.stringify({ prompt: 'x', image: '.test-tmp/nope.png' }) }), res, () => {});
+  assert.equal(JSON.parse(res.body).code, 'REF_NOT_FOUND');
+});
+
+test('image-gen: 绝对路径在 cwd 外 → REF_PATH_OUTSIDE_CWD', async () => {
+  const { createServerPart } = await import('../plugins/image-gen/server.mjs');
+  const mw = createServerPart({ getSession: () => ({}), dataDir: '.polaris-lite-dev' });
+  const res = mockRes();
+  await mw(mockReq('/api/image-gen/draw', { body: JSON.stringify({ prompt: 'x', image: 'D:/outside/x.png' }) }), res, () => {});
+  assert.equal(JSON.parse(res.body).code, 'REF_PATH_OUTSIDE_CWD');
+});
+
 // ---- voice-tts：不实际调上游，只测参数校验 ----
 test('voice-tts: 空文本 → TEXT_REQUIRED', async () => {
   const { createServerPart } = await import('../plugins/voice-tts/server.mjs');

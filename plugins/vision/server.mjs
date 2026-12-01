@@ -26,6 +26,41 @@ function sniffImageMime(buf) {
   return null;
 }
 
+/* 失败模型冷却表（模块级，跨请求共享）：余额不足/限流类错误短期内不再首选，
+ * 跳过它直接试下一个候选；10 分钟内再失败冷却翻倍（10→20→40 封顶），成功则清除。 */
+const COOL_BASE_MS = 10 * 60 * 1000;
+const COOL_MAX_MS = 40 * 60 * 1000;
+const coolMap = new Map(); // key: baseURL|model → { until, streak }
+
+function isSoftFail(errMsg) {
+  return /余额不足|无可用资源包|insufficient|billing|限额|限流|rate.?limit|配额|quota|401|403/i.test(String(errMsg));
+}
+
+function candidatesSorted(candidates) {
+  if (!candidates || !candidates.length) return candidates;
+  const now = Date.now();
+  const hot = [];
+  const cooled = [];
+  for (const c of candidates) {
+    const ent = coolMap.get(c.baseURL + '|' + c.model);
+    if (ent && ent.until > now) cooled.push(c); else hot.push(c);
+  }
+  return hot.concat(cooled);
+}
+
+function noteFail(modelInfo, errMsg) {
+  if (!isSoftFail(errMsg)) return;
+  const key = modelInfo.baseURL + '|' + modelInfo.model;
+  const ent = coolMap.get(key);
+  const streak = (ent?.streak ?? 0) + 1;
+  const until = Math.min(COOL_MAX_MS, Date.now() + COOL_BASE_MS * 2 ** (streak - 1));
+  coolMap.set(key, { until, streak });
+}
+
+function noteOk(modelInfo) {
+  coolMap.delete(modelInfo.baseURL + '|' + modelInfo.model);
+}
+
 export function createServerPart(options = {}) {
   const providersFile = resolve(options.dataDir ?? '.polaris-lite', 'providers.json');
   const policy = options.policy;
@@ -134,7 +169,7 @@ export function createServerPart(options = {}) {
       const buf = readFileSync(real);
       const mime = sniffImageMime(buf);
       if (!mime) return sendJson(400, { error: '不是可识别的图片格式（PNG/JPEG/WebP/GIF/BMP）', code: 'NOT_IMAGE' });
-      const candidates = resolveVisionModels();
+      const candidates = candidatesSorted(resolveVisionModels());
       if (!candidates || !candidates.length) return sendJson(500, { error: '没有可用的视觉模型：providers.json 中未找到 capabilities.vision 的模型', code: 'NO_VISION_MODEL' });
       const b64 = buf.toString('base64');
       const prompt = body.prompt ? String(body.prompt) : '';
@@ -142,17 +177,21 @@ export function createServerPart(options = {}) {
       for (const modelInfo of candidates) {
         try {
           const text = await runVision({ mime, b64, prompt, modelInfo });
+          noteOk(modelInfo);
           logger?.info?.('[vision] ok', { file: real.slice(-80), model: modelInfo.model, outLen: text.length });
           return sendJson(200, { ok: true, text, model: modelInfo.model, bytes: st.size });
         } catch (e) {
           lastErr = e;
+          noteFail(modelInfo, String(e?.message ?? e));
           logger?.warn?.('[vision] model failed, trying next', { model: modelInfo.model, err: String(e?.message ?? e).slice(0, 120) });
         }
       }
+      // 全部候选失败：若存在冷却中的模型，冷却不影响兜底重试（软失败可能是暂时性的），
+      // 但直接把真实错误给上层。
       return sendJson(502, { ok: false, error: String(lastErr?.message ?? lastErr) });
     }
     return next?.();
   };
 }
 
-export const __internal = { sniffImageMime, resolveVisionModel: null };
+export const __internal = { sniffImageMime, resolveVisionModel: null, candidatesSorted, coolMap };
