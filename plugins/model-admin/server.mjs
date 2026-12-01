@@ -128,13 +128,39 @@ export function createServerPart(options = {}) {
   };
 
   // ---------- 探测实现（迁自 providers-api,逐字节同源） ----------
+  /**
+   * /models 目录探测：富解析版（v0.5）。
+   * 除 id 外还抽取上游自报的元数据（OpenAI /models 扩展字段，部分网关返回）：
+   * - input_modalities 含 "image" → vision=true
+   * - context_length → maxInputTokens
+   * - max_output_length → maxOutputTokens
+   * 没这些字段的供应商自动退化为纯 id 清单（entries 为空对象），完全向后兼容。
+   */
   const probeCatalog = async (p) => {
     const { status, json } = await jsonFetch(`${p.baseURL}/models`, { method: 'GET', headers: p.apiKey ? authHeader(p.apiKey) : {} });
     if (status !== 200 || !json) return null;
-    const ids = (json.data ?? json.models ?? [])
-      .map((m) => (typeof m === 'string' ? m : m?.id))
-      .filter((x) => typeof x === 'string');
-    return ids.length ? ids : null;
+    const raw = (json.data ?? json.models ?? [])
+      .map((m) => (typeof m === 'string' ? { id: m } : m))
+      .filter((m) => typeof m?.id === 'string');
+    const ids = raw.map((m) => m.id);
+    if (!ids.length) return null;
+    return { ids, entries: extractUpstreamMeta(raw) };
+  };
+
+  /** 抽取上游自报元数据为 per-model entries（只收数字/模态这类可机器校验的字段） */
+  const extractUpstreamMeta = (rawModels) => {
+    const entries = {};
+    for (const m of rawModels) {
+      const patch = {};
+      const inMods = Array.isArray(m.input_modalities) ? m.input_modalities.map(String) : null;
+      if (inMods) patch.vision = inMods.includes('image');
+      const ctx = Number(m.context_length);
+      if (Number.isFinite(ctx) && ctx > 0) patch.maxInputTokens = Math.floor(ctx);
+      const outLen = Number(m.max_output_length);
+      if (Number.isFinite(outLen) && outLen > 0) patch.maxOutputTokens = Math.floor(outLen);
+      if (Object.keys(patch).length) entries[m.id] = patch;
+    }
+    return entries;
   };
 
   const probeVision = async (p, modelId) => {
@@ -400,8 +426,8 @@ export function createServerPart(options = {}) {
         throw new ProbeHttpError(400, 'BASE_URL_NOT_ALLOWED', e.message);
       }
       const apiKey = (typeof body.apiKey === 'string' && body.apiKey.trim()) || saved?.apiKey || '';
-      const ids = await probeCatalog({ baseURL, apiKey }) ?? null;
-      return { ok: true, ids, count: ids?.length ?? 0 };
+      const catalog = await probeCatalog({ baseURL, apiKey }) ?? null;
+      return { ok: true, ids: catalog?.ids ?? null, entries: catalog?.entries ?? null, count: catalog?.ids?.length ?? 0 };
     },
 
     /** 连通性测试：先试 /models，不支持则退化为最小 chat 请求 */
@@ -455,9 +481,12 @@ export function createServerPart(options = {}) {
       const models = filterIds?.length ? p.models.filter((m) => filterIds.includes(m.id)) : p.models;
       const notes = [];
       if (filterIds?.length && live) notes.push(`单模型重探：${models.map((m) => m.id).join(', ')}`);
-      const catalogIds = live ? await probeCatalog(p) : null;
+      const catalog = live ? await probeCatalog(p) : null;
+      const catalogIds = catalog?.ids ?? null;
       if (live) {
         notes.push(catalogIds ? `模型目录探测成功（${catalogIds.length} 个模型）` : '模型目录不可用（跳过 catalog 级）');
+        const metaCount = catalog ? Object.keys(catalog.entries).length : 0;
+        if (metaCount > 0) notes.push(`上游自报元数据 ${metaCount} 个模型（模态/上下文/输出上限）`);
       }
 
       let catalogEntries = null;
@@ -497,7 +526,7 @@ export function createServerPart(options = {}) {
           }
         });
       }
-      return { ok: true, catalogIds, catalogEntries, probes, notes };
+      return { ok: true, catalogIds, upstreamEntries: catalog?.entries ?? null, catalogEntries, probes, notes };
     },
 
     /**

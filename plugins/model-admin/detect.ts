@@ -8,11 +8,13 @@
  *   不含任何网络请求，因此可以在浏览器里安全执行（也不需要 key）。
  *
  * 来源优先级（低 → 高，逐层填充；高来源可覆盖低来源已写值）：
- * 1. builtin —— 内置知识表（离线兜底）；
- * 2. catalog —— 上游 /models（存在性）+ models.dev 公开目录（限值/工具/视觉初值；
+ * 1. builtin  —— 内置知识表（离线兜底）；
+ * 2. upstream —— 上游 /models 自报元数据（input_modalities/context_length/max_output_length；
+ *    供应商自己的声明，比公开目录准，但仍是声明非实测）；
+ * 3. catalog  —— models.dev 公开目录（限值/工具/视觉初值；
  *    注意：目录是「上游裸模型」规格，网关限值可能不同，只作初值）；
- * 3. probe   —— 真实请求实测（vision / tools / 思考特性 / effort 接受性）；
- * 4. reveal  —— 网关限值报错揭示（**输出上限的权威信号**，实测 MOSI 60ms 拿到 131072）。
+ * 4. probe   —— 真实请求实测（vision / tools / 思考特性 / effort 接受性）；
+ * 5. reveal  —— 网关限值报错揭示（**输出上限的权威信号**，实测 MOSI 60ms 拿到 131072）。
  *
  * 约束：probe 失败 ≠ 能力为无（失败时保留原值，宁缺毋错）；
  * 人工编辑值（detected=manual）永不被识别覆盖。
@@ -20,6 +22,15 @@
 import type { ModelCapabilities, ModelInfo } from './index';
 
 /** 服务端探测事实（不含 key、不含请求细节） */
+export interface UpstreamEntry {
+  /** 上游 /models 自报的 vision（input_modalities 含 image） */
+  vision?: boolean;
+  /** 上游 /models 自报的上下文窗口（context_length） */
+  maxInputTokens?: number;
+  /** 上游 /models 自报的输出上限（max_output_length） */
+  maxOutputTokens?: number;
+}
+
 export interface CatalogEntry {
   providerId: string;
   id: string;
@@ -55,12 +66,14 @@ export interface ProbeFacts {
   catalogIds: string[] | null;
   /** models.dev 目录命中（按模型 id；server/modelsdev-catalog.mjs 产出） */
   catalogEntries?: Record<string, CatalogEntry> | null;
+  /** 上游 /models 自报元数据（按模型 id；server probeCatalog 富解析产出） */
+  upstreamEntries?: Record<string, UpstreamEntry> | null;
   notes: string[];
   probes: Record<string, ModelProbe>;
 }
 
 /** 来源可信度排序（值合并按应用顺序，标记取最高已应用来源） */
-const SOURCE_RANK: Record<string, number> = { builtin: 0, catalog: 1, probe: 2, reveal: 3, manual: 4 };
+const SOURCE_RANK: Record<string, number> = { builtin: 0, upstream: 1, catalog: 2, probe: 3, reveal: 4, manual: 5 };
 
 /** ② builtin：常见模型家族静态知识表（前缀匹配；离线兜底） */
 const BUILTIN_TABLE: { match: RegExp; caps: Partial<ModelCapabilities> }[] = [
@@ -166,7 +179,24 @@ export function mergeModelCaps(
     notes.push('内置知识表命中');
   }
 
-  // ② catalog 初值：只填未知（0/null），不改已有值——目录限值可能不准（实测两个方向都会错）
+  // ② upstream 上游声明：/models 自报元数据（vision/context_length/max_output_length）。
+  // 供应商自己声明的规格，比 models.dev 公开目录准；只填未知值（同 catalog 的保守规则）
+  const upstreamEntry = facts.upstreamEntries?.[model.id] ?? null;
+  if (upstreamEntry) {
+    const patch: Partial<ModelCapabilities> = {};
+    if (!caps.maxInputTokens && upstreamEntry.maxInputTokens) patch.maxInputTokens = upstreamEntry.maxInputTokens;
+    if (!caps.maxOutputTokens && upstreamEntry.maxOutputTokens) patch.maxOutputTokens = upstreamEntry.maxOutputTokens;
+    if (!caps.vision && upstreamEntry.vision) patch.vision = upstreamEntry.vision;
+    if (Object.keys(patch).length) {
+      caps = { ...caps, ...patch };
+      mark('upstream');
+      notes.push('上游 /models 自报元数据');
+    } else {
+      notes.push('上游自报元数据（无新增初值）');
+    }
+  }
+
+  // ③ catalog 初值：只填未知（0/null），不改已有值——目录限值可能不准（实测两个方向都会错）
   const catalogEntry = facts.catalogEntries?.[model.id] ?? null;
   if (catalogEntry) {
     const patch: Partial<ModelCapabilities> = {};
@@ -186,7 +216,7 @@ export function mergeModelCaps(
     }
   }
 
-  // ③ probe 实测
+  // ④ probe 实测
   const probe = facts.probes?.[model.id];
   if (probe) {
     // vision

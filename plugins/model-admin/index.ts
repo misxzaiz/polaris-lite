@@ -34,7 +34,7 @@ export interface ModelCapabilities {
   /** 思考与输出共享 max_tokens 预算（截断后可能空内容）。null=未知 */
   reasoningEatsBudget?: boolean | null;
   /** 能力来源标记（自动识别结果的可信度追溯；reveal=网关限值报错揭示，权威） */
-  detected?: 'builtin' | 'catalog' | 'probe' | 'reveal' | 'manual';
+  detected?: 'builtin' | 'upstream' | 'catalog' | 'probe' | 'reveal' | 'manual';
   /** 最近一次识别时间（epoch ms；manual 编辑不清除——人工值的"来源"仍是 manual） */
   detectedAt?: number;
 }
