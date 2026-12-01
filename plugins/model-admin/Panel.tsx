@@ -1,16 +1,17 @@
 /**
- * 模型供应商管理面板 UI（v0.4）：
- * 列表 + 表单（模型独立条目编辑器）+ 逐模型能力抽屉 + 拉取模型列表 + 复制/粘贴导入 + 明文 Key 查看。
+ * 模型供应商管理面板 UI（v0.5）：推叠导航 + 宿主主题重构版。
  *
- * v0.4 变更（2026-11-21）：
- * - 模型不再用逗号串输入：每个模型是独立条目（单独添加/删除/编辑能力/设默认调用），
- *   保存不再做「拆字符串 → 按 id 反查能力」的脆弱映射，能力配置跟着条目走；
- * - 逐模型能力抽屉：token 上下限（1m/200k 简写）+ tri-state（工具/思考可关/思考耗预算）
- *   + 单模型重探（probe modelIds 过滤）+ 复制此模型；列表 chip 与表单条目共用；
- * - 「⟳ 拉取」：服务端 /api/providers/fetch-models 拉上游 /models，勾选并入（内置表自动带初值）；
- * - 复制配置 / 粘贴导入：polaris-provider-export / polaris-model-export 信封，不含 Key；
- * - 查看 API Key：服务端会话门禁 + PLITE_ALLOW_REVEAL 开关 + 审计；前端 10s 自动隐藏；
- * - P0：保存/启停/删除失败不再静默——表单内联错误条 + 列表页错误提示。
+ * v0.5 变更（2026-12-01）：
+ * - 信息架构重构（v8 原型定稿）：去四 tab/单页长滚动——总目页（供应商卷宗卡 + 登记行式模型列表）
+ *   → 点卡片头推入编辑页（‹ 返回 + 保存），拉取/识别/能力详情全部收进底部弹层；
+ * - 色板全量换宿主 --plite-* token（bg/fg/border/accent/语义色/圆角/动效），不再自带主题；
+ * - 模型行两行式（登记行）：来源印章 + 全名一行，能力徽标一行——根治 chip 徽标挤压折行；
+ * - 来源徽标新增「上游」(/models 自报元数据)；图例常驻总目页；
+ * - 识别链（server+detect）：probeCatalog 富解析（input_modalities/context_length/max_output_length），
+ *   detect 新增 upstream 声明层（builtin < upstream < catalog < probe < reveal < manual）。
+ *
+ * 功能面沿承 v0.4：模型独立条目 / 逐模型能力抽屉 / 拉取并入 / 复制粘贴导入 / 明文 Key 查看 /
+ * P0 失败可见化——全部保留，只换交互骨架与皮肤。
  */
 import { copyText } from '../shared/copyText';
 import { useEffect, useRef, useState } from 'react';
@@ -18,7 +19,7 @@ import type { ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import type { SlotHostApi } from '@sdk';
 import type { ProviderConfig, ModelInfo, PublicProvider } from './index';
-import { mergeModelCaps, type ProbeFacts } from './detect';
+import { mergeModelCaps, type ProbeFacts, type UpstreamEntry } from './detect';
 import { parseTokenCount, formatTokenCount } from './tokens';
 
 let api: SlotHostApi | null = null;
@@ -107,7 +108,7 @@ function modelExportPayload(m: ModelInfo) {
 function normalizeImportedCaps(caps: unknown): ModelInfo['capabilities'] {
   const c = (caps ?? {}) as Record<string, unknown>;
   const detected = c.detected;
-  const validDetected = ['builtin', 'catalog', 'probe', 'reveal', 'manual'];
+  const validDetected = ['builtin', 'upstream', 'catalog', 'probe', 'reveal', 'manual'];
   return {
     maxInputTokens: parseTokenCount(c.maxInputTokens) ?? 0,
     maxOutputTokens: parseTokenCount(c.maxOutputTokens) ?? 0,
@@ -182,12 +183,17 @@ export function ModelAdminPanel() {
 
   // ---- 拉取模型列表 ----
   const [fetchState, setFetchState] = useState<{
-    busy: boolean; open: boolean; ids: string[] | null; error: string | null; query: string;
+    busy: boolean; open: boolean; ids: string[] | null;
+    entries: Record<string, UpstreamEntry> | null;
+    error: string | null; query: string;
   } | null>(null);
 
   // ---- 逐模型能力抽屉（列表 chip 与表单条目共用） ----
   const [chip, setChip] = useState<{ ctx: 'form' | 'list'; providerId: string; modelId: string } | null>(null);
   const [chipBusy, setChipBusy] = useState(false);
+
+  // ---- 检定弹层（v0.5：底部弹层承载，不再内联到供应商卡） ----
+  const [detectSheet, setDetectSheet] = useState<string | null>(null);
 
   // ---- 粘贴导入 ----
   const [pasteOpen, setPasteOpen] = useState(false);
@@ -336,8 +342,8 @@ export function ModelAdminPanel() {
       return;
     }
     setFormError(null);
-    setFetchState({ busy: true, open: false, ids: null, error: null, query: '' });
-    const res = unwrapBus(await api.dispatch<{ ids: string[] | null; count: number }>({
+    setFetchState({ busy: true, open: false, ids: null, entries: null, error: null, query: '' });
+    const res = unwrapBus(await api.dispatch<{ ids: string[] | null; entries: Record<string, UpstreamEntry> | null; count: number }>({
       target: 'cap.model.admin',
       action: 'fetchModels',
       payload: {
@@ -357,20 +363,27 @@ export function ModelAdminPanel() {
       setFormError('上游 /models 未返回模型（可能不支持该端点）——请手动添加模型条目');
       return;
     }
-    setFetchState({ busy: false, open: true, ids, error: null, query: '' });
+    setFetchState({ busy: false, open: true, ids, entries: res.data.entries ?? null, error: null, query: '' });
   };
 
-  /** 把勾选的模型并入条目列表：命中内置知识表的自动带初值（detected=builtin） */
+  /** 把勾选的模型并入条目列表：内置表初值 + 上游自报元数据双源合并（detected 取最高来源） */
   const addFetchedModels = (ids: string[]): void => {
     if (!editing) return;
     const existing = new Set(editing.models.map((m) => m.id));
-    const facts: ProbeFacts = { catalogIds: ids, catalogEntries: null, notes: [], probes: {} };
+    const facts: ProbeFacts = {
+      catalogIds: ids,
+      catalogEntries: null,
+      upstreamEntries: fetchState?.entries ?? null,
+      notes: [],
+      probes: {},
+    };
     const added = ids
       .filter((id) => !existing.has(id))
       .map((id) => mergeModelCaps({ id, capabilities: { ...EMPTY_CAPS } }, facts).model);
     setEditing({ ...editing, models: [...editing.models, ...added] });
     setFetchState(null);
-    showNotice(`已加入 ${added.length} 个模型（内置表初值自动回填）`);
+    const metaCount = added.filter((m) => m.capabilities.detected === 'upstream' || m.capabilities.detected === 'catalog').length;
+    showNotice(`已加入 ${added.length} 个模型${metaCount ? `（${metaCount} 个带入上游/内置初值）` : ''}`);
   };
 
   // ================= 逐模型能力抽屉 =================
@@ -481,7 +494,7 @@ export function ModelAdminPanel() {
             <code>{target.model.id}</code>
             {target.model.capabilities.detected && (
               <span className={`ma-badge ${target.model.capabilities.detected === 'manual' ? '' : 'off'}`}>
-                {{ manual: '人工', probe: '实测', builtin: '内置表', catalog: '目录', reveal: '网关' }[target.model.capabilities.detected] ?? target.model.capabilities.detected}
+                {{ manual: '人工', probe: '实测', builtin: '内置', upstream: '上游', catalog: '目录', reveal: '网关' }[target.model.capabilities.detected] ?? target.model.capabilities.detected}
               </span>
             )}
             <button className="ma-x" aria-label="关闭" onClick={() => setChip(null)}>×</button>
@@ -696,17 +709,22 @@ export function ModelAdminPanel() {
   /** 能力徽标（列表页速览）：{label, cls} 对，cls 映射语义配色 */
   const capBadges = (m: ModelInfo): { label: string; cls: string }[] => {
     const out: { label: string; cls: string }[] = [];
-    if (m.capabilities.detected === 'manual') out.push({ label: '人工', cls: 't-manual' });
-    else if (m.capabilities.detected === 'probe') out.push({ label: '实测', cls: 't-probe' });
-    else if (m.capabilities.detected === 'reveal') out.push({ label: '网关', cls: 't-probe' });
-    else if (m.capabilities.detected === 'catalog') out.push({ label: '目录', cls: 't-builtin' });
-    else if (m.capabilities.detected === 'builtin') out.push({ label: '内置表', cls: 't-builtin' });
     if (m.capabilities.vision) out.push({ label: '图', cls: 't-vision' });
     if (m.capabilities.tools === true) out.push({ label: '工', cls: 't-vision' });
     if (m.capabilities.effort) out.push({ label: `思${EFFORT_LABEL[m.capabilities.effort] ?? m.capabilities.effort}`, cls: 't-effort' });
     if (m.capabilities.reasoningEatsBudget) out.push({ label: '思耗', cls: 't-effort' });
     if (m.capabilities.maxInputTokens > 0) out.push({ label: formatTokenCount(m.capabilities.maxInputTokens), cls: 't-ctx' });
     return out;
+  };
+
+  /** 来源印章（模型行首的色点 + 名称）：检测标记 → 语义色 */
+  const SOURCE_LABEL: Record<string, { label: string; cls: string }> = {
+    manual: { label: '人工', cls: 'src-manual' },
+    probe: { label: '实测', cls: 'src-probe' },
+    reveal: { label: '实测', cls: 'src-probe' },
+    upstream: { label: '上游', cls: 'src-upstream' },
+    catalog: { label: '目录', cls: 'src-catalog' },
+    builtin: { label: '内置', cls: 'src-builtin' },
   };
 
   const detectCapabilities = async (id: string, deep: boolean = false): Promise<void> => {
@@ -768,92 +786,109 @@ export function ModelAdminPanel() {
     showNotice(ok ? '已复制配置 JSON（不含 Key · 粘贴到其他实例可导入）' : '复制失败：请检查浏览器剪贴板权限');
   };
 
-  // ================= 表单视图 =================
+  // ================= 编辑页（推叠导航第二层：点供应商卡进入） =================
 
   if (editing) {
     return (
-      <div className="cap-panel model-admin" data-testid="model-admin">
-        <h3>{isNew ? '新增供应商' : '编辑供应商'}</h3>
-        <div className="ma-form">
-          <label>名称</label>
-          <input value={editing.name} onChange={(e) => setEditing({ ...editing, name: e.target.value })} placeholder="OpenAI" />
-          <label>Base URL</label>
-          <input value={editing.baseURL} onChange={(e) => setEditing({ ...editing, baseURL: e.target.value })} placeholder="https://api.openai.com/v1" />
-          <label>API Key {isNew ? '' : '(留空 = 不修改)'}</label>
-          <input
-            type="password"
-            value={editing.apiKey}
-            onChange={(e) => setEditing({ ...editing, apiKey: e.target.value })}
-            placeholder={isNew ? 'sk-...' : (editingKeyMasked ? `当前 ${editingKeyMasked}（留空保持不变）` : '未配置')}
-            autoComplete="new-password"
-          />
-          <span className="ma-hint" style={{ marginTop: -4 }}>
-            Key 由服务端保存（.polaris-lite/providers.json），浏览器不保留明文
-          </span>
-          <label>模型（独立条目：单独添加 / 删除 / 编辑能力 / 设默认调用）</label>
-          <div className="ma-mlist" data-testid="ma-mlist">
-            {editing.models.length === 0 && (
-              <div className="ma-mlist-empty">暂无模型 — 手动添加或 ⟳ 拉取</div>
-            )}
-            {editing.models.map((m) => (
-              <div key={m.id} className="ma-mrow">
-                <input
-                  type="radio"
-                  name="ma-active-model"
-                  title="设为默认调用模型"
-                  checked={editing.activeModel === m.id}
-                  onChange={() => setEditing({ ...editing, activeModel: m.id })}
-                />
-                <code title={m.id}>{m.id}</code>
-                <span className="ma-mbadges">
-                  {capBadges(m).map((b) => <em key={b.cls + b.label} className={b.cls}>{b.label}</em>)}
-                </span>
-                <span className="ma-mops">
-                  <button
-                    className="ma-btn"
-                    data-testid={`ma-entry-edit-${m.id}`}
-                    onClick={() => { setChip({ ctx: 'form', providerId: editing.id, modelId: m.id }); }}
-                  >
-                    能力
-                  </button>
-                  <button className="ma-btn" aria-label={`移除模型 ${m.id}`} onClick={() => removeModelEntry(m.id)}>×</button>
-                </span>
-              </div>
-            ))}
-          </div>
-          <div className="ma-fetchrow">
-            <input
-              value={addModelText}
-              onChange={(e) => setAddModelText(e.target.value)}
-              onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); addModelFromInput(); } }}
-              placeholder="输入模型 id，回车或点「添加」"
-            />
-            <button className="ma-btn" onClick={addModelFromInput}>添加</button>
-            <button className="ma-btn" aria-busy={fetchState?.busy ?? false} disabled={!editing.baseURL} onClick={() => void openFetchModels()}>
-              {fetchState?.busy ? '拉取中…' : '⟳ 拉取'}
-            </button>
-          </div>
-          <span className="ma-hint" style={{ marginTop: -2 }}>
-            拉取命中内置知识表的模型自动带初值；点条目上的「能力」进入逐模型编辑。
-          </span>
+      <div className="cap-panel model-admin ma-page-edit" data-testid="model-admin">
+        <div className="ma-bar">
+          <button className="ma-bar-back" aria-label="返回总目" onClick={() => { setEditing(null); setFormError(null); }}>‹</button>
+          <div className="ma-bar-t">{isNew ? '新增供应商' : editing.name || '编辑供应商'}</div>
+          <button className="ma-bar-act" onClick={() => void saveForm()} disabled={!editing.name || !editing.baseURL}>保存</button>
+        </div>
+        <div className="ma-body">
           {formError && (
             <div className="ma-error" data-testid="ma-form-error">
               <b>保存/拉取失败</b>
               <span>{formError}</span>
             </div>
           )}
-          <label className="ma-check">
-            <input type="checkbox" checked={editing.enabled} onChange={(e) => setEditing({ ...editing, enabled: e.target.checked })} />
-            启用
-          </label>
-          <label className="ma-check">
-            <input type="checkbox" checked={!!editing.isDefault} onChange={(e) => setEditing({ ...editing, isDefault: e.target.checked })} />
-            设为默认
-          </label>
-        </div>
-        <div className="ma-actions">
-          <button className="ma-btn primary" onClick={() => void saveForm()} disabled={!editing.name || !editing.baseURL}>保存</button>
-          <button className="ma-btn" onClick={() => { setEditing(null); setFormError(null); }}>取消</button>
+          <div className="ma-fsec">
+            <div className="ma-fsec-t">连接</div>
+            <label className="ma-lb">名称</label>
+            <input className="ma-inp" value={editing.name} onChange={(e) => setEditing({ ...editing, name: e.target.value })} placeholder="OpenAI" />
+            <label className="ma-lb">Base URL</label>
+            <input className="ma-inp" value={editing.baseURL} onChange={(e) => setEditing({ ...editing, baseURL: e.target.value })} placeholder="https://api.openai.com/v1" />
+            <label className="ma-lb">API Key {!isNew && <span className="ma-ph">留空 = 不修改</span>}</label>
+            <input
+              className="ma-inp"
+              type="password"
+              value={editing.apiKey}
+              onChange={(e) => setEditing({ ...editing, apiKey: e.target.value })}
+              placeholder={isNew ? 'sk-...' : (editingKeyMasked ? `当前 ${editingKeyMasked}（留空保持不变）` : '未配置')}
+              autoComplete="new-password"
+            />
+            <span className="ma-hint">Key 由服务端保存（providers.json），浏览器不保留明文</span>
+            <div className="ma-frow">
+              <button className="ma-btn" aria-busy={fetchState?.busy ?? false} disabled={!editing.baseURL} onClick={() => void openFetchModels()}>
+                {fetchState?.busy ? '拉取中…' : '⟳ 拉取 /models'}
+              </button>
+              <button className="ma-btn" onClick={() => void detectFromForm()} disabled={!isNew && !editing.apiKey && !editingKeyMasked}>🔍 能力检定</button>
+            </div>
+          </div>
+          <div className="ma-fsec">
+            <div className="ma-fsec-t">
+              模型登记 · {editing.models.length} 个
+              <span className="ma-fsec-add" onClick={addModelFromInput}>＋ 添加</span>
+            </div>
+            <input
+              className="ma-inp ma-add-inp"
+              value={addModelText}
+              onChange={(e) => setAddModelText(e.target.value)}
+              onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); addModelFromInput(); } }}
+              placeholder="输入模型 id，回车或点「＋ 添加」"
+            />
+            <div className="ma-mlist" data-testid="ma-mlist">
+              {editing.models.length === 0 && (
+                <div className="ma-mlist-empty">暂无模型 — 手动添加或 ⟳ 拉取</div>
+              )}
+              {editing.models.map((m) => (
+                <div key={m.id} className="ma-reg" data-testid={`ma-mrow-${m.id}`}>
+                  <div className="ma-reg-row" data-testid={`ma-entry-edit-${m.id}`} onClick={() => { setChip({ ctx: 'form', providerId: editing.id, modelId: m.id }); }}>
+                    <input
+                      type="radio"
+                      name="ma-active-model"
+                      title="设为默认调用模型"
+                      checked={editing.activeModel === m.id}
+                      onClick={(e) => e.stopPropagation()}
+                      onChange={() => setEditing({ ...editing, activeModel: m.id })}
+                    />
+                    <span className="ma-src-dot" title={`来源：${SOURCE_LABEL[m.capabilities.detected ?? 'builtin']?.label ?? '内置'}`}>
+                      <i className={SOURCE_LABEL[m.capabilities.detected ?? 'builtin']?.cls ?? 'src-builtin'} />
+                    </span>
+                    <code className="ma-reg-id" title={m.id}>{m.id}</code>
+                    {editing.activeModel === m.id && <span className="ma-reg-star" title="默认调用模型">★</span>}
+                    <button
+                      className="ma-reg-del"
+                      aria-label={`移除模型 ${m.id}`}
+                      onClick={(e) => { e.stopPropagation(); removeModelEntry(m.id); }}
+                    >✕</button>
+                  </div>
+                  <div className="ma-reg-caps">
+                    {capBadges(m).map((b) => <em key={b.cls + b.label} className={b.cls}>{b.label}</em>)}
+                    <span className="ma-reg-more" onClick={(e) => { e.stopPropagation(); setChip({ ctx: 'form', providerId: editing.id, modelId: m.id }); }}>能力 ›</span>
+                  </div>
+                </div>
+              ))}
+            </div>
+            <span className="ma-hint">拉取命中内置知识表/上游元数据的模型自动带初值；点登记行进入逐模型能力编辑。</span>
+          </div>
+          <div className="ma-fsec">
+            <div className="ma-fsec-t">状态</div>
+            <label className="ma-check">
+              <input type="checkbox" checked={editing.enabled} onChange={(e) => setEditing({ ...editing, enabled: e.target.checked })} />
+              启用
+            </label>
+            <label className="ma-check">
+              <input type="checkbox" checked={!!editing.isDefault} onChange={(e) => setEditing({ ...editing, isDefault: e.target.checked })} />
+              设为默认供应商
+            </label>
+          </div>
+          {isNew && (
+            <div className="ma-frow">
+              <button className="ma-btn ma-btn-danger" onClick={() => { setEditing(null); setFormError(null); }}>取消</button>
+            </div>
+          )}
         </div>
         {portalInto(chipTarget ? <ChipDrawer key={`${chip?.ctx}:${chip?.providerId}:${chip?.modelId}`} target={chipTarget} /> : null)}
         {portalInto(<FetchModal />)}
@@ -862,11 +897,25 @@ export function ModelAdminPanel() {
     );
   }
 
-  // ================= 列表视图 =================
+  /** 编辑页触发的检定：需要先保存（服务端按 id 检定）；新建中提示先保存 */
+  const detectFromForm = async (): Promise<void> => {
+    if (isNew) {
+      setFormError('请先保存供应商（检定需要服务端持有连接信息）');
+      return;
+    }
+    setFormError(null);
+    setDetectSheet(editing!.id);
+  };
+
+  // ================= 列表视图（总目页：推叠导航第一层） =================
 
   return (
-    <div className="cap-panel model-admin" data-testid="model-admin" onClick={() => moreOpen && setMoreOpen(null)}>
-      <h3>模型供应商</h3>
+    <div className="cap-panel model-admin ma-page-home" data-testid="model-admin" onClick={() => moreOpen && setMoreOpen(null)}>
+      <div className="ma-bar">
+        <div className="ma-bar-t">模型</div>
+        <button className="ma-bar-act" onClick={startNew}>＋ 新增</button>
+      </div>
+      <div className="ma-body">
       {configs.length === 0 && (
         <div className="ma-empty">
           <span className="ma-empty-mark" aria-hidden="true">
@@ -884,26 +933,73 @@ export function ModelAdminPanel() {
           <span>{listError}</span>
         </div>
       )}
+      <div className="ma-legend">
+        <span><i className="src-probe" />实测</span>
+        <span><i className="src-manual" />人工</span>
+        <span><i className="src-upstream" />上游</span>
+        <span><i className="src-catalog" />目录</span>
+        <span><i className="src-builtin" />内置</span>
+        <span className="ma-legend-star">★ 默认</span>
+      </div>
       <div className="ma-list">
         {configs.map((c) => {
-          const dr = detectResult[c.id];
           return (
-            <div key={c.id} className={`ma-item ${c.enabled ? '' : 'disabled'}`}>
-              <div className="ma-item-head">
-                <span className="ma-name" title={c.name}>
-                  {c.name}
-                  {c.isDefault && <span className="ma-badge">默认</span>}
-                  {!c.enabled && <span className="ma-badge off">停用</span>}
-                </span>
-                <label className="ma-switch" title="启用/停用">
+            <div key={c.id} className={`ma-dos ${c.enabled ? '' : 'disabled'}`}>
+              <div className="ma-dos-hd" data-testid={`ma-edit-${c.id}`} onClick={() => startEdit(c)}>
+                <div className="ma-dos-nm">
+                  <div className="ma-dos-title">
+                    {c.name}
+                    {c.isDefault && <span className="ma-chop">默认</span>}
+                    {!c.enabled && <span className="ma-off-chop">停用</span>}
+                  </div>
+                  <div className="ma-dos-sub">{c.baseURL}</div>
+                  <div className="ma-dos-sub">{c.hasKey ? `Key ${c.keyMasked}` : 'Key 未配置'} · {c.models.length} 模型</div>
+                </div>
+                <label className="ma-switch" title="启用/停用" onClick={(e) => e.stopPropagation()}>
                   <input type="checkbox" checked={c.enabled} onChange={() => void toggleEnabled(c)} />
                   <span />
                 </label>
+                <button
+                  className="ma-dos-more"
+                  aria-haspopup="menu"
+                  aria-expanded={moreOpen === c.id}
+                  aria-label={`${c.name} 更多操作`}
+                  onClick={(e) => { e.stopPropagation(); setMoreOpen(moreOpen === c.id ? null : c.id); }}
+                >⋯</button>
               </div>
-              <div className="ma-meta" title={c.baseURL}>{c.baseURL}</div>
-              <div className="ma-meta">
-                Key: {c.hasKey ? <code>{c.keyMasked}</code> : <em>未配置</em>}
-              </div>
+              {moreOpen === c.id && (
+                <div className="ma-sheet-menu" role="menu">
+                  <button role="menuitem" onClick={(e) => { e.stopPropagation(); startEdit(c); }}>编辑</button>
+                  <button role="menuitem" onClick={(e) => { e.stopPropagation(); void testConnectivity(c); }}>连通测试</button>
+                  <button role="menuitem" onClick={(e) => { e.stopPropagation(); void copyProviderConfig(c); }}>复制配置（不含 Key）</button>
+                  <button role="menuitem" disabled={!c.hasKey} onClick={(e) => { e.stopPropagation(); void openKeyView(c); }}>查看 API Key</button>
+                  <button
+                    role="menuitem"
+                    disabled={!c.hasKey}
+                    onClick={(e) => { e.stopPropagation(); setDetectSheet(c.id); }}
+                  >
+                    {detectBusy[c.id] ? '检定中…' : '能力检定'}
+                  </button>
+                  <button
+                    role="menuitem"
+                    disabled={!c.hasKey}
+                    title="深度检定：验证思考档位是否真被网关执行（行为差分，约 8k token/模型）"
+                    onClick={(e) => { e.stopPropagation(); void detectCapabilities(c.id, true); }}
+                  >
+                    深度检定（思考差分）
+                  </button>
+                  {!c.isDefault && (
+                    <button role="menuitem" onClick={(e) => { e.stopPropagation(); void setDefault(c.id); }}>设为默认</button>
+                  )}
+                  <button
+                    role="menuitem"
+                    className={`danger ${armDelete === c.id ? 'arm' : ''}`}
+                    onClick={(e) => { e.stopPropagation(); void removeWithConfirm(c.id); }}
+                  >
+                    {armDelete === c.id ? '确认删除？' : '删除'}
+                  </button>
+                </div>
+              )}
               {c.models.length > 0 && (() => {
                 const expanded = expandedChips[c.id] === true;
                 const shown = expanded ? c.models : c.models.slice(0, CHIP_LIMIT);
@@ -911,17 +1007,23 @@ export function ModelAdminPanel() {
                 return (
                   <div className="ma-models" data-testid={`ma-models-${c.id}`}>
                     {shown.map((m) => (
-                      <button
-                        key={m.id}
-                        type="button"
-                        className="ma-model-chip"
-                        data-testid={`ma-chip-${m.id}`}
-                        title={`输入 ${formatTokenCount(m.capabilities.maxInputTokens)} / 输出 ${formatTokenCount(m.capabilities.maxOutputTokens)}${m.capabilities.detectedAt ? ` / 识别于 ${new Date(m.capabilities.detectedAt).toLocaleString()}` : ''} · 点击编辑模型能力`}
-                        onClick={(e) => { e.stopPropagation(); setChip({ ctx: 'list', providerId: c.id, modelId: m.id }); }}
-                      >
-                        <code>{m.id}</code>
-                        {capBadges(m).map((b) => <em key={b.cls + b.label} className={b.cls}>{b.label}</em>)}
-                      </button>
+                      <div key={m.id} className="ma-reg">
+                        <div
+                          className="ma-reg-row"
+                          data-testid={`ma-chip-${m.id}`}
+                          title={`输入 ${formatTokenCount(m.capabilities.maxInputTokens)} / 输出 ${formatTokenCount(m.capabilities.maxOutputTokens)}${m.capabilities.detectedAt ? ` / 识别于 ${new Date(m.capabilities.detectedAt).toLocaleString()}` : ''} · 点击编辑模型能力`}
+                          onClick={(e) => { e.stopPropagation(); setChip({ ctx: 'list', providerId: c.id, modelId: m.id }); }}
+                        >
+                          <span className="ma-src-dot" title={`来源：${SOURCE_LABEL[m.capabilities.detected ?? 'builtin']?.label ?? '内置'}`}>
+                            <i className={SOURCE_LABEL[m.capabilities.detected ?? 'builtin']?.cls ?? 'src-builtin'} />
+                          </span>
+                          <code className="ma-reg-id">{m.id}</code>
+                          {c.activeModel === m.id && <span className="ma-reg-star" title="默认调用模型">★</span>}
+                        </div>
+                        <div className="ma-reg-caps">
+                          {capBadges(m).map((b) => <em key={b.cls + b.label} className={b.cls}>{b.label}</em>)}
+                        </div>
+                      </div>
                     ))}
                     {hidden > 0 && (
                       <button
@@ -947,83 +1049,6 @@ export function ModelAdminPanel() {
               <div className={`ma-test-line ${testResult[c.id]?.busy ? 'busy' : testResult[c.id]?.ok ? 'ok' : testResult[c.id] ? 'fail' : ''}`}>
                 {testResult[c.id]?.text ?? ''}
               </div>
-              <div className="ma-row ma-ops">
-                <button className="ma-btn small" onClick={() => startEdit(c)}>编辑</button>
-                <button className="ma-btn small" onClick={() => void testConnectivity(c)}>测试</button>
-                <div className="ma-more">
-                  <button
-                    aria-haspopup="menu"
-                    aria-expanded={moreOpen === c.id}
-                    onClick={(e) => { e.stopPropagation(); setMoreOpen(moreOpen === c.id ? null : c.id); }}
-                  >
-                    更多 <span className="ma-chevron" aria-hidden="true" />
-                  </button>
-                  {moreOpen === c.id && (
-                    <div className="ma-more-menu" role="menu">
-                      <button role="menuitem" onClick={(e) => { e.stopPropagation(); startEdit(c); }}>编辑</button>
-                      <button role="menuitem" onClick={(e) => { e.stopPropagation(); void copyProviderConfig(c); }}>
-                        复制配置（不含 Key）
-                      </button>
-                      <button role="menuitem" disabled={!c.hasKey} onClick={(e) => { e.stopPropagation(); void openKeyView(c); }}>
-                        查看 API Key
-                      </button>
-                      <button
-                        role="menuitem"
-                        aria-busy={!!detectBusy[c.id]}
-                        disabled={!c.hasKey}
-                        title="自动识别各模型能力（目录初值 + 网关限值揭示 + 真实链路探测，耗时数秒）"
-                        onClick={(e) => { e.stopPropagation(); void detectCapabilities(c.id); }}
-                      >
-                        {detectBusy[c.id] ? '识别中…' : '识别模型能力'}
-                      </button>
-                      <button
-                        role="menuitem"
-                        aria-busy={!!detectBusy[c.id]}
-                        disabled={!c.hasKey}
-                        title="深度识别：验证思考档位是否真被网关执行（行为差分，约 8k token/模型）"
-                        onClick={(e) => { e.stopPropagation(); void detectCapabilities(c.id, true); }}
-                      >
-                        {detectBusy[c.id] ? '识别中…' : '深度识别（思考差分）'}
-                      </button>
-                      {!c.isDefault && (
-                        <button role="menuitem" onClick={(e) => { e.stopPropagation(); void setDefault(c.id); }}>设为默认</button>
-                      )}
-                      <button
-                        role="menuitem"
-                        className={`danger ${armDelete === c.id ? 'arm' : ''}`}
-                        onClick={(e) => { e.stopPropagation(); void removeWithConfirm(c.id); }}
-                      >
-                        {armDelete === c.id ? '确认删除？' : '删除'}
-                      </button>
-                    </div>
-                  )}
-                </div>
-              </div>
-              {dr && 'error' in dr && (
-                <pre className="ma-detect fail">{dr.error}</pre>
-              )}
-              {dr && 'reports' in dr && (
-                <div className={`ma-detect-report ${dr.ok ? 'ok' : 'fail'}`}>
-                  <div className="ma-detect-head">
-                    {dr.ok ? '识别完成' : '识别无结论'}
-                    <span className="ma-detect-sub">{dr.reports.length} 个模型</span>
-                  </div>
-                  {dr.reports.map((r) => (
-                    <div key={r.modelId} className="ma-detect-model">
-                      <code>{r.modelId}</code>
-                      {r.notes.length > 0 ? (
-                        <ul>{r.notes.map((n, i) => <li key={i}>{n}</li>)}</ul>
-                      ) : (
-                        <ul><li>无结论</li></ul>
-                      )}
-                    </div>
-                  ))}
-                  {dr.catalogNotes.map((n, i) => (
-                    <div key={i} className="ma-detect-model"><ul><li>{n}</li></ul></div>
-                  ))}
-                  {dr.note && <div className="ma-detect-note">{dr.note}</div>}
-                </div>
-              )}
             </div>
           );
         })}
@@ -1032,10 +1057,72 @@ export function ModelAdminPanel() {
         <button className="ma-btn" data-testid="ma-paste-import" onClick={() => { setPasteOpen(true); setPasteError(null); setPastePreview(null); }}>
           粘贴导入
         </button>
-        <span className="ma-hint" style={{ margin: 0 }}>粘贴其他实例复制的配置 JSON</span>
+        <span className="ma-hint">粘贴其他实例复制的配置 JSON</span>
       </div>
-      <button className="ma-btn primary wide" onClick={startNew}>新增供应商</button>
-      <p className="ma-hint">配置保存后广播 model-config-changed，引擎插件监听后免刷新热更新；点模型 chip 或表单条目「能力」可逐模型编辑；「识别模型能力」走真实链路探测（消耗少量 token），结论自动落库。</p>
+      <p className="ma-hint">点供应商卡片进入编辑；点模型登记行看能力详情；「能力检定」走真实链路探测（消耗少量 token），结论自动落库并带来源标记。</p>
+      </div>
+
+      {/* ---- 检定弹层（底部 sheet）：进度 + 报告 ---- */}
+      {portalInto(detectSheet && (() => {
+        const c = configs.find((x) => x.id === detectSheet);
+        if (!c) return null;
+        const dr = detectResult[c.id];
+        const busy = !!detectBusy[c.id];
+        return (
+          <div className="ma-overlay sheet" role="dialog" aria-label={`能力检定 ${c.name}`} onClick={(e) => e.stopPropagation()}>
+            <div className="ma-sheet">
+              <div className="ma-sheet-grab" />
+              <div className="ma-sheet-t">
+                能力检定 · {c.name}
+                <button className="ma-x" aria-label="关闭" onClick={() => setDetectSheet(null)}>×</button>
+              </div>
+              <div className="ma-sheet-body">
+                <div className="ma-probe-steps">
+                  <div className={busy ? 'run' : 'done'}><span className="no">1</span>目录探针 · /models 富元数据</div>
+                  <div className={busy ? 'run' : 'done'}><span className="no">2</span>视觉探针 · image 输入判定</div>
+                  <div className={busy ? 'run' : 'done'}><span className="no">3</span>工具探针 · tools 流式首块</div>
+                  <div className={busy ? 'run' : 'done'}><span className="no">4</span>思考探针 · reasoning 字段</div>
+                  <div className={busy ? 'run' : 'done'}><span className="no">5</span>网关揭示 · 输出上限</div>
+                </div>
+                <div className="ma-frow">
+                  <button className="ma-btn ma-btn-pri" disabled={busy || !c.hasKey} onClick={() => void detectCapabilities(c.id, false)}>
+                    {busy ? '检定中…' : '▶ 开始检定'}
+                  </button>
+                  <button className="ma-btn" disabled={busy || !c.hasKey} title="深度检定：验证思考档位是否真被网关执行（约 8k token/模型）" onClick={() => void detectCapabilities(c.id, true)}>
+                    深度检定
+                  </button>
+                  <button className="ma-btn" onClick={() => setDetectSheet(null)}>关闭</button>
+                </div>
+                {dr && 'error' in dr && (
+                  <pre className="ma-detect fail">{dr.error}</pre>
+                )}
+                {dr && 'reports' in dr && (
+                  <div className={`ma-detect-report ${dr.ok ? 'ok' : 'fail'}`}>
+                    <div className="ma-detect-head">
+                      {dr.ok ? '检定完成' : '检定无结论'}
+                      <span className="ma-detect-sub">{dr.reports.length} 个模型</span>
+                    </div>
+                    {dr.reports.map((r) => (
+                      <div key={r.modelId} className="ma-detect-model">
+                        <code>{r.modelId}</code>
+                        {r.notes.length > 0 ? (
+                          <ul>{r.notes.map((n, i) => <li key={i}>{n}</li>)}</ul>
+                        ) : (
+                          <ul><li>无结论</li></ul>
+                        )}
+                      </div>
+                    ))}
+                    {dr.catalogNotes.map((n, i) => (
+                      <div key={i} className="ma-detect-model"><ul><li>{n}</li></ul></div>
+                    ))}
+                    {dr.note && <div className="ma-detect-note">{dr.note}</div>}
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
+        );
+      })())}
 
       {/* ---- 浮层：逐模型抽屉 / 拉取 / 粘贴导入 / Key 查看（portal 到视口锚定的宿主根容器） ---- */}
       {portalInto(chipTarget ? <ChipDrawer key={`${chip?.ctx}:${chip?.providerId}:${chip?.modelId}`} target={chipTarget} /> : null)}
