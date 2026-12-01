@@ -138,6 +138,33 @@ button { -webkit-tap-highlight-color: transparent; }
 .shell-panel > .slot { border-bottom: 1px solid var(--border); }
 .shell-panel > .slot:last-child { border-bottom: none; }
 
+/* 整栏全屏（2026-12-01，workspace-layout 触发 .fs）：面板覆盖整个视口。
+   fixed/inset 归宿主（插件 CSS 门禁禁 fixed，见 build-plugins.mjs）。
+   z-index:50 盖过 topbar(30)/抽屉(40)，低于宿主 overlay-root(60)——插件浮层仍在其上。
+   移动端本就 fixed 抽屉，.fs 覆盖 width/transform；桌面端由 flex 子项转 fixed。 */
+.shell-panel.fs {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  max-width: none;
+  transform: none;
+  z-index: 50;
+  border: none;
+  box-shadow: none;
+  padding: 0;
+  border-radius: 0;
+}
+
+/* 面板工具条右侧动作区（全屏/还原 + 关闭并排）：布局排布归宿主（与 .shell-panel.fs 同文件）。
+   .shell-* 前缀受插件 CSS 门禁保护，只能定义在宿主。 */
+.shell-drawer-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex: 0 0 auto;
+}
+
 /* ===== 工作区树样式已随 workspace-layout 插件走(plugins/workspace-layout/layout.css 的 .ws-* 段) ===== */
 
 /* 以下块含 body 滚动锁/窄屏 fixed 抽屉/裸 *——壳层级,插件 CSS 门禁禁止,留宿主 */
@@ -475,6 +502,15 @@ body.ws-dragging-tab { cursor: grabbing; }
     overscroll-behavior: contain;
   }
   .shell-sidebar.open { transform: translateX(0); box-shadow: 18px 0 60px rgba(0, 0, 0, 0.5); }
+  /* 整栏全屏（移动端覆盖）：.fs 在 media 后段，宽度/变换/阴影须重新声明，
+     否则被 .shell-panel 的 width:min(86vw,340px)/transform 覆盖。z-index 50
+     盖过 drawer-mask(35)，低于宿主 overlay-root(60)。 */
+  .shell-panel.fs {
+    width: 100%;
+    transform: none;
+    box-shadow: none;
+    z-index: 50;
+  }
   .shell-panel {
     position: fixed;
     top: 0;

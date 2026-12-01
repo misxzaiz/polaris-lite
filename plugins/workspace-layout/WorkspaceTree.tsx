@@ -188,12 +188,25 @@ function AnchorView({ node }: { node: AnchorNode }) {
   const asideRef = useRef<HTMLElement | null>(null);
   const isSidebar = node.anchor === 'sidebar';
   const isPanel = node.anchor === 'panel';
+  // 整栏全屏（2026-12-01）：仅 panel 分支可用。全屏时 .shell-panel 加 .fs 类，
+  // 由 layout.css 让它覆盖整个视口（fixed/inset:0），Esc 或工具条还原按钮退出。
+  const [fs, setFs] = useState(false);
+
+  // 全屏态：Esc 退出（与宿主抽屉 Esc 关闭、插件浮层 Esc 同范式）
+  useEffect(() => {
+    if (!fs) return;
+    const onKey = (e: KeyboardEvent): void => {
+      if (e.key === 'Escape') setFs(false);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [fs]);
 
   const open = (isSidebar && drawer === 'sidebar') || (isPanel && drawer === 'panel');
   const className = isSidebar
     ? `shell-sidebar ${open ? 'open' : ''}`
     : isPanel
-      ? `shell-panel ${open ? 'open' : ''}`
+      ? `shell-panel ${open ? 'open' : ''} ${fs ? 'fs' : ''}`
       : node.anchor === 'stream'
         ? 'shell-stream'
         : 'shell-input';
@@ -274,22 +287,51 @@ function AnchorView({ node }: { node: AnchorNode }) {
     </>
   ) : (
     <>
-      {/* 能力面板关闭栏（P0-3）：面板窄屏占 87% 屏宽、顶栏按钮被自身盖住，
-          此前没有任何可见关闭入口，只能盲点左侧遮罩。侧栏不加速条——
-          汉堡按钮/遮罩/左滑三个出口已够，再放一条纯占空间的 bar 反而挤。 */}
-      {isPanel && narrow && (
+      {/* 能力面板工具条（P0-3 关闭栏 + 2026-12-01 整栏全屏）：桌面端面板常驻，
+          顶部一条「面板标题 + 全屏/还原 + 关闭」；移动端抽屉 87% 屏宽、顶栏按钮
+          被自身盖住，同样需要可见出口。窄屏下全屏按钮与关闭按钮并排，触点 >=44px。 */}
+      {isPanel && (
         <div className="shell-drawer-head">
           <span className="shell-drawer-head-title">能力面板</span>
-          <button
-            type="button"
-            className="shell-drawer-close"
-            aria-label="关闭能力面板"
-            onClick={() => setDrawer('none')}
-          >
-            <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
-              <path d="M6 6l12 12M18 6L6 18" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
-            </svg>
-          </button>
+          <div className="shell-drawer-actions">
+            {!fs ? (
+              <button
+                type="button"
+                className="shell-drawer-close"
+                aria-label="全屏能力面板"
+                title="全屏"
+                onClick={() => setFs(true)}
+              >
+                <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                  <path d="M4 9V5a1 1 0 0 1 1-1h4M20 9V5a1 1 0 0 0-1-1h-4M4 15v4a1 1 0 0 0 1 1h4M20 15v4a1 1 0 0 1-1 1h-4"
+                    stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
+                </svg>
+              </button>
+            ) : (
+              <button
+                type="button"
+                className="shell-drawer-close"
+                aria-label="退出全屏能力面板"
+                title="还原"
+                onClick={() => setFs(false)}
+              >
+                <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                  <path d="M9 4v4a1 1 0 0 1-1 1H4M15 4v4a1 1 0 0 0 1 1h4M9 20v-4a1 1 0 0 0-1-1H4M15 20v-4a1 1 0 0 1 1-1h4"
+                    stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
+                </svg>
+              </button>
+            )}
+            <button
+              type="button"
+              className="shell-drawer-close"
+              aria-label="关闭能力面板"
+              onClick={() => setDrawer('none')}
+            >
+              <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                <path d="M6 6l12 12M18 6L6 18" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
+              </svg>
+            </button>
+          </div>
         </div>
       )}
       {content}
