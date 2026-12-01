@@ -46,14 +46,17 @@ function isPng(buf) {
 
 /** 动画默认播放参数（manifest 未显式声明时使用） */
 const ANIM_PRESET = {
-  idle: { fps: 2, loop: true },
-  walk: { fps: 8, loop: true },
-  hi: { fps: 6, loop: false, next: 'idle' },
-  click: { fps: 8, loop: false, next: 'idle' },
+  idle: { fps: 12, loop: true },
+  walk: { fps: 12, loop: true },
+  hi: { fps: 12, loop: false, next: 'idle' },
+  click: { fps: 12, loop: false, next: 'idle' },
 };
 
+/** 帧率下限：动画最低 12 帧/秒（低于 12 肉眼可见卡顿，统一强制抬升） */
+const MIN_FPS = 12;
+
 function animPreset(name) {
-  const p = ANIM_PRESET[name] ?? { fps: 6, loop: false, next: 'idle' };
+  const p = ANIM_PRESET[name] ?? { fps: 12, loop: false, next: 'idle' };
   return { ...p };
 }
 
@@ -143,7 +146,7 @@ export function createServerPart(options = {}) {
       if (!ANIM_RE.test(name)) continue;
       const preset = animPreset(name);
       base.animations[name] = {
-        fps: Number.isFinite(cfg?.fps) ? Math.min(60, Math.max(0.5, cfg.fps)) : preset.fps,
+        fps: Number.isFinite(cfg?.fps) ? Math.min(60, Math.max(MIN_FPS, cfg.fps)) : Math.max(MIN_FPS, preset.fps),
         loop: typeof cfg?.loop === 'boolean' ? cfg.loop : !!preset.loop,
         ...(typeof cfg?.next === 'string' && ANIM_RE.test(cfg.next) ? { next: cfg.next } : (preset.next ? { next: preset.next } : {})),
       };
