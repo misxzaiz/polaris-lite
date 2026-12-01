@@ -165,6 +165,49 @@ button { -webkit-tap-highlight-color: transparent; }
   flex: 0 0 auto;
 }
 
+/* ===== 能力面板工具条（P0-3 关闭栏 + 2026-12-01 整栏全屏）=====
+   基础样式**全屏通用**：桌面宽屏与移动端抽屉共用同一份视觉（标题 + 全屏/还原 + 关闭）。
+   修复前整套样式只写在窄屏 media 里，宽屏(mouse hover:hover)不命中任何断点，
+   工具条退回浏览器默认 button（实测 15×23 裸按钮、无背景/无圆角/无吸顶）。
+   窄屏 media 只做触屏覆盖：命中区放大到 44px。.shell-* 门禁：只能定义在宿主。 */
+.shell-drawer-head {
+  position: sticky;
+  top: 0;
+  z-index: 6;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex: 0 0 auto;
+  height: 44px;
+  padding: 0 6px 0 14px;
+  background: var(--bg-translucent);
+  border-bottom: 1px solid var(--border);
+  backdrop-filter: blur(18px);
+}
+.shell-drawer-head-title {
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.12em;
+}
+.shell-drawer-close {
+  width: 36px;
+  height: 36px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: none;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--text-dim);
+  cursor: pointer;
+}
+.shell-drawer-close:hover { background: var(--bg-hover); color: var(--text); }
+.shell-drawer-close:active { background: var(--accent-soft); color: var(--accent-bright); }
+.shell-drawer-close svg { width: 18px; height: 18px; }
+/* 工具条吸顶后，面板内 sticky tab 条/sheet 条让出它的高度（面板专属，侧栏无此条） */
+.shell-panel .sc-wrap { top: 44px; }
+
 /* ===== 工作区树样式已随 workspace-layout 插件走(plugins/workspace-layout/layout.css 的 .ws-* 段) ===== */
 
 /* 以下块含 body 滚动锁/窄屏 fixed 抽屉/裸 *——壳层级,插件 CSS 门禁禁止,留宿主 */
@@ -528,42 +571,12 @@ body.ws-dragging-tab { cursor: grabbing; }
     overscroll-behavior: contain;
   }
   .shell-panel.open { transform: translateX(0); box-shadow: -18px 0 60px rgba(0, 0, 0, 0.5); }
-  /* 能力面板关闭栏（P0-3，WorkspaceTree 渲染）：sticky 吸顶，✕ 命中区 44px */
-  .shell-drawer-head {
-    position: sticky;
-    top: 0;
-    z-index: 6;
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    height: 44px;
-    padding: 0 6px 0 14px;
-    background: var(--bg-translucent);
-    border-bottom: 1px solid var(--border);
-    backdrop-filter: blur(18px);
-  }
-  .shell-drawer-head-title {
-    color: var(--text);
-    font-size: 12px;
-    font-weight: 600;
-    letter-spacing: 0.12em;
-  }
+  /* 触屏覆盖：能力面板工具条命中区放大到 44px（基础样式已全屏通用，见上） */
   .shell-drawer-close {
     width: 44px;
     height: 44px;
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    border: none;
-    border-radius: 50%;
-    background: transparent;
-    color: var(--text-dim);
-    cursor: pointer;
   }
-  .shell-drawer-close:active { background: var(--accent-soft); color: var(--accent-bright); }
   .shell-drawer-close svg { width: 20px; height: 20px; }
-  /* 关闭栏吸顶后，面板内 sticky tab 条/sheet 条让出它的高度（面板专属，侧栏无此条） */
-  .shell-panel .sc-wrap { top: 44px; }
   .drawer-mask {
     display: block;
     position: fixed;

@@ -41,6 +41,10 @@
  *   2026-11-30 · 工具卡计时契约字段（ToolCardData.startedAt，+3 行）：运行中实时
  *   耗时的统一起点语义，「引擎→编排→对话 UI」事实协议字段，属核心契约层职责。
  *   CORE_BUDGET 5510 → 5515。
+ *   2026-12-01 · 能力面板工具条宽屏显示修复（styles.css，+13 行）：基础样式从窄屏
+ *   media 拆出全屏通用——修复宽屏下全屏/关闭按钮退回浏览器默认 button（实测 15×23
+ *   裸按钮、无背景/无圆角/无吸顶）。`.shell-*` 前缀受插件 CSS 门禁保护只能定义在
+ *   宿主，属壳层布局职责，非业务进核心。CORE_BUDGET 5515 → 5528。
  */
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -90,8 +94,12 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
  * 经此把任意右侧面板内嵌进对话流（open_panel 工具随 panels.json 支持全部面板）。
  * 宿主只多一个 8 行的桥接点（查表函数本就是宿主核心能力），业务渲染全在插件侧。
  * CORE_BUDGET 5460 → 5475。
+ *  2026-12-01 上调 5515 → 5528：能力面板工具条宽屏显示修复（styles.css +13 行，
+ *  豁免理由见台账「2026-12-01」条——基础样式从窄屏 media 拆出全屏通用，修复宽屏
+ *  下全屏/关闭按钮退回浏览器默认样式。属壳层布局/`.shell-*` 门禁职责，非业务进核心。
+ *  注：10444c9 整栏全屏 +36 行与更早若干核心增量尚未登记，属既有欠账，另案处理。）
  */
-const CORE_BUDGET = 5515;
+const CORE_BUDGET = 5528;
 
 /** 计入预算的根（src/ + server/） */
 const SCOPES = ['src', 'server'];
