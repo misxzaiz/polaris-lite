@@ -116,6 +116,17 @@ export function SlotLayout() {
       recheckTimers.length = 0;
       for (const ms of [150, 400, 900]) recheckTimers.push(setTimeout(onVV, ms));
     };
+    // 2026-12-02 性能整改：vv resize/scroll 在滚动/橡皮筋期间每秒可触发几十次，
+    // 每次都同步写 CSS 变量 → .shell-input transform 重算 + 重绘。改为 rAF 合帧
+    // （每帧最多写一次）+ 数值未变化不写（跳过 style.setProperty 的无效赋值）。
+    let vvRaf = 0;
+    let lastLift = '';
+    const applyLift = (lift: number): void => {
+      const val = `${lift}px`;
+      if (val === lastLift) return;
+      lastLift = val;
+      document.documentElement.style.setProperty('--plite-kb-lift', val);
+    };
     const onVV = (): void => {
       // 2026-12-01 修复：仅键盘真弹出时让位。三个非键盘场景一律视为 0：
       // ① 捏合缩放（vv.scale>1 → vv.height 按比例缩小，overlap 虚高，输入框被抬飞）
@@ -123,7 +134,7 @@ export function SlotLayout() {
       // ③ 边界回弹橡皮筋触发 vv scroll（offsetTop 抖动）
       // 键盘弹出判定：焦点在可输入元素上，且 overlap ≥ 120px（键盘高度量级）。
       if (vv.scale > 1.01) {
-        document.documentElement.style.setProperty('--plite-kb-lift', '0px');
+        applyLift(0);
         return;
       }
       const overlap = window.innerHeight - vv.height - vv.offsetTop;
@@ -132,21 +143,30 @@ export function SlotLayout() {
         !!ae &&
         (ae.tagName === 'INPUT' || ae.tagName === 'TEXTAREA' || (ae as HTMLElement).isContentEditable === true);
       const lift = typing && overlap >= 120 ? Math.round(overlap) : 0;
-      document.documentElement.style.setProperty('--plite-kb-lift', `${lift}px`);
+      applyLift(lift);
       if (lift > 0) scheduleRecheck(); // 收键盘路径缺终值事件时由补算兜底
     };
-    vv.addEventListener('resize', onVV);
-    vv.addEventListener('scroll', onVV);
+    const onVVRaf = (): void => {
+      vvRaf = 0;
+      onVV();
+    };
+    const onVVScheduled = (): void => {
+      if (vvRaf) return;
+      vvRaf = requestAnimationFrame(onVVRaf);
+    };
+    vv.addEventListener('resize', onVVScheduled);
+    vv.addEventListener('scroll', onVVScheduled);
     // 焦点切换也重估：键盘收起瞬间 activeElement 仍是输入框、overlap 归零 → 0；
     // 键盘弹出而 vv 事件早于 focus 到达时补一次。
-    window.addEventListener('focusin', onVV);
-    window.addEventListener('focusout', onVV);
+    window.addEventListener('focusin', onVVScheduled);
+    window.addEventListener('focusout', onVVScheduled);
     onVV();
     return () => {
-      vv.removeEventListener('resize', onVV);
-      vv.removeEventListener('scroll', onVV);
-      window.removeEventListener('focusin', onVV);
-      window.removeEventListener('focusout', onVV);
+      vv.removeEventListener('resize', onVVScheduled);
+      vv.removeEventListener('scroll', onVVScheduled);
+      window.removeEventListener('focusin', onVVScheduled);
+      window.removeEventListener('focusout', onVVScheduled);
+      if (vvRaf) cancelAnimationFrame(vvRaf);
       recheckTimers.forEach(clearTimeout);
       document.documentElement.style.removeProperty('--plite-kb-lift');
     };

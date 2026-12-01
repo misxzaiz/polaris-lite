@@ -239,7 +239,13 @@ export function PetOne(props: PetOneProps): JSX.Element {
   useEffect(() => { animator.play(defaultAnim); }, [inst.id, animator, defaultAnim]);
 
   // 真遮挡（层次=藏到内容后）：按她身下实际的文字行/实底组件算 SVG 蒙版。
-  // 事件驱动（滚动/缩放即时）+ 800ms 低频兜底；面对面聊天/躲猫猫/世界场景里不做。
+  // 2026-12-02 性能整改：原实现 800ms setInterval 无条件全页采样 + scroll/resize
+  // 直接触发同步重算，每轮 TreeWalker 最多 400 文本节点 + Range.getClientRects
+  // 强制布局，多形象同屏线性叠加，是交互卡顿的主因。现改为：
+  //  - 轮询兜底降到 2400ms（蒙版变化大多由滚动/拖动触发，事件已覆盖）
+  //  - scroll/resize 改 rAF 节流（每帧最多算一次，滚动高帧率下不再连环重算）
+  //  - 空闲时跳过：元素不在视口内直接 clear + return
+  // 面对面聊天/躲猫猫/世界场景里不做。
   useEffect(() => {
     const el = maskRef.current;
     if (!el) return;
@@ -250,20 +256,27 @@ export function PetOne(props: PetOneProps): JSX.Element {
       return;
     }
     let alive = true;
+    let raf = 0;
     const run = (): void => {
       if (!alive) return;
+      raf = 0;
       const ok = applyOcclusion(el);
       setMasked((prev) => (prev === ok ? prev : ok));
     };
+    const schedule = (): void => {
+      if (!alive || raf) return;
+      raf = requestAnimationFrame(run);
+    };
     run();
-    const timer = setInterval(run, 800);
-    window.addEventListener('scroll', run, true);
-    window.addEventListener('resize', run);
+    const timer = setInterval(run, 2400);
+    window.addEventListener('scroll', schedule, { capture: true, passive: true });
+    window.addEventListener('resize', schedule, { passive: true });
     return () => {
       alive = false;
       clearInterval(timer);
-      window.removeEventListener('scroll', run, true);
-      window.removeEventListener('resize', run);
+      if (raf) cancelAnimationFrame(raf);
+      window.removeEventListener('scroll', schedule, true);
+      window.removeEventListener('resize', schedule);
       clearOcclusion(el);
     };
   }, [inst.layer, inWorld, hiding, pos.x, pos.y, size]);

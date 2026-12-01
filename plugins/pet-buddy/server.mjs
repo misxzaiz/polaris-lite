@@ -28,6 +28,18 @@ import {
 } from 'node:fs';
 import { resolve, join } from 'node:path';
 
+/**
+ * 2026-12-02 性能整改：帧图缩略用 sharp（仓库 devDependencies 可用）。
+ * 运行时没装（如纯生产 clone）时降级直出原图，不影响可用性。
+ */
+let sharpRender = null;
+try {
+  const mod = await import('sharp');
+  sharpRender = mod.default;
+} catch {
+  sharpRender = null;
+}
+
 /** 形象 id 白名单（小写字母/数字/连字符，1-40 位） */
 const CHAR_ID_RE = /^[a-z0-9-]{1,40}$/;
 /** 动画名白名单 */
@@ -405,12 +417,45 @@ export function createServerPart(options = {}) {
       if (!existsSync(p) || !statSync(p).isFile()) {
         return sendJson(404, { error: '帧不存在', code: 'NOT_FOUND' });
       }
+      // 2026-12-02 性能整改：1024 源帧直出导致移动端解码/合成压力大（桌宠屏上
+      // 显示尺寸远小于 1024）。默认出 512 缩略（sharp 按需缩 + 磁盘缓存同目录
+      // .thumb512/），源文件保持原样（img2img 参考基准仍用原图）。
+      // 传 w=full 显式要原图（如生成参考）。
+      let servePath = p;
+      let cacheControl = 'private, max-age=86400';
+      const wantFull = q.get('w') === 'full';
+      let srcW = 0;
+      try { srcW = statSync(p).size > 0 ? 1 : 0; } catch { /* ignore */ }
+      if (!wantFull && typeof sharpRender === 'function') {
+        try {
+          const meta = await sharpRender(p).metadata();
+          if (meta.width && meta.width > 512) {
+            const thumbDir = join(root, charId, anim, '.thumb512');
+            const thumbPath = join(thumbDir, file.replace(/\.png$/i, '') + '.webp');
+            if (!existsSync(thumbPath)) {
+              mkdirSync(thumbDir, { recursive: true });
+              await sharpRender(p).resize(512, 512, { fit: 'inside' }).webp({ quality: 90 }).toFile(thumbPath);
+            }
+            servePath = thumbPath;
+            cacheControl = 'private, max-age=604800';
+            res.writeHead(200, {
+              'Content-Type': 'image/webp',
+              'Cache-Control': cacheControl,
+              'Content-Disposition': 'inline',
+            });
+            createReadStream(servePath).pipe(res);
+            return;
+          }
+        } catch {
+          // 缩略失败回退原图直出，不影响可用性
+        }
+      }
       res.writeHead(200, {
         'Content-Type': 'image/png',
-        'Cache-Control': 'private, max-age=86400',
+        'Cache-Control': cacheControl,
         'Content-Disposition': 'inline',
       });
-      createReadStream(p).pipe(res);
+      createReadStream(servePath).pipe(res);
       return;
     }
 

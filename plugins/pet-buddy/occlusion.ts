@@ -23,7 +23,9 @@ interface Rect {
 }
 
 const MAX_RECTS = 48;
-const MAX_TEXT_NODES = 400;
+// 2026-12-02 性能整改：400→150。TreeWalker + Range.getClientRects 每节点都强制
+// 布局计算，400 个是滚动卡顿放大器；150 已足够覆盖桌宠身下典型密度。
+const MAX_TEXT_NODES = 150;
 
 function collectTextRects(el: Element, box: DOMRect, out: Rect[]): void {
   const doc = el.ownerDocument;
@@ -67,6 +69,9 @@ function maskUrl(w: number, h: number, rects: Rect[]): string {
 }
 
 export function clearOcclusion(el: HTMLElement): void {
+  lastBox = '';
+  lastHits = '';
+  lastMask = '';
   el.style.removeProperty('-webkit-mask-image');
   el.style.removeProperty('mask-image');
   el.style.removeProperty('-webkit-mask-size');
@@ -85,6 +90,14 @@ export function applyOcclusion(el: HTMLElement): boolean {
     return false;
   }
 }
+
+// 2026-12-02 性能整改：采样结果短路。两次采样之间 DOM/位置没变（box 相同、
+// 采样点命中的元素链相同、mask-image 已写入）时跳过整轮 TreeWalker +
+// getClientRects + SVG 拼串 + style 写入，轮询兜底从「每 2.4s 全量重算」
+// 变成「每 2.4s 一次廉价的 elementsFromPoint 指纹比对」。
+let lastBox = '';
+let lastHits = '';
+let lastMask = '';
 
 function runOcclusion(el: HTMLElement): boolean {
   if (!el.isConnected) return false;
@@ -105,6 +118,20 @@ function runOcclusion(el: HTMLElement): boolean {
     [box.left + box.width * 0.28, box.top + box.height * 0.74],
     [box.left + box.width * 0.72, box.top + box.height * 0.74],
   ];
+
+  // 指纹：位置尺寸 + 每个采样点的命中元素链。都相同 → 上次结果仍有效，跳过重算
+  const boxKey = `${box.left.toFixed(1)},${box.top.toFixed(1)},${box.width.toFixed(1)},${box.height.toFixed(1)}`;
+  const hitChains: string[] = [];
+  for (const [x, y] of points) {
+    if (x < 0 || y < 0 || x > vw || y > vh) continue;
+    hitChains.push(document.elementsFromPoint(x, y).map((h) => (h instanceof Element ? h.tagName : '?')).join('>'));
+  }
+  const hitsKey = hitChains.join('|');
+  if (boxKey === lastBox && hitsKey === lastHits && el.style.getPropertyValue('mask-image')) {
+    return true; // 蒙版已写入且环境未变，本轮无需重算
+  }
+  lastBox = boxKey;
+  lastHits = hitsKey;
 
   for (const [x, y] of points) {
     if (x < 0 || y < 0 || x > vw || y > vh) continue;
@@ -137,10 +164,15 @@ function runOcclusion(el: HTMLElement): boolean {
 
   if (!rects.length) {
     clearOcclusion(el);
+    lastMask = '';
     return false;
   }
 
+  // 2026-12-02：mask 相同（位置/命中都没变时 rects 必然同构）就不重写 style，
+  // 避免 style 变更触发无谓的合成层更新
   const uri = maskUrl(box.width, box.height, rects);
+  if (uri === lastMask) return true;
+  lastMask = uri;
   el.style.setProperty('-webkit-mask-image', uri);
   el.style.setProperty('mask-image', uri);
   el.style.setProperty('-webkit-mask-size', '100% 100%');
