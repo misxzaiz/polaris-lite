@@ -267,6 +267,7 @@ export function PetSettingsPanel() {
   };
 
   const delView = async (charId: string, i: number): Promise<void> => {
+    if (!window.confirm(`删除参考图 ${i}？删除后不可撤销（其余图自动重排序号）。`)) return;
     const r = await removeView(charId, i);
     if (!r.ok) { flash(r.error ?? '删除失败'); return; }
     flash(`已删除参考图 ${i}`);
