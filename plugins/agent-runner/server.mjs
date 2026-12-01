@@ -500,8 +500,8 @@ function syncUserMessage(run, prompt, createdAt, userId, attachments) {
 
   /** 服务端直调工具端点（loopback）。带系统 Bearer + approved 标记；
    *  agent-bash 的 mode/审计裁决原样生效（我们不绕过）。
-   *  端口：宿主进程自身监听口（PORT env，prod-server 直跑时设置；缺省 5000=开发档）。 */
-  const selfPort = Number(process.env.PORT ?? 5000);
+   *  端口：宿主进程自身监听口（PORT env，prod-server 直跑时设置；缺省 9825=生产档，对齐 prod-server）。 */
+  const selfPort = Number(process.env.PORT ?? 9825);
 
   async function callToolEndpoint(path, body, signal) {
     const headers = { 'Content-Type': 'application/json' };
