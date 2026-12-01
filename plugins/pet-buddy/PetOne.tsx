@@ -2,7 +2,7 @@
  * PetOne：单个桌宠实例（2026-11-30 重构：manifest 动画 + 单 rAF + 小步游走）。
  *
  * 每个实例独立持有：sprite 动画状态、拖动坐标、菜单/气泡开合、游走定时器、
- * 层次（front/behind）、躲猫猫状态。实例之间零共享——见夏见晚可同时在场、
+ * 层次（front/behind）、躲猫猫状态。实例之间零共享——多形象可同时在场、
  * 各自聊天、各自游走、互不干扰（会话按 charId 各自持久化）。
  *
  * 动画不再走全局动作表：由该形象 manifest 的 animations 驱动，
@@ -195,13 +195,17 @@ export function PetOne(props: PetOneProps): JSX.Element {
     const AUTO_MAX = 35000; // 35s
     const randDelay = (): number => AUTO_MIN + Math.random() * (AUTO_MAX - AUTO_MIN);
     const pickAction = (): string => {
+      // 候选优先用形象 manifest 的 autoActions；缺省回退所有非 idle/walk 动画
+      const named = char?.autoActions ?? [];
       const candidates: string[] = [];
-      for (const a of ['hi', 'pout', 'click', 'walk']) {
-        if (animator.has(a)) candidates.push(a);
+      if (named.length) {
+        for (const a of named) if (animator.has(a)) candidates.push(a);
+      } else {
+        for (const a of animator.names()) candidates.push(a);
       }
       // 排除 walk（游走已单独处理）和当前动画
       const pool = candidates.filter((a) => a !== 'walk' && a !== animator.current);
-      if (!pool.length) return 'hi';
+      if (!pool.length) return animator.has('hi') ? 'hi' : (pool[0] ?? 'idle');
       return pool[Math.floor(Math.random() * pool.length)];
     };
     const schedule = (): void => {
@@ -439,7 +443,7 @@ export function PetOne(props: PetOneProps): JSX.Element {
           overlayRoot={overlayRoot}
           petId={inst.id}
           title={name}
-          persona={inst.persona}
+          persona={inst.persona || char?.persona || ''}
           memoryScope={memoryScopeOf(inst.memoryMode, inst.id)}
           modelId={inst.modelId}
           workspaceId={inst.workspaceId}

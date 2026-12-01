@@ -21,14 +21,12 @@
  *   POST   /api/pet-buddy/characters                        注册形象 {id,name}
  *   POST   /api/pet-buddy/characters/:id/frame              追加帧 {anim, data(base64)}
  *   DELETE /api/pet-buddy/characters/:id                    删除形象（级联清文件）
- *   POST   /api/pet-buddy/seed                              导入出厂种子（幂等）
  */
 import {
   existsSync, statSync, readdirSync, createReadStream,
   mkdirSync, writeFileSync, readFileSync, rmSync,
 } from 'node:fs';
 import { resolve, join } from 'node:path';
-import { SEED_FRAMES as SEED_B64 } from './seed-frames.mjs';
 
 /** 形象 id 白名单（小写字母/数字/连字符，1-40 位） */
 const CHAR_ID_RE = /^[a-z0-9-]{1,40}$/;
@@ -45,9 +43,6 @@ function isPng(buf) {
   if (!buf || buf.length < 8) return false;
   return PNG_MAGIC.every((b, i) => buf[i] === b);
 }
-
-/** 出厂种子元数据 */
-const SEED_NAMES = { jianxia: '见夏', jianwan: '见晚' };
 
 /** 动画默认播放参数（manifest 未显式声明时使用） */
 const ANIM_PRESET = {
@@ -105,6 +100,19 @@ export function createServerPart(options = {}) {
 
   /* ---------------- manifest 读写 / 迁移 ---------------- */
 
+  /** manifest.instance 默认实例参数（坐标/倍率/显示）——外置形象的出厂位 */
+  function sanitizeInstanceMeta(v) {
+    if (!v || typeof v !== 'object') return {};
+    const num = (x, d, lo, hi) => (Number.isFinite(x) ? Math.min(hi, Math.max(lo, x)) : d);
+    const out = {};
+    if (typeof v.x === 'number') out.x = num(v.x, 0.75, 0.05, 0.95);
+    if (typeof v.y === 'number') out.y = num(v.y, 0.5, 0.08, 0.92);
+    if (typeof v.scale === 'number') out.scale = Math.round(num(v.scale, 1, 0.4, 4) * 100) / 100;
+    if (typeof v.shown === 'boolean') out.shown = v.shown;
+    if (typeof v.walk === 'boolean') out.walk = v.walk;
+    return out;
+  }
+
   function validManifest(m, id) {
     const base = {
       id,
@@ -120,6 +128,14 @@ export function createServerPart(options = {}) {
         y: Number.isFinite(m?.anchor?.y) ? m.anchor.y : 1,
       },
       default: typeof m?.default === 'string' && ANIM_RE.test(m.default) ? m.default : 'idle',
+      /** 角色卡（人设提示词）外置：manifest 即单一事实源，代码零硬编码 */
+      persona: typeof m?.persona === 'string' ? m.persona.slice(0, 4000) : '',
+      /** 默认实例参数（新建配置时取用；shown 默认 true） */
+      instance: sanitizeInstanceMeta(m?.instance),
+      /** 自动随机动作候选（空 = 该形象所有非 idle/walk 动画） */
+      autoActions: Array.isArray(m?.autoActions)
+        ? m.autoActions.filter((a) => typeof a === 'string' && ANIM_RE.test(a)).slice(0, 12)
+        : [],
       animations: {},
     };
     const src = m?.animations && typeof m.animations === 'object' ? m.animations : {};
@@ -165,7 +181,7 @@ export function createServerPart(options = {}) {
     }
     const meta = kvMetaOf(id);
     const m = validManifest({
-      name: meta?.name ?? SEED_NAMES[id] ?? id,
+      name: meta?.name ?? id,
       builtin: !!meta?.builtin,
       animations: {},
     }, id);
@@ -222,6 +238,9 @@ export function createServerPart(options = {}) {
       builtin: !!m.builtin,
       default: m.default,
       canvas: m.canvas,
+      persona: m.persona ?? '',
+      instance: m.instance ?? {},
+      autoActions: m.autoActions ?? [],
       animations,
     };
   }
@@ -282,44 +301,6 @@ export function createServerPart(options = {}) {
     const after = before.filter((x) => x.id !== id);
     if (after.length !== before.length) saveKvChars(after);
     return had || after.length !== before.length;
-  }
-
-  /** 导入出厂种子：首帧 → idle（静止），全部帧 → hi（挥手）（幂等：已存在的帧不覆盖） */
-  function seedCharacters() {
-    let added = 0;
-    for (const [id, frameMap] of Object.entries(SEED_B64)) {
-      const idleDir = join(root, id, 'idle');
-      const hiDir = join(root, id, 'hi');
-      mkdirSync(idleDir, { recursive: true });
-      mkdirSync(hiDir, { recursive: true });
-      for (const [idx, b64] of Object.entries(frameMap)) {
-        let buf;
-        try {
-          buf = Buffer.from(b64, 'base64');
-        } catch {
-          continue;
-        }
-        if (!isPng(buf)) continue;
-        const hiPath = join(hiDir, `${idx}.png`);
-        if (!existsSync(hiPath)) writeFileSync(hiPath, buf);
-        if (idx === '0') {
-          const idlePath = join(idleDir, '0.png');
-          if (!existsSync(idlePath)) writeFileSync(idlePath, buf);
-        }
-      }
-      const m = ensureManifest(id) ?? validManifest({}, id);
-      if (!m.animations.idle) {
-        m.animations.idle = animPreset('idle');
-        m.default = 'idle';
-      }
-      if (!m.animations.hi) m.animations.hi = animPreset('hi');
-      writeManifest(id, m);
-      const list = kvChars().filter((x) => x.id !== id);
-      list.push({ id, name: m.name, builtin: true });
-      saveKvChars(list);
-      added += 1;
-    }
-    return { ok: true, added, total: listCharacters().length };
   }
 
   /* ---------------- HTTP ---------------- */
@@ -436,15 +417,6 @@ export function createServerPart(options = {}) {
       const ok = removeCharacter(mDel[1]);
       if (!ok) return sendJson(404, { error: `形象不存在: ${mDel[1]}`, code: 'NOT_FOUND' });
       return sendJson(200, { ok: true, removed: mDel[1] });
-    }
-
-    // ---- POST /api/pet-buddy/seed ----
-    if (pathname === '/api/pet-buddy/seed' && req.method === 'POST') {
-      try {
-        return sendJson(200, seedCharacters());
-      } catch (e) {
-        return sendJson(500, { error: e?.message ?? '导入失败', code: 'SEED_FAILED' });
-      }
     }
 
     return next?.();

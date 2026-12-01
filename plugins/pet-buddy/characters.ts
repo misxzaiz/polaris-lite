@@ -26,28 +26,22 @@ export interface PetCharacter {
   builtin: boolean;
   /** 默认动画名（空 = 'idle'） */
   default: string;
+  /** 角色卡（人设提示词；空 = 无预设人设，走通用默认） */
+  persona: string;
+  /** 默认实例参数（新建配置时取用；缺省 = 服务端内置默认） */
+  instance: { x?: number; y?: number; scale?: number; shown?: boolean; walk?: boolean };
+  /** 自动随机动作候选（空 = 所有非 idle/walk 动画） */
+  autoActions: string[];
   canvas: { w: number; h: number };
   /** 动画名 → 元数据 */
   animations: Record<string, AnimMeta>;
 }
 
-/** 内置兜底（服务端不可用时仍能渲染占位双子，不崩） */
+/** 内置兜底（服务端不可用时的空占位：仅保证面板/桌宠不崩，不写死具体形象） */
 export const FALLBACK_CHARS: PetCharacter[] = [
-  {
-    id: 'jianxia', name: '见夏', builtin: true, default: 'idle', canvas: { w: 480, h: 480 },
-    animations: { idle: { count: 0, fps: 2, loop: true } },
-  },
-  {
-    id: 'jianxia-kid', name: '见夏·小孩', builtin: true, default: 'idle', canvas: { w: 480, h: 480 },
-    animations: { idle: { count: 0, fps: 2, loop: true } },
-  },
-  {
-    id: 'jianwan', name: '见晚', builtin: true, default: 'idle', canvas: { w: 480, h: 480 },
-    animations: { idle: { count: 0, fps: 2, loop: true } },
-  },
 ];
 
-/** 拉取形象列表（失败回退内置兜底，保证面板/桌宠永远能列出双子）。 */
+/** 拉取形象列表（失败回退空兜底：资产库在外部数据目录，代码不预置形象）。 */
 export async function fetchCharacters(): Promise<PetCharacter[]> {
   try {
     const r = await fetch('/api/pet-buddy/characters', { credentials: 'same-origin' });
@@ -142,10 +136,6 @@ export function uploadFrame(
   );
 }
 
-/** 导入出厂种子（幂等） */
-export function seedCharacters(): Promise<{ ok: boolean; error?: string }> {
-  return sendJson('/api/pet-buddy/seed', {});
-}
 
 /** 文件 → base64（不含 data: 前缀） */
 export async function fileToBase64(file: File): Promise<string> {

@@ -14,7 +14,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
   animFrames, createCharacter, deleteCharacter, fetchCharacters, fileToBase64,
-  previewAnimOf, seedCharacters, uploadFrame, type PetCharacter,
+  previewAnimOf, uploadFrame, type PetCharacter,
 } from './characters';
 import { listPetWorkspaces } from './petChat';
 import {
@@ -401,13 +401,8 @@ export function PetSettingsPanel() {
             />
             <button type="button" className="pet-mini-btn primary" onClick={() => void addChar()}>添加</button>
           </div>
-          <div className="pet-inline-actions">
-            <button type="button" className="pet-mini-btn" onClick={() => void seedCharacters().then(() => refreshChars())}>
-              导入内置形象
-            </button>
-          </div>
           <div className="pet-panel-hint">
-            帧图存数据目录 media/pet/characters/&lt;id&gt;/&lt;动画&gt;/（不提交 git）。
+            形象与帧图全部在数据目录 media/pet/characters/&lt;id&gt;/（manifest.json 定义人设/动画，不提交 git）。
           </div>
         </>
       ))}

@@ -6,7 +6,7 @@
  * - 形象 = manifest 动画（idle/walk/hi/click…，见 characters.ts / server.mjs），
  *   素材是运行时资产（数据目录 media/pet/characters，不进 git/APK）
  * - 多实例同屏：store 里按 id 分片（显隐/坐标/尺寸/游走/层次/角色卡/记忆/模型/工作区），
- *   见夏见晚各自独立聊天、各自游走，互不干扰
+ *   各形象独立聊天、各自游走，互不干扰
  * - 世界层：房间 / 海边两个自绘场景（CSS 图形），小人落在场景里走动
  * - 引擎：animator 状态机 + 全局单 rAF（scheduler）+ 小步游走（behavior）
  * - 躲猫猫：全局开启后小人缩小伪装，点中即算找到（得分存 kv）
@@ -20,7 +20,7 @@ import { getIsNarrow, subscribeNarrow } from './narrow';
 import { emitAutoReact } from './autoBus';
 import { fetchCharacters, type PetCharacter } from './characters';
 import {
-  createDefaultConfig, loadConfig, loadPositions, petNameOf, saveConfig, savePosition,
+  createDefaultConfig, instancesFromCharacters, loadConfig, loadPositions, petNameOf, saveConfig, savePosition,
   setCharacterNames, subscribeConfig, subscribeReset, setPetApi, type PetConfig, type WorldId,
 } from './store';
 import { PetOne } from './PetOne';
@@ -65,6 +65,11 @@ function PetBuddy(): JSX.Element {
         if (stop) return;
         setCharacters(cs);
         setCharacterNames(cs);
+        // 首次使用（配置里没实例）：由资产库 manifest 动态生成默认实例并落盘
+        void loadConfig().then((c) => {
+          if (stop || c.instances.length || !cs.length) return;
+          void saveConfig({ ...c, instances: instancesFromCharacters(cs) });
+        });
       });
     };
     pullChars();

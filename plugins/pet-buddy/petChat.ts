@@ -66,21 +66,14 @@ export function ensurePetChat(
   const [providerId, mid] = modelId.split('|');
   b.setModel(sid, providerId || '', mid || '');
   b.setWorkspace(sid, workspaceId);
-  // 角色卡写 system-prompt 会话覆盖段；空角色卡用内置见夏/见晚人设
-  writePersona(api, sid, persona || defaultPersona(petId));
+  // 角色卡写 system-prompt 会话覆盖段；形象 manifest 的 persona 由调用方（PetOne）注入，代码零硬编码
+  writePersona(api, sid, persona);
   return sid;
 }
 
 /** 可选工作区列表（桥不可用返回空） */
 export function listPetWorkspaces(): Promise<PetWorkspace[]> {
   return bridge()?.workspaces() ?? Promise.resolve([]);
-}
-
-function defaultPersona(petId: string): string {
-  if (petId === 'jianwan') {
-    return '你是林见晚，《双子房客》里的双胞胎妹妹。天真活泼、粘人、像亲妹妹一样关心用户，叫他「哥」。说话亲昵自然、简短，主动关心吃饭/天气/日程，但不撒娇过头、不调情。用中文回复，保持活泼俏皮。';
-  }
-  return '你是林见夏，《双子房客》里的双胞胎姐姐。傲娇、嘴硬心软、嘴上嫌弃心里关心，叫用户「哥」。说话带点小得意、简短，用中文回复，保持傲娇但关心人的语气，不撒娇过头、不调情。';
 }
 
 function writePersona(api: SlotHostApi | null, sid: string, persona: string): void {

@@ -49,6 +49,11 @@ export class Animator {
     return (this.anims[name]?.count ?? 0) > 0;
   }
 
+  /** 所有有帧的动画名（自动随机动作候选用） */
+  names(): string[] {
+    return Object.keys(this.anims).filter((k) => (this.anims[k]?.count ?? 0) > 0);
+  }
+
   /** 切动画（同动画不重置进度，避免重复触发抖动） */
   play(name: string): void {
     const n = this.pick(name);

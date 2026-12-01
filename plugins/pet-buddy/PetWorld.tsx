@@ -80,7 +80,7 @@ function SeasideScene(): JSX.Element {
 }
 
 const WORLD_TITLE: Record<Exclude<WorldId, 'desk'>, string> = {
-  room: '见夏与见晚的房间',
+  room: '她们的房间',
   seaside: '海边的午后',
 };
 

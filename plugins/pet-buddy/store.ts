@@ -59,7 +59,7 @@ export interface PetInstance {
 export interface PetConfig {
   /** 配置版本（用于迁移判定） */
   version: number;
-  /** 桌宠实例列表（同屏多形象；默认见夏 + 见晚） */
+  /** 桌宠实例列表（同屏多形象；首次由资产库 manifest 动态生成） */
   instances: PetInstance[];
   /** 对话结束后自动播动作（全局开关） */
   autoReact: boolean;
@@ -71,10 +71,7 @@ export interface PetConfig {
 
 export const CONFIG_VERSION = 3;
 
-/** 出厂双子的 fallback id（资产库拉取失败时仍能列出） */
-export const PET_IDS = ['jianxia', 'jianxia-kid', 'jianwan'] as const;
-
-/** 运行时形象名映射（由 characters 拉到后注入；未注入时兜底内置双子名） */
+/** 运行时形象名映射（由 characters 拉到后注入；形象名全部来自外部 manifest） */
 const charNameMap = new Map<string, string>();
 export function setCharacterNames(chars: { id: string; name: string }[]): void {
   charNameMap.clear();
@@ -82,30 +79,38 @@ export function setCharacterNames(chars: { id: string; name: string }[]): void {
 }
 
 export function petNameOf(id: string): string {
-  const n = charNameMap.get(id);
-  if (n) return n;
-  if (id === 'jianwan') return '见晚';
-  if (id === 'jianxia') return '见夏';
-  if (id === 'jianxia-kid') return '见夏·小孩';
-  return id;
+  return charNameMap.get(id) ?? id;
 }
 
-/** 默认实例（新建用户：姐妹同屏，左右分开，互不遮挡） */
+/** 默认实例模板：已废弃保留（空实现；首次实例由 instancesFromCharacters 动态生成） */
 function defaultInstances(): PetInstance[] {
-  return [
-    {
-      id: 'jianxia', shown: true, x: 0.82, y: 0.42, scale: 1, walk: true, layer: 'front',
-      persona: '', memoryMode: 'private', modelId: '', workspaceId: '',
-    },
-    {
-      id: 'jianxia-kid', shown: true, x: 0.5, y: 0.5, scale: 0.8, walk: true, layer: 'front',
-      persona: '', memoryMode: 'private', modelId: '', workspaceId: '',
-    },
-    {
-      id: 'jianwan', shown: true, x: 0.64, y: 0.66, scale: 0.96, walk: true, layer: 'front',
-      persona: '', memoryMode: 'private', modelId: '', workspaceId: '',
-    },
-  ];
+  return [];
+}
+
+/** 由资产库 manifest 生成默认实例（形象的 instance 字段 → 实例出厂位） */
+export function instancesFromCharacters(chars: {
+  id: string;
+  instance?: { x?: number; y?: number; scale?: number; shown?: boolean; walk?: boolean };
+}[]): PetInstance[] {
+  const out: PetInstance[] = [];
+  chars.slice(0, 8).forEach((c, i) => {
+    const meta = c.instance ?? {};
+    const cols = 3; // 默认排 3 列错开，互不遮挡
+    out.push({
+      id: c.id,
+      shown: meta.shown !== false,
+      x: meta.x ?? 0.24 + (i % cols) * 0.28,
+      y: meta.y ?? 0.42 + Math.floor(i / cols) * 0.16,
+      scale: meta.scale ?? 1,
+      walk: meta.walk !== false,
+      layer: 'front',
+      persona: '',
+      memoryMode: 'private',
+      modelId: '',
+      workspaceId: '',
+    });
+  });
+  return out;
 }
 
 export function createDefaultConfig(): PetConfig {
@@ -174,19 +179,13 @@ function sanitizeInstance(raw: unknown, fallbackId: string): PetInstance | null 
   };
 }
 
-/** 迁移 v1（单实例 petId/...）→ instances：老用户设置不丢，另一个形象默认不显示 */
+/** 迁移 v1（单实例 petId/...）→ instances：老用户设置不丢（legacy id 原样保留） */
 function migrateLegacy(o: Partial<PetConfig> & Record<string, unknown>): PetInstance[] {
   const legacy = sanitizeInstance({
     id: o.petId, shown: o.shown, size: o.size, scale: o.scale, walk: o.walk,
     persona: o.persona, memoryMode: o.memoryMode, modelId: o.modelId, workspaceId: o.workspaceId,
-  }, 'jianxia');
-  const out = defaultInstances().map((d) => ({ ...d, shown: false }));
-  if (legacy) {
-    const idx = out.findIndex((d) => d.id === legacy.id);
-    if (idx >= 0) out[idx] = legacy;
-    else out.push(legacy);
-  }
-  return out;
+  }, '');
+  return legacy ? [legacy] : [];
 }
 
 function sanitize(v: unknown): PetConfig | null {
@@ -196,7 +195,7 @@ function sanitize(v: unknown): PetConfig | null {
   let instances: PetInstance[];
   if (Array.isArray(o.instances) && o.instances.length) {
     const parsed = o.instances
-      .map((it) => sanitizeInstance(it, 'jianxia'))
+      .map((it) => sanitizeInstance(it, ''))
       .filter((it): it is PetInstance => it !== null);
     // 去重（同 id 只留第一条）+ 上限 8 个（防御异常配置撑爆渲染）
     const seen = new Set<string>();
@@ -204,15 +203,8 @@ function sanitize(v: unknown): PetConfig | null {
   } else {
     instances = migrateLegacy(o);
   }
-  // 已知形象缺项补齐（面板可开启），保证面板永远能列出双子。
-  // jianxia-kid（小孩版）默认显示：用户要「大人/小孩」同时可见做区分。
-  for (const id of PET_IDS) {
-    if (!instances.some((it) => it.id === id)) {
-      const d = defaultInstances().find((x) => x.id === id)!;
-      instances.push({ ...d, shown: id === 'jianxia-kid' });
-    }
-  }
-  if (!instances.length) instances = defaultInstances();
+  // 配置里没实例（首次使用）：返回空表，由调用方拉资产库动态生成
+  if (!instances.length) instances = [];
 
   return {
     version: CONFIG_VERSION,
