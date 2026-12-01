@@ -45,6 +45,20 @@ description: polaris-lite 开发验证策略：改完代码跑什么测试。定
   4. 显式提高 `timeoutMs`（上限 300000）。
 - 同一条命令原样重发会被 runner 去重拦下——重试必须换参数 / 换方式；连续失败 4 次系统会强制劝停，别走到那一步。
 
+## 插件定向构建
+
+只改某个插件（如 pet-buddy / token-ledger）时，**别跑全量 `build:plugins`**（全量约 27s，55 个插件各冷启一次 vite）。用定向参数：
+
+```bash
+# 只构建指定插件（支持逗号分隔多个）
+npm run build:plugins -- --only=pet-buddy
+npm run build:plugins -- --only=pet-buddy,token-ledger
+```
+
+- 定向只重新构建列出的插件，收尾仍全量发布（复用其他插件已有产物），`registry.json`/`panels.json` 保持完整。
+- 实测：单插件定向约 **4 秒**（对比全量 27s）；产物确认更新，registry 55 插件回读校验通过。
+- `--skip-build`：只发布复用现有产物不构建；`--check`：静态校验通过即退出（≈0.4s），适合当快速门禁。
+
 ## 环境速记
 
 - 5000 = dev（root/1234，数据 `.polaris-lite-dev/`）；9825 = 生产（只读观察）；9826 = 分析实例（可写）。

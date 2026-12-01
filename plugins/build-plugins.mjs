@@ -81,6 +81,15 @@ const EXISTING_ENABLED = readExistingEnabled();
 const argv = new Set(process.argv.slice(2));
 const SKIP_BUILD = argv.has('--skip-build');
 const CHECK_ONLY = argv.has('--check');
+// --only=<id1,id2>：只构建指定插件（逗号分隔），收尾仍全量发布，复用其他插件已有产物。
+// 用法：npm run build:plugins -- --only=pet-buddy
+//       npm run build:plugins -- --only=pet-buddy,token-ledger
+const ONLY = (() => {
+  const hit = [...argv].find((a) => a.startsWith('--only='));
+  if (!hit) return null;
+  const ids = hit.slice(7).split(',').map((s) => s.trim()).filter(Boolean);
+  return ids.length ? ids : null;
+})();
 
 /**
  * 并行构建参数（2026-12-01 优化，实测：55 个插件串行 npx vite ≈150s）。
@@ -928,8 +937,18 @@ try {
     process.exit(0);
   }
 
-  console.log(`\n[2/3] ${SKIP_BUILD ? '复用现有产物（--skip-build）' : `构建插件（并发 ${BUILD_CONCURRENCY}）`}`);
-  if (!SKIP_BUILD) await buildAll(plugins);
+  const buildTargets = ONLY ? plugins.filter((p) => ONLY.includes(p.id)) : plugins;
+  if (ONLY) {
+    const missing = ONLY.filter((id) => !plugins.some((p) => p.id === id));
+    if (missing.length) {
+      console.error(`✖ --only 指定的插件不存在：${missing.join(', ')}`);
+      process.exit(1);
+    }
+    console.log(`\n[2/3] 定向构建 ${ONLY.join(', ')}（共 ${buildTargets.length} 个，其余复用已有产物）`);
+  } else {
+    console.log(`\n[2/3] ${SKIP_BUILD ? '复用现有产物（--skip-build）' : `构建插件（并发 ${BUILD_CONCURRENCY}）`}`);
+  }
+  if (!SKIP_BUILD) await buildAll(buildTargets);
   const entries = [];
   for (const p of plugins) {
     const manifest = publishOne(p);
