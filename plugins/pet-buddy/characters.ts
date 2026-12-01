@@ -38,6 +38,10 @@ export const FALLBACK_CHARS: PetCharacter[] = [
     animations: { idle: { count: 0, fps: 2, loop: true } },
   },
   {
+    id: 'jianxia-kid', name: '见夏·小孩', builtin: true, default: 'idle', canvas: { w: 480, h: 480 },
+    animations: { idle: { count: 0, fps: 2, loop: true } },
+  },
+  {
     id: 'jianwan', name: '见晚', builtin: true, default: 'idle', canvas: { w: 480, h: 480 },
     animations: { idle: { count: 0, fps: 2, loop: true } },
   },

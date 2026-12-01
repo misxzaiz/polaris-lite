@@ -89,3 +89,32 @@ const sharp = require('D:/space/base/polaris-lite/node_modules/sharp');
 - 手写 GIF89a/LZW：报 corrupt header（frame data invalid），修编码器性价比低
 - sharp composite 输入图尺寸必须 ≤ 画布，`resize(W,H)` 默认 cover 会超限 → 用 `fit:'contain'`
 - Windows bash 下 `cd` 目录后 node 相对路径才对；files_write 禁止写 dataDir（.polaris-lite-pm2），脚本生成一律 bash heredoc `<<'EOF'`
+
+## agnes 图生图高清管线（2026-12-01 实证，替代绿幕 sheet 的主流路径）
+
+**背景**：桌宠糊的根因是帧图分辨率太低（160px 被显示尺寸×DPR 拉到 1000+px）。修复 = 帧图升到 1024。但「单次生成横排 sheet」难保形象一致且难出高清多动作。**agnes 上游（apihub.agnes-ai.com）支持图生图（img2img）**，实测返回 URL 路径含 `/images/i2i/`。用它可基于「认可立绘」生成同角色不同动作/体型，形象高度一致不脸崩。
+
+### 核心发现
+
+- **agnes images API 支持 img2img**：POST `{baseUrl}/images/generations`，body 里带 `image: 'data:image/png;base64,...'`（参考图）。返回 `data[0].url`（下载产物）或 `b64_json`。
+- 参考图 = 已认可的立绘（resize 到 384 减小体积即可，不用太大）。
+- prompt 里**逐字复用角色设定卡**（发型/发卡/服装/穿法/比例/上色），加「保持角色设定完全一致…仅姿势/体型不同」，防脸崩。
+- 产物 1024×1024，背景多为奶油色/绿幕，需抠透明底。
+
+### 步骤（图生图版）
+
+1. **备参考图**：用已认可立绘（如 `image-gen/<ts>-0.png`），`sharp.resize(384).png()` 转 base64。
+2. **调上游**：`fetch(baseUrl+'/images/generations', {method:'POST', headers:{Authorization:'Bearer <apiKey>', 'Content-Type':'application/json'}, body: JSON.stringify({model, prompt, size:'1024x1024', n:1, image:'data:image/png;base64,...'})})`。apiKey 在 `<dataDir>/image-gen/config.json`。
+3. **下载产物**：`data[0].url` → fetch → 存 `<dataDir>/media/pet/_<name>.png`。
+4. **抠透明底**：奶油色背景用 flood-fill 边界连通抠（不伤角色内白描边），绿幕用 chroma key。写 `.cjs` 脚本（sharp），跑完用 look 质检（角色完整？单角色？形象一致？背景残留？）。
+5. **落位**：复制到 `media/pet/characters/<id>/<anim>/<n>.png`，manifest 里 canvas 改 1024、fps 提升（idle 2→呼吸CSS派生 / 动作 6→12）。
+6. **体型变化**：prompt 加「更小的小孩体型：2.5-3头身、头大身小、四肢圆润、表情天真」可出小孩版，形象要素仍逐字复用设定卡。
+7. **质检**：look 核验形象要素 + push_image 给用户看，确认后再落位。
+
+### 坑（实证）
+
+- 单张立绘只出一帧；多动作需**每动作独立 img2img 生成**（形象靠 prompt 设定卡复用保一致，非同图）。
+- 图生图产物可能偶发缺设定要素（如西装披肩变开衫）——**逐帧 look 核验**，不合格弃用重生成，不要硬用。
+- base64 参考图勿超 ~200KB（384px 够用）；产物下载可能 30s+，脚本要设 120s 超时，建议 nohup 后台跑+轮询产物。
+- 帧图分辨率提升后，`background-size:contain` 天然高清渲染，**无需改服务端代码**（asset 接口 createReadStream 直出任意尺寸）。
+- 透明底帧放 `media/pet/characters/` 不进 git；files_write 禁写 dataDir，脚本生成用 bash heredoc `<<'EOF'`。

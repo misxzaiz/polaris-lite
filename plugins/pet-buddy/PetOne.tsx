@@ -185,6 +185,52 @@ export function PetOne(props: PetOneProps): JSX.Element {
     return subscribeAutoReact(handler);
   }, [autoReact, animator, chatOpen, hiding]);
 
+  // 自动随机动作：空闲一段时间后自动播一个非 idle 动作（不用点）。走路/聊天/躲猫猫/拖拽/后台时暂停。
+  useEffect(() => {
+    if (!autoReact || chatOpen || hiding) return;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    let resetTimer: ReturnType<typeof setTimeout> | null = null;
+    let stopped = false;
+    const AUTO_MIN = 18000; // 18s
+    const AUTO_MAX = 35000; // 35s
+    const randDelay = (): number => AUTO_MIN + Math.random() * (AUTO_MAX - AUTO_MIN);
+    const pickAction = (): string => {
+      const candidates: string[] = [];
+      for (const a of ['hi', 'pout', 'click', 'walk']) {
+        if (animator.has(a)) candidates.push(a);
+      }
+      // 排除 walk（游走已单独处理）和当前动画
+      const pool = candidates.filter((a) => a !== 'walk' && a !== animator.current);
+      if (!pool.length) return 'hi';
+      return pool[Math.floor(Math.random() * pool.length)];
+    };
+    const schedule = (): void => {
+      timer = setTimeout(() => {
+        if (stopped) return;
+        if (document.visibilityState === 'visible' && !drag.current && !walking) {
+          const action = pickAction();
+          animator.play(action);
+          // 非 loop 动画（hi/click）播完自动回 idle；loop 动画（pout）需手动切回
+          const meta = char?.animations?.[action];
+          const loops = !!meta?.loop;
+          if (loops) {
+            if (resetTimer) clearTimeout(resetTimer);
+            resetTimer = setTimeout(() => {
+              if (!stopped && animator.current === action) animator.play(defaultAnim);
+            }, 2600);
+          }
+        }
+        schedule();
+      }, randDelay());
+    };
+    schedule();
+    return () => {
+      stopped = true;
+      if (timer) clearTimeout(timer);
+      if (resetTimer) clearTimeout(resetTimer);
+    };
+  }, [autoReact, chatOpen, hiding, animator, char, defaultAnim, walking, drag]);
+
   // 切换形象（实例 id 变化）时清掉旧动画，回到默认
   useEffect(() => { animator.play(defaultAnim); }, [inst.id, animator, defaultAnim]);
 

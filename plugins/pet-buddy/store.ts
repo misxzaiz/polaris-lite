@@ -72,7 +72,7 @@ export interface PetConfig {
 export const CONFIG_VERSION = 3;
 
 /** 出厂双子的 fallback id（资产库拉取失败时仍能列出） */
-export const PET_IDS = ['jianxia', 'jianwan'] as const;
+export const PET_IDS = ['jianxia', 'jianxia-kid', 'jianwan'] as const;
 
 /** 运行时形象名映射（由 characters 拉到后注入；未注入时兜底内置双子名） */
 const charNameMap = new Map<string, string>();
@@ -86,6 +86,7 @@ export function petNameOf(id: string): string {
   if (n) return n;
   if (id === 'jianwan') return '见晚';
   if (id === 'jianxia') return '见夏';
+  if (id === 'jianxia-kid') return '见夏·小孩';
   return id;
 }
 
@@ -94,6 +95,10 @@ function defaultInstances(): PetInstance[] {
   return [
     {
       id: 'jianxia', shown: true, x: 0.82, y: 0.42, scale: 1, walk: true, layer: 'front',
+      persona: '', memoryMode: 'private', modelId: '', workspaceId: '',
+    },
+    {
+      id: 'jianxia-kid', shown: true, x: 0.5, y: 0.5, scale: 0.8, walk: true, layer: 'front',
       persona: '', memoryMode: 'private', modelId: '', workspaceId: '',
     },
     {
@@ -199,11 +204,12 @@ function sanitize(v: unknown): PetConfig | null {
   } else {
     instances = migrateLegacy(o);
   }
-  // 已知形象缺项补齐（不显示，面板可开启），保证面板永远能列出双子
+  // 已知形象缺项补齐（面板可开启），保证面板永远能列出双子。
+  // jianxia-kid（小孩版）默认显示：用户要「大人/小孩」同时可见做区分。
   for (const id of PET_IDS) {
     if (!instances.some((it) => it.id === id)) {
       const d = defaultInstances().find((x) => x.id === id)!;
-      instances.push({ ...d, shown: false });
+      instances.push({ ...d, shown: id === 'jianxia-kid' });
     }
   }
   if (!instances.length) instances = defaultInstances();
