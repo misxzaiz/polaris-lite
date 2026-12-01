@@ -106,6 +106,16 @@ export function SlotLayout() {
   useEffect(() => {
     const vv = window.visualViewport;
     if (!vv) return;
+    // 2026-12-01 追加（收键盘不回落）：安卓返回键收键盘不触发 blur（焦点仍在输入框），
+    // 回落只能靠 vv resize 事件序列；部分内核 resize 晚触发/被节流合并，终值事件缺失
+    // 会让 lift 卡在半路（>=120 门槛过不去）。兜底：lift>0 后安排 150/400/900ms 延迟
+    // 补算，键盘真收起时最后一次补算会把 lift 归零；键盘正常开着时补算结果不变，无害。
+    const recheckTimers: ReturnType<typeof setTimeout>[] = [];
+    const scheduleRecheck = (): void => {
+      recheckTimers.forEach(clearTimeout);
+      recheckTimers.length = 0;
+      for (const ms of [150, 400, 900]) recheckTimers.push(setTimeout(onVV, ms));
+    };
     const onVV = (): void => {
       // 2026-12-01 修复：仅键盘真弹出时让位。三个非键盘场景一律视为 0：
       // ① 捏合缩放（vv.scale>1 → vv.height 按比例缩小，overlap 虚高，输入框被抬飞）
@@ -123,6 +133,7 @@ export function SlotLayout() {
         (ae.tagName === 'INPUT' || ae.tagName === 'TEXTAREA' || (ae as HTMLElement).isContentEditable === true);
       const lift = typing && overlap >= 120 ? Math.round(overlap) : 0;
       document.documentElement.style.setProperty('--plite-kb-lift', `${lift}px`);
+      if (lift > 0) scheduleRecheck(); // 收键盘路径缺终值事件时由补算兜底
     };
     vv.addEventListener('resize', onVV);
     vv.addEventListener('scroll', onVV);
@@ -136,6 +147,7 @@ export function SlotLayout() {
       vv.removeEventListener('scroll', onVV);
       window.removeEventListener('focusin', onVV);
       window.removeEventListener('focusout', onVV);
+      recheckTimers.forEach(clearTimeout);
       document.documentElement.style.removeProperty('--plite-kb-lift');
     };
   }, []);

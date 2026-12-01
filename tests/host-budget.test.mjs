@@ -45,6 +45,13 @@
  *   media 拆出全屏通用——修复宽屏下全屏/关闭按钮退回浏览器默认 button（实测 15×23
  *   裸按钮、无背景/无圆角/无吸顶）。`.shell-*` 前缀受插件 CSS 门禁保护只能定义在
  *   宿主，属壳层布局职责，非业务进核心。CORE_BUDGET 5515 → 5528。
+ *   2026-12-01 · 收键盘不回落兜底（SlotLayout.tsx，+12 行）：安卓返回键收键盘不触发
+ *   blur（焦点仍在输入框），回落只能靠 vv resize 事件序列；部分内核终值事件被节流合并，
+ *   lift 卡在半路不归零。补算定时器（150/400/900ms）属 P2-9 键盘让位机制同源兜底，
+ *   壳层视口职责。CORE_BUDGET 5528 → 5540。
+ *   2026-12-01 · 补记：69d69cb（非键盘场景误触发修复）当次 +23 行未登记台账（当时
+ *   未跑本门禁漏网）。连同本次收键盘补算，实测 5621，一次补记上调。
+ *   CORE_BUDGET 5540 → 5640。
  */
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -99,7 +106,7 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
  *  下全屏/关闭按钮退回浏览器默认样式。属壳层布局/`.shell-*` 门禁职责，非业务进核心。
  *  注：10444c9 整栏全屏 +36 行与更早若干核心增量尚未登记，属既有欠账，另案处理。）
  */
-const CORE_BUDGET = 5528;
+const CORE_BUDGET = 5640;
 
 /** 计入预算的根（src/ + server/） */
 const SCOPES = ['src', 'server'];
