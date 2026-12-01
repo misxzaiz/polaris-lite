@@ -209,11 +209,49 @@ function activeSessionInfo(): { sessionId: string | null; title: string | null }
   };
 }
 
-/** 会话显示名：有标题用标题，否则用 sessionId 前 8 位 */
-function sessionLabel(sessionId: string | undefined): string {
+// ── 会话标题缓存（/api/chat/sessions 索引，同源 fetch）─────────────────────
+// 完成通知只弹「非当前会话」，当前会话桥拿不到目标会话的标题——不补这个缓存，
+// sessionLabel 永远退化成 sessionId 前 8 位（2026-12-01 用户反馈：通知显示 id 不显示名称）。
+// 对齐 chat-lite writeSessionActive 的口径：'新会话'/空标题回退首条消息前 18 字（索引自带
+// lastMsgPreview，直接用它）。TTL 懒刷新：通知触发时才拉，失败静默退 id 截断。
+let sessionTitleCache = new Map<string, { title: string | null; preview: string | null }>();
+let sessionTitleCacheAt = 0;
+const SESSION_TITLE_TTL_MS = 30_000;
+
+async function ensureSessionTitles(): Promise<void> {
+  if (Date.now() - sessionTitleCacheAt < SESSION_TITLE_TTL_MS) return;
+  sessionTitleCacheAt = Date.now(); // 失败也置时间戳：坏网络下不连环重试
+  try {
+    const resp = await fetch('/api/chat/sessions', { credentials: 'include' });
+    if (!resp.ok) return;
+    const j = (await resp.json().catch(() => null)) as
+      | { sessions?: Array<{ id?: string; title?: string; lastMsgPreview?: string }> }
+      | null;
+    if (!Array.isArray(j?.sessions)) return;
+    const next = new Map<string, { title: string | null; preview: string | null }>();
+    for (const s of j.sessions) {
+      if (typeof s?.id !== 'string' || !s.id) continue;
+      const t = typeof s.title === 'string' ? s.title.trim() : '';
+      next.set(s.id, {
+        title: t && t !== '新会话' ? t : null,
+        preview: typeof s.lastMsgPreview === 'string' ? s.lastMsgPreview.slice(0, 18) : null,
+      });
+    }
+    sessionTitleCache = next;
+  } catch {
+    /* 拉取失败：sessionLabel 退回 id 截断，不阻断通知本身 */
+  }
+}
+
+/** 会话显示名：当前会话桥/标题缓存有名称用名称，否则回退 sessionId 前 8 位（异步：缓存懒加载） */
+async function sessionLabel(sessionId: string | undefined): Promise<string> {
   if (!sessionId) return '未知会话';
   const info = activeSessionInfo();
   if (info.sessionId === sessionId && info.title) return info.title;
+  await ensureSessionTitles();
+  const hit = sessionTitleCache.get(sessionId);
+  const name = hit?.title ?? hit?.preview;
+  if (name) return name;
   return sessionId.slice(0, 8);
 }
 
@@ -258,7 +296,7 @@ function watchSessionEvents(api: SlotHostApi): void {
           id: `ia:${sid}`,
           level: 'warn',
           title: '会话在等你作答',
-          body: `「${sessionLabel(sid)}」：${String((env.payload as Record<string, unknown> | undefined)?.title ?? '') || 'AI 发起了交互'}，点击通知跳转作答`,
+          body: `「${await sessionLabel(sid)}」：${String((env.payload as Record<string, unknown> | undefined)?.title ?? '') || 'AI 发起了交互'}，点击通知跳转作答`,
           at: Date.now(),
           read: false,
           source: 'notification-center',
@@ -292,7 +330,7 @@ function watchSessionEvents(api: SlotHostApi): void {
       const title = failed ? '回复失败' : interrupted ? '回复已中断' : '任务完成';
       const body = failed
         ? (env.payload?.message ?? '生成出错，可重试')
-        : `「${sessionLabel(sid ?? undefined)}」整轮结束（${env.payload?.turns ?? '?'} 轮）`;
+        : `「${await sessionLabel(sid ?? undefined)}」整轮结束（${env.payload?.turns ?? '?'} 轮）`;
       const id = `done:${sid ?? 'x'}:${Date.now()}`;
       const item: NotifyItem = { id, level, title, body, at: Date.now(), read: false, source: 'notification-center', sessionId: sid ?? undefined };
       await pushNotice(item);
@@ -336,7 +374,7 @@ function watchSessionEvents(api: SlotHostApi): void {
       const title = failed ? '回复失败' : interrupted ? '回复已中断' : '回复完成';
       const body = failed
         ? (env.payload?.message ?? '生成出错，可重试')
-        : `「${sessionLabel(sid ?? undefined)}」一轮回复结束`;
+        : `「${await sessionLabel(sid ?? undefined)}」一轮回复结束`;
       const id = `done:${sid ?? 'x'}:${Date.now()}`;
       const item: NotifyItem = { id, level, title, body, at: Date.now(), read: false, source: 'notification-center', sessionId: sid ?? undefined };
       await pushNotice(item);
@@ -361,7 +399,7 @@ function watchSessionEvents(api: SlotHostApi): void {
         id: `ia:${sid}`,
         level: 'warn',
         title: '会话在等你作答',
-        body: `「${sessionLabel(sid)}」：${String(p.title ?? '') || 'AI 发起了交互'}，点击通知跳转作答`,
+        body: `「${await sessionLabel(sid)}」：${String(p.title ?? '') || 'AI 发起了交互'}，点击通知跳转作答`,
         at: Date.now(),
         read: false,
         source: 'notification-center',
