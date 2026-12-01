@@ -17,6 +17,12 @@
  *   GuardrailRows 同款口径——kv 是插件数据存储纪律，见 AGENTS.md）。默认开启。
  * - 场景演绎类建议：生成 prompt 里要求第 3~4 条是「场景演绎」类（如「演绎：…」），
  *   前端以虚线胶囊区分展示。
+ * - 生成要求模板动态化（2026-12-01 用户要求「能动态修改要求而不用重启」）：
+ *   模板存 kv（chat-lite/followup-prompt-template），每次生成前现读现用——改 kv
+ *   下一轮回复立刻生效，零重启零构建。未设置时用 DEFAULT_PROMPT_TEMPLATE。
+ *   模板占位符：{{context}}=最近对话摘要、{{persona}}=用户人设摘要（喂给模型做个性化）。
+ * - 上下文加厚：最近 6 轮 + 首条用户消息（会话主话题）+ 近期已问建议去重清单，
+ *   模板默认要求「贴合具体话题、有趣、不重复」。
  */
 
 import type { StoreMessage } from './store';
@@ -106,8 +112,39 @@ export async function initFollowup(): Promise<void> {
 
 /* ---------------- 生成（onSettle 后异步触发） ---------------- */
 
-/** 生成用轻量上下文：最近 N 轮可见文本（user 原文 + assistant 正文截断） */
-function recentContext(messages: StoreMessage[], maxTurns = 4): string {
+/**
+ * 默认生成要求模板（kv 未设置时兜底）。占位符：{{context}}（最近对话）、
+ * {{persona}}（用户人设摘要）——模板引擎只做这两个替换，其余文本原样透传。
+ * 用户可经 kv（chat-lite/followup-prompt-template）覆盖以热改生成要求。
+ */
+const DEFAULT_PROMPT_TEMPLATE = [
+  '你是「继续对话建议」生成器。下面是用户与 AI 的最近对话，请生成 4 条用户可能想继续对话的建议。',
+  '要求：',
+  '1. 贴合对话的具体话题和脉络——禁止模板化空话（如「详细讲讲」「举个例子」这种万金油），每条都必须只在这个对话语境下才说得通',
+  '2. 有趣、有钩子：让人觉得「诶这个我想点」，可以是具体追问、脑洞延伸、抬杠式反问、把话题引向用户在意的事',
+  '3. 不重复：对话里已经问过/聊过的内容不要再建议',
+  '4. 第 4 条是「场景演绎」类，以「演绎：」开头（假设一个具体场景让 AI 推演）',
+  '5. 每条不超过 20 字，口语化，像用户自己会打的话',
+  '6. 只输出 JSON 数组，格式：[{"text":"建议1","disguise":false},{"text":"演绎：xxx","disguise":true}]，不要输出任何其他内容',
+  '',
+  '用户画像（生成时参考，让建议更懂用户）：',
+  '{{persona}}',
+  '',
+  '最近对话：',
+  '{{context}}',
+].join('\n');
+
+/** 近期已展示过的建议（去重喂给模型；内存态，刷新即清，跨会话共享） */
+const recentSuggestions: string[] = [];
+const RECENT_SUGGESTIONS_MAX = 12;
+
+/** 用户人设摘要（喂给生成请求做个性化；可随 kv/记忆体系后续扩展，MVP 用轻量静态画像） */
+function personaSummary(): string {
+  return '小陈，深圳，手机端使用为主；日常关注：基金理财（红利低波/沪深300/黄金）、深圳周末去处、polaris-lite 开发；聊天气氛偏好轻松有趣，不爱模板化套话。';
+}
+
+/** 生成用轻量上下文：最近 N 轮可见文本 + 会话首条用户消息（主话题锚点） */
+function recentContext(messages: StoreMessage[], maxTurns = 6): string {
   const visible = messages
     .filter((m) => m.role === 'user' || m.role === 'assistant')
     .filter((m) => !m.streaming)
@@ -118,7 +155,9 @@ function recentContext(messages: StoreMessage[], maxTurns = 4): string {
         : ((m as { blocks?: { type: string; text: string }[] }).blocks?.filter((b) => b.type === 'text').map((b) => b.text).join('\n\n') || m.content);
       return `${m.role === 'user' ? '用户' : 'AI'}：${t.slice(0, 600)}`;
     });
-  return visible.join('\n\n');
+  const first = messages.find((m) => m.role === 'user' && !m.streaming);
+  const topic = first?.content ? `\n\n（本会话开场话题：${first.content.slice(0, 120)}）` : '';
+  return visible.join('\n\n') + topic;
 }
 
 const GEN_TIMEOUT_MS = 30_000;
@@ -144,19 +183,37 @@ export function requestFollowup(sessionId: string, messageId: string, messages: 
   current = { sessionId, messageId, items: [], status: 'generating' };
   notify();
 
-  const genMsgId = `fup-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
   const ctx = recentContext(messages);
-  const prompt = [
-    '基于以下最近对话，生成 4 条用户可能想继续对话的提示词建议（下一步提问）。',
-    '要求：',
-    '1. 前 3 条是常规建议（深入追问 / 扩展话题 / 实际应用）',
-    '2. 第 4 条是「场景演绎」类建议，以「演绎：」开头（如假设某种场景让 AI 推演）',
-    '3. 每条不超过 20 字，口语化，直接可发送',
-    '4. 只输出 JSON 数组，格式：[{"text":"建议1","disguise":false},{"text":"演绎：xxx","disguise":true}]，不要输出任何其他内容',
-    '',
-    '最近对话：',
-    ctx,
-  ].join('\n');
+  void generate(sessionId, messageId, ctx);
+}
+
+/** 读 kv 生成模板（chat-lite/followup-prompt-template）：现读现用实现热改；失败/未设置用默认模板 */
+async function loadPromptTemplate(): Promise<string> {
+  try {
+    const r = await fetch(`${SRV.followupKv}/get?namespace=chat-lite&key=followup-prompt-template`, { credentials: 'include' });
+    if (!r.ok) return DEFAULT_PROMPT_TEMPLATE;
+    const j = (await r.json()) as { value?: unknown };
+    return typeof j?.value === 'string' && j.value.trim() ? j.value : DEFAULT_PROMPT_TEMPLATE;
+  } catch {
+    return DEFAULT_PROMPT_TEMPLATE; // kv 不可达：用默认模板（不因服务故障不出建议）
+  }
+}
+
+/**
+ * 实际生成流程：读 kv 模板（失败用默认）→ 组 prompt → cap.ai.chat 单发 → 解析落状态。
+ * 模板热改：kv chat-lite/followup-prompt-template 改完下一轮回复即生效（现读现用）。
+ */
+async function generate(sessionId: string, messageId: string, ctx: string): Promise<void> {
+  const host = getChatHost();
+  if (!host) { current = null; notify(); return; }
+  const genMsgId = `fup-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+  const template = await loadPromptTemplate();
+  const dedupe = recentSuggestions.length
+    ? `\n近期已给过的建议（不要再重复类似方向）：\n${recentSuggestions.slice(-8).join('\n')}`
+    : '';
+  const prompt = template
+    .split('{{context}}').join(ctx)
+    .split('{{persona}}').join(personaSummary()) + dedupe;
 
   let text = '';
   let off: (() => void) | undefined;
@@ -175,6 +232,10 @@ export function requestFollowup(sessionId: string, messageId: string, messages: 
       return;
     }
     current = { sessionId, messageId, items, status: 'ready' };
+    for (const it of items) {
+      recentSuggestions.push(it.text);
+      if (recentSuggestions.length > RECENT_SUGGESTIONS_MAX) recentSuggestions.shift();
+    }
     notify();
   };
 
