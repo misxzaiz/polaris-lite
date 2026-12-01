@@ -24,7 +24,7 @@
  */
 import {
   existsSync, statSync, readdirSync, createReadStream,
-  mkdirSync, writeFileSync, readFileSync, rmSync,
+  mkdirSync, writeFileSync, readFileSync, rmSync, renameSync,
 } from 'node:fs';
 import { resolve, join } from 'node:path';
 
@@ -176,7 +176,7 @@ export function createServerPart(options = {}) {
     let flat = [];
     if (existsSync(dir) && statSync(dir).isDirectory()) {
       const entries = readdirSync(dir);
-      diskDirs = entries.filter((f) => ANIM_RE.test(f) && statSync(join(dir, f)).isDirectory());
+      diskDirs = entries.filter((f) => ANIM_RE.test(f) && f !== 'views' && statSync(join(dir, f)).isDirectory());
       flat = entries.filter((f) => FRAME_FILE_RE.test(f)).sort((a, b) => parseInt(a, 10) - parseInt(b, 10));
     }
     const meta = kvMetaOf(id);
@@ -222,7 +222,7 @@ export function createServerPart(options = {}) {
     const dir = join(root, id);
     if (existsSync(dir)) {
       for (const f of readdirSync(dir)) {
-        if (ANIM_RE.test(f) && statSync(join(dir, f)).isDirectory()) names.add(f);
+        if (ANIM_RE.test(f) && f !== 'views' && statSync(join(dir, f)).isDirectory()) names.add(f);
       }
     }
     for (const name of names) {
@@ -242,6 +242,7 @@ export function createServerPart(options = {}) {
       instance: m.instance ?? {},
       autoActions: m.autoActions ?? [],
       animations,
+      views: { count: viewFiles(id).length },
     };
   }
 
@@ -257,6 +258,53 @@ export function createServerPart(options = {}) {
       }
     }
     return [...ids].map((id) => project(id));
+  }
+
+  /* ---------------- 多视图参考图（views/）----------------
+   * 存 characters/<id>/views/<n>.png：角色设定图（三视图/六视图/表情集等），
+   * 仅供面板查看与图生图参考，不参与动画扫描。
+   * 注意：目录名 views 会命中 ANIM_RE，动画扫描处已排除。 */
+
+  function viewFiles(id) {
+    const dir = join(root, id, 'views');
+    if (!existsSync(dir)) return [];
+    return readdirSync(dir)
+      .filter((f) => /^\d{1,3}\.png$/.test(f))
+      .sort((a, b) => parseInt(a, 10) - parseInt(b, 10));
+  }
+
+  function listViewFiles(id) {
+    if (!CHAR_ID_RE.test(id)) return [];
+    return viewFiles(id).map((f, i) => ({ index: i, file: f }));
+  }
+
+  /** 追加一张参考图到 views/（不覆盖已有：写到最大序号 + 1） */
+  function appendView(id, buf) {
+    if (!CHAR_ID_RE.test(id)) throw new Error('形象 id 非法');
+    if (!isPng(buf)) throw new Error('文件不是合法 PNG');
+    if (buf.length > MAX_FRAME_BYTES) throw new Error('单图 > 2MB 上限');
+    const dir = join(root, id, 'views');
+    mkdirSync(dir, { recursive: true });
+    const files = viewFiles(id);
+    const next = files.length ? parseInt(files[files.length - 1], 10) + 1 : 0;
+    writeFileSync(join(dir, `${next}.png`), buf);
+    return { index: next };
+  }
+
+  /** 删除一张参考图（views/ 内其余帧重排为连续序号） */
+  function removeView(id, i) {
+    if (!CHAR_ID_RE.test(id) || !Number.isInteger(i) || i < 0) throw new Error('参数非法');
+    const files = viewFiles(id);
+    if (i >= files.length) return false;
+    rmSync(join(root, id, 'views', files[i]));
+    const rest = viewFiles(id);
+    for (let k = 0; k < rest.length; k++) {
+      const cur = parseInt(rest[k], 10);
+      if (cur !== k) {
+        renameSync(join(root, id, 'views', rest[k]), join(root, id, 'views', `${k}.png`));
+      }
+    }
+    return true;
   }
 
   /* ---------------- 写操作 ---------------- */
@@ -363,6 +411,29 @@ export function createServerPart(options = {}) {
       return;
     }
 
+    // ---- GET /api/pet-buddy/view?char=&i= （多视图参考图直出）----
+    if (pathname === '/api/pet-buddy/view' && req.method === 'GET') {
+      const charId = String(q.get('char') ?? '');
+      const i = Number(q.get('i') ?? '');
+      if (!CHAR_ID_RE.test(charId) || !Number.isInteger(i) || i < 0 || i > 999) {
+        return sendJson(400, { error: '参数非法', code: 'BAD_PARAM' });
+      }
+      const files = viewFiles(charId);
+      const file = files[i];
+      if (!file) return sendJson(404, { error: '参考图不存在', code: 'NOT_FOUND' });
+      const p = join(root, charId, 'views', file);
+      if (!existsSync(p) || !statSync(p).isFile()) {
+        return sendJson(404, { error: '参考图不存在', code: 'NOT_FOUND' });
+      }
+      res.writeHead(200, {
+        'Content-Type': 'image/png',
+        'Cache-Control': 'private, max-age=86400',
+        'Content-Disposition': 'inline',
+      });
+      createReadStream(p).pipe(res);
+      return;
+    }
+
     // ---- GET /api/pet-buddy/world-art?scene=room|seaside ----
     if (pathname === '/api/pet-buddy/world-art' && req.method === 'GET') {
       const scene = String(q.get('scene') ?? '');
@@ -408,6 +479,34 @@ export function createServerPart(options = {}) {
         return sendJson(200, { ok: true, frame: r });
       } catch (e) {
         return sendJson(400, { error: e?.message ?? '上传失败', code: 'BAD_FRAME' });
+      }
+    }
+
+    // ---- POST /api/pet-buddy/characters/:id/view ----
+    const mViewUpload = /^\/api\/pet-buddy\/characters\/([a-z0-9-]{1,40})\/view$/.exec(pathname);
+    if (mViewUpload && req.method === 'POST') {
+      const charId = mViewUpload[1];
+      let body;
+      try { body = JSON.parse((await readBody()) || '{}'); } catch { return sendJson(400, { error: 'bad json', code: 'BAD_REQUEST' }); }
+      let buf;
+      try { buf = Buffer.from(String(body.data ?? ''), 'base64'); } catch { return sendJson(400, { error: 'data 不是合法 base64', code: 'BAD_DATA' }); }
+      try {
+        const r = appendView(charId, buf);
+        return sendJson(200, { ok: true, view: r });
+      } catch (e) {
+        return sendJson(400, { error: e?.message ?? '上传失败', code: 'BAD_VIEW' });
+      }
+    }
+
+    // ---- DELETE /api/pet-buddy/characters/:id/view/:i ----
+    const mViewDel = /^\/api\/pet-buddy\/characters\/([a-z0-9-]{1,40})\/view\/(\d{1,3})$/.exec(pathname);
+    if (mViewDel && req.method === 'DELETE') {
+      try {
+        const ok = removeView(mViewDel[1], parseInt(mViewDel[2], 10));
+        if (!ok) return sendJson(404, { error: '参考图不存在', code: 'NOT_FOUND' });
+        return sendJson(200, { ok: true });
+      } catch (e) {
+        return sendJson(400, { error: e?.message ?? '删除失败', code: 'BAD_REQUEST' });
       }
     }
 

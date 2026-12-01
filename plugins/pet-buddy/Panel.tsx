@@ -14,7 +14,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
   animFrames, createCharacter, deleteCharacter, fetchCharacters, fileToBase64,
-  previewAnimOf, uploadFrame, type PetCharacter,
+  previewAnimOf, uploadFrame, uploadView, viewUrl, type PetCharacter,
 } from './characters';
 import { listPetWorkspaces } from './petChat';
 import {
@@ -132,6 +132,9 @@ export function PetSettingsPanel() {
   const [uploading, setUploading] = useState<string>('');
   const [expandAnim, setExpandAnim] = useState<string | null>(null);
   const [focusFrame, setFocusFrame] = useState<{ url: string; idx: number; name: string } | null>(null);
+  const viewInputRef = useRef<HTMLInputElement | null>(null);
+  const viewTargetRef = useRef<string | null>(null);
+  const [uploadingViews, setUploadingViews] = useState('');
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const uploadTarget = useRef<{ charId: string; anim: string } | null>(null);
 
@@ -213,6 +216,27 @@ export function PetSettingsPanel() {
     fileInputRef.current?.click();
   };
 
+  const doUploadViews = async (charId: string, files: FileList | null): Promise<void> => {
+    if (!files || !files.length) return;
+    setUploadingViews(charId);
+    try {
+      let ok = 0;
+      for (const f of Array.from(files)) {
+        const b64 = await fileToBase64(f);
+        const r = await uploadView(charId, b64);
+        if (r.ok) ok += 1;
+      }
+      flash(ok ? `已添加 ${ok} 张参考图` : '上传失败');
+      await refreshChars();
+    } catch {
+      flash('上传失败');
+    } finally {
+      setUploadingViews('');
+      viewTargetRef.current = null;
+      if (viewInputRef.current) viewInputRef.current.value = '';
+    }
+  };
+
   const addChar = async (): Promise<void> => {
     const id = newCharId.trim();
     if (!/^[a-z0-9-]{1,40}$/.test(id)) { flash('id 只能是小写字母/数字/连字符'); return; }
@@ -280,6 +304,38 @@ export function PetSettingsPanel() {
               <div>默认动画：{current.default}</div>
               <div>画布：{current.canvas.w}×{current.canvas.h}</div>
             </div>
+          </div>
+          <div className="pet-view-block">
+            <div className="pet-anim-row">
+              <div className="pet-anim-info">
+                <span className="pet-anim-name">多视图参考图</span>
+                <span className="pet-anim-tag">{current.views?.count ?? 0} 张 · 角色设定图（正/侧/背等），用于保持形象一致</span>
+              </div>
+              <button
+                type="button"
+                className="pet-mini-btn"
+                disabled={uploadingViews === current.id}
+                onClick={() => {
+                  viewTargetRef.current = current.id;
+                  viewInputRef.current?.click();
+                }}
+              >
+                {uploadingViews === current.id ? '上传中…' : '加图'}
+              </button>
+            </div>
+            {!!current.views?.count && (
+              <div className="pet-anim-strip">
+                {Array.from({ length: current.views.count }, (_, idx) => (
+                  <div key={idx} className="pet-anim-cell" onClick={() => setFocusFrame({ url: viewUrl(current.id, idx), idx, name: 'views' })}>
+                    <div
+                      className="pet-anim-cell-img"
+                      style={{ backgroundImage: `url("${viewUrl(current.id, idx)}")` }}
+                    />
+                    <span className="pet-anim-cell-idx">{idx}</span>
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
           {Object.entries(current.animations).map(([name, a]) => {
             const open = expandAnim === name;
@@ -584,6 +640,17 @@ export function PetSettingsPanel() {
         onChange={(e) => {
           const t = uploadTarget.current;
           if (t) void doUpload(t.charId, t.anim, e.target.files);
+        }}
+      />
+      <input
+        ref={viewInputRef}
+        type="file"
+        accept="image/png"
+        multiple
+        hidden
+        onChange={(e) => {
+          const t = viewTargetRef.current;
+          if (t) void doUploadViews(t, e.target.files);
         }}
       />
     </div>

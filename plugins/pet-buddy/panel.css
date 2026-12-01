@@ -421,6 +421,16 @@
   flex-direction: column;
   gap: 6px;
 }
+/* 多视图参考图区块：与动画区块同布局，虚线边框区分「参考图 ≠ 动画帧」 */
+.pet-view-block {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px;
+  border: 1px dashed var(--border);
+  border-radius: 10px;
+  margin-bottom: 4px;
+}
 .pet-anim-block.open .pet-anim-row {
   border-bottom-left-radius: 0;
   border-bottom-right-radius: 0;

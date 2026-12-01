@@ -35,6 +35,8 @@ export interface PetCharacter {
   canvas: { w: number; h: number };
   /** 动画名 → 元数据 */
   animations: Record<string, AnimMeta>;
+  /** 多视图参考图（views/：角色设定图，不参与动画） */
+  views?: { count: number };
 }
 
 /** 内置兜底（服务端不可用时的空占位：仅保证面板/桌宠不崩，不写死具体形象） */
@@ -136,6 +138,22 @@ export function uploadFrame(
   );
 }
 
+
+/** 多视图参考图 URL（i = views 内下标） */
+export function viewUrl(charId: string, i: number): string {
+  return `/api/pet-buddy/view?char=${encodeURIComponent(charId)}&i=${i}`;
+}
+
+/** 上传一张多视图参考图（base64 PNG） */
+export function uploadView(
+  charId: string,
+  base64: string,
+): Promise<{ ok: boolean; error?: string }> {
+  return sendJson(
+    `/api/pet-buddy/characters/${encodeURIComponent(charId)}/view`,
+    { data: base64 },
+  );
+}
 
 /** 文件 → base64（不含 data: 前缀） */
 export async function fileToBase64(file: File): Promise<string> {
