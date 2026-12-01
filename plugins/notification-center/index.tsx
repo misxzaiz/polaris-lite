@@ -283,6 +283,8 @@ function watchSessionEvents(api: SlotHostApi): void {
     if (!env?.source || !env?.kind) return;
     runnerActive = true;
     const sid = typeof env.payload?.sessionId === 'string' ? env.payload.sessionId : null;
+    // fup- 前缀会话 = chat-lite 建议生成的后台辅助请求（静默契约）：彻底跳过完成通知。
+    if (sid && sid.startsWith('fup-')) return;
 
     // 询问等待通知：runner 模式的 interactive.required（带 callId/title）。
     // 非当前会话才提醒——正盯着的会话 AI 提问，卡片就在眼前，通知反而打扰。
@@ -319,6 +321,8 @@ function watchSessionEvents(api: SlotHostApi): void {
     streaming = false;
     // 整轮完成通知（可开关）。普通完成只提醒非当前会话——正开着的会话结果就在
     // 屏幕上，再弹通知是噪音；失败/中断无论哪个会话都提醒（错过重试就是坑）。
+    // fup- 前缀会话 = chat-lite 建议生成的后台辅助请求（静默契约）：彻底跳过。
+    if (typeof sid === 'string' && sid.startsWith('fup-')) return;
     void (async () => {
       await loadPrefs();
       if (!getPrefs().notifyOnDone) return;
@@ -363,6 +367,8 @@ function watchSessionEvents(api: SlotHostApi): void {
       return;
     }
     const sid = typeof env.payload?.sessionId === 'string' ? env.payload.sessionId : null;
+    // fup- 前缀会话 = chat-lite 建议生成的后台辅助请求（静默契约）：彻底跳过完成通知。
+    if (sid && sid.startsWith('fup-')) return;
     void (async () => {
       await loadPrefs();
       if (!getPrefs().notifyOnDone) return;
