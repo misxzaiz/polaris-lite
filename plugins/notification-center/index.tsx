@@ -116,7 +116,7 @@ function ToastHost(): JSX.Element | null {
     <div className="nc-region" role="region" aria-label="通知">
       {toasts.map((t) => (
         <div key={t.id} className={`nc-toast ${t.sessionId ? 'jumpable' : ''}`} data-level={t.level} data-toast-id={t.id} role="alert"
-          onClick={() => { if (t.sessionId) jumpToSession(t.sessionId); }}>
+          onClick={() => { if (t.sessionId) { jumpToSession(t.sessionId); dismissToast(t.id); } }}>
           <span className="ncp-ico">
             <PanelIco level={t.level} />
           </span>
