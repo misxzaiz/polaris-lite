@@ -1,5 +1,5 @@
 {
-  "version": 2,
+  "version": 3,
   "unlistedPolicy": "declare",
   "plugins": {
     "config-manager": {
@@ -530,6 +530,11 @@
         "user.prompt",
         "cap.ai.chat:event"
       ]
+    },
+    "relay-devkit-lite": {
+      "capabilities": [],
+      "provides": [],
+      "events": []
     }
   }
 }

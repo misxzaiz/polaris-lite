@@ -81,6 +81,9 @@ function installImportMap(): void {
       react: '/plugins/esm-shim.mjs',
       'react-dom': '/plugins/esm-shim.mjs',
       'react-dom/client': '/plugins/esm-shim.mjs',
+      // automatic JSX 插件（esbuild jsx:'automatic' → import { jsx } from "react/jsx-runtime"）
+      // 需要 jsx-runtime；esm-shim 已补 jsx/jsxs/jsxDEV 导出，映射到这里即可。
+      'react/jsx-runtime': '/plugins/esm-shim.mjs',
     },
   };
   const script = document.createElement('script');

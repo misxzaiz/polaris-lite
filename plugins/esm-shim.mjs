@@ -53,3 +53,20 @@ export default ReactInstance;
 
 /** react-dom/client 命名导出（import map 'react-dom/client' 也指向本 shim） */
 export { createRoot, hydrateRoot };
+
+/**
+ * react/jsx-runtime 兼容导出（import map 'react/jsx-runtime' 指向本 shim）。
+ * 外部插件用 esbuild automatic JSX（import { jsx } from "react/jsx-runtime"）时，
+ * 宿主 import map 未预打包 react/jsx-runtime，这里用 React.createElement 包装，
+ * 保证 automatic JSX 插件也能加载（jsx-runtime 与 createElement 语义等价）。
+ */
+const jsx = (type, props, key) => {
+  if (!props) return ReactInstance.createElement(type);
+  const { children, ...rest } = props;
+  const finalProps = key !== undefined ? { ...rest, key } : rest;
+  if (children !== undefined) finalProps.children = children;
+  return ReactInstance.createElement(type, finalProps);
+};
+const jsxs = jsx;
+const jsxDEV = (type, props, key) => jsx(type, props, key);
+export { jsx, jsxs, jsxDEV, Fragment as jsxFragment };
