@@ -23,6 +23,21 @@ import { setRunnerGlobalConsumer, startRunnerRun, resolveRunnerApproval, interru
 import { createLiveTurn, attachRunnerLive } from './liveTurn';
 import { setRunnerAttach } from './liveOverlay';
 import { installPetBridge } from './petBridge';
+import { requestFollowup, initFollowup } from './followupSuggest';
+
+/** 队列里还有待发消息：连续对话中不出建议（sendNextPending 已派发下一条） */
+function hasQueuedNext(sessionId: string): boolean {
+  const st = useSessionStore.getState();
+  return (st.pending[sessionId] ?? []).length > 0;
+}
+
+/** 流收敛后生成继续对话建议：仅当前活跃会话（后台会话的 settle 不打扰前台 UI） */
+function requestFollowupFor(sessionId: string, assistantId: string): void {
+  const st = useSessionStore.getState();
+  if (st.activeId !== sessionId) return;
+  const msgs = st.sessions.find((s) => s.id === sessionId)?.messages ?? [];
+  requestFollowup(sessionId, assistantId, msgs);
+}
 import { bindEngineCatalog, loadEngines, supportsSlashSkills, supportsTools } from './engineCatalog';
 export type { StreamEnvelope } from './runnerTypes';
 import type { StreamEnvelope } from './runnerTypes';
@@ -173,6 +188,7 @@ export const chatLitePlugin: LitePlugin = {
     useSessionStore.subscribe(() => { writeSessionActive(); });
     writeSessionActive();
     void loadEngines(); // 引擎清单自省（失败静默；面板打开时会重试）
+    void initFollowup(); // 回复后建议开关预载（kv；失败按默认开启）
     // 跨插件输入注入通道（file-browser「发到对话」等使用；经本函数保证走合法发送路径）
     (window as unknown as Record<string, unknown>)[CHANNEL_FILE_BROWSER_COMPOSE] = (text: string) => requestCompose(text);
     // 交互卡事件是 interactive-cards 直发（不走 cap.agent.loop:event 流通道），必须挂全局监听。
@@ -525,6 +541,8 @@ export async function sendToSession(sessionId: string, text: string, attachments
       onSettle: () => {
         offCap?.();
         sendNextPending(); // 流结束：自动派发队列下一条（若有）
+        // 回复结束后建议：流收敛且队列无下一条时才生成（连续对话中不出建议，防打扰）
+        if (!hasQueuedNext(sid)) requestFollowupFor(sid, assistantId);
       },
       onAuthExpired: () => {
         // 会话过期（服务端 401）：经 cap.auth 登出（权限插件清理自己的会话镜像），再回登录视图

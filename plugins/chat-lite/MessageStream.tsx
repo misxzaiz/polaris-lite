@@ -10,6 +10,7 @@ import { Markdown } from './markdown';
 import { ToolCard } from './ToolCard';
 import { PolarisMark, UserIcon, CopyIcon, CheckIcon, EditIcon, ResendIcon, RegenIcon, JumpIcon, BackfillIcon, CloseIcon, ForkIcon } from './icons';
 import { onStreamRetry, resumeTruncated, requestCompose, resendMessage, editResendLast, regenerateLast, assistantVisibleText } from './index';
+import { FollowupChips } from './FollowupChips';
 import { renderBlocks } from './BlockGroup';
 import { fmtMsgTime, fmtDur } from './time-fmt';
 import { copyText } from '../shared/copyText';
@@ -595,6 +596,7 @@ export function MessageStream() {
             ),
           )}
           <div ref={bottomRef} />
+          <FollowupChips />
           {forking && (() => {
             const root = overlayRoot();
             return root ? createPortal(

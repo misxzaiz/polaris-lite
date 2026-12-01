@@ -18,7 +18,7 @@ import { useEffect, useState } from 'react';
 import { CHANNEL_PANEL_INTENT, type AiEngineInfo } from '@sdk';
 import { useSessionStore } from './store';
 import { useEnginesList, useSessionSettingsCore, useTrustMode } from './settingsModel';
-import { GuardrailRows, MemoryRows } from './SessionSettingsPanel';
+import { GuardrailRows, MemoryRows, FollowupRows } from './SessionSettingsPanel';
 import { ShareDrawerRows } from './ShareDrawer';
 import { WorkspacePickerBody } from './WorkspacePickerBody';
 import { SRV } from './serverApi';
@@ -423,6 +423,10 @@ export function ChatSettingsPanel(): JSX.Element {
         <span className="chat-assistant-key">恢复默认</span>
         <span className="chat-row-aux">全部展示</span>
       </button>
+
+      {/* ===== 继续对话建议开关（面板最底部，与浮层 FollowupRows 同一实现导出） ===== */}
+      <div className="chat-assistant-sec">对话增强</div>
+      <FollowupRows />
     </div>
   );
 }

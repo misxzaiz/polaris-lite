@@ -1665,3 +1665,56 @@
   .tc-embedded-panel-body { transition: none; }
   .tc-ep-chev { transition: none; }
 }
+
+/* ===== 继续对话建议 chips（回复结束后消息流底部；spec 2026-12-01） ===== */
+.chat-followup {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 10px 4px 4px;
+}
+.chat-followup-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  padding: 6px 6px 6px 12px;
+  border: 1px solid rgba(var(--accent-rgb, 78 124 255), 0.35);
+  border-radius: 16px;
+  background: var(--bg-inset, rgba(127 137 152 0.08));
+  color: var(--accent, #4e7cff);
+  font-size: 12.5px;
+  line-height: 1.4;
+  cursor: pointer;
+  user-select: none;
+  transition: transform 0.12s, background 0.12s;
+}
+.chat-followup-chip:active { transform: scale(0.96); }
+.chat-followup-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* 场景演绎类：虚线边框弱化区分（原型定稿 previewId 6222fbb7） */
+.chat-followup-chip.disguise {
+  border-style: dashed;
+  color: var(--text-dim, #7a8296);
+}
+.chat-followup-send {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  border: none;
+  border-radius: 50%;
+  background: var(--accent, #4e7cff);
+  color: #fff;
+  cursor: pointer;
+  flex-shrink: 0;
+  padding: 0;
+  transition: opacity 0.12s;
+}
+.chat-followup-chip.disguise .chat-followup-send { background: var(--text-dim, #7a8296); }
+.chat-followup-send:hover { opacity: 0.85; }

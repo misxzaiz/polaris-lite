@@ -19,6 +19,7 @@ import { ShareDrawerRows } from './ShareDrawer';
 import { ChevronRightIcon } from './icons';
 import { SRV } from './serverApi';
 import { onPrefsChanged, readPanelHeight, readSectionPrefs, writePanelHeight, type SettingsSectionPrefs } from './settingsPrefs';
+import { isFollowupEnabled, toggleFollowupEnabled } from './followupSuggest';
 
 // ---- 抽屉状态桥（与 workspace-layout/stateBridge 同纪律，chat-lite 就地轻量实现）----
 // 通道名经 @sdk 登记；防环纪律：监听方只同步本地订阅者，**不得**再派发。
@@ -128,6 +129,45 @@ export function MemoryRows(): JSX.Element | null {
         {info.enabled ? `已开启 · ${info.count} 条` : '关闭'}
       </button>
       <span className="chat-row-aux" title="在「记忆」面板查看/编辑/导出/清空记忆条目">仅停用不清空</span>
+    </div>
+  );
+}
+
+/* ---------------- 继续对话建议开关（自包含：同 MemoryRows 形态）-----
+ * AI 回复结束后自动生成 3~4 条继续对话建议（chips 在消息流底部）。
+ * 开关存 kv（chat-lite/followup-suggestions，跨设备同步）；默认开启。
+ * 两个设置面板（浮层 + 右栏）都放最底部，复用本行组件导出防漂移。 */
+export function FollowupRows(): JSX.Element {
+  const [on, setOn] = useState(isFollowupEnabled());
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    const t = setTimeout(() => setOn(isFollowupEnabled()), 300); // initFollowup 预载后同步
+    return () => clearTimeout(t);
+  }, []);
+
+  const toggle = async (): Promise<void> => {
+    if (busy) return;
+    setBusy(true);
+    try { setOn(await toggleFollowupEnabled()); } catch { /* 保持原状 */ }
+    setBusy(false);
+  };
+
+  return (
+    <div className="chat-assistant-row">
+      <span className="chat-assistant-key">继续对话建议</span>
+      <button
+        className={`chat-trust-chip ${on ? 'trusted' : ''}`}
+        onClick={() => void toggle()}
+        disabled={busy}
+        aria-pressed={on}
+        title={on
+          ? '已开启：AI 回复结束后在消息底部生成 3~4 条继续对话建议。点击关闭'
+          : '点击开启：AI 回复结束后自动生成继续对话建议（点文字填入输入框，点箭头直接发送）'}
+      >
+        {on ? '已开启' : '关闭'}
+      </button>
+      <span className="chat-row-aux" title="回复结束自动生成下一步提示词建议">回复后出建议</span>
     </div>
   );
 }
@@ -798,6 +838,10 @@ export function SessionSettingsPanel(props: SessionSettingsPanelProps) {
             <span className="chat-row-aux">右侧面板</span>
             <span className="chat-assistant-go" aria-hidden="true"><ChevronRightIcon /></span>
           </button>
+
+          {/* ===== 继续对话建议开关（面板最底部；不受分区显隐配置影响，永远可见） ===== */}
+          <div className="chat-assistant-sec">对话增强</div>
+          <FollowupRows />
         </div>
       </div>
 

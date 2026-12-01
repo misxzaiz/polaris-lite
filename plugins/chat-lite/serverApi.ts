@@ -19,6 +19,8 @@
 export const SRV = {
   /** agent-runner：服务端编排（start/events/approve/interrupt/resume/state） */
   agent: '/api/agent',
+  /** chat-lite 自身：回复后继续对话建议开关（kv：namespace=chat-lite，key=followup-suggestions） */
+  followupKv: '/api/kv',
   /** chat-store：会话索引与全文（含 live 事件 SSE） */
   chat: '/api/chat',
   /** model-admin + 宿主 providers-api：供应商目录（masked） */
