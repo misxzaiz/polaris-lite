@@ -11,6 +11,7 @@
  * 移动端优先：单列卡片、44px 触达、滑块满宽。
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   animFrames, createCharacter, deleteCharacter, fetchCharacters, fileToBase64,
   previewAnimOf, seedCharacters, uploadFrame, type PetCharacter,
@@ -88,6 +89,30 @@ function AnimPreview({ char, anim, size = 76 }: { char: PetCharacter; anim?: str
   );
 }
 
+/** 帧大图弹层：挂宿主 overlay root（fixed 由 overlay 容器承担，插件 CSS 禁 fixed 门禁合规） */
+function FrameModal({ focus, onClose }: { focus: { url: string; idx: number; name: string }; onClose: () => void }) {
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent): void => { if (e.key === 'Escape') onClose(); };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [onClose]);
+  const node = (
+    <div className="pet-modal" onClick={onClose}>
+      <div className="pet-modal-body" onClick={(e) => e.stopPropagation()}>
+        <div className="pet-modal-head">
+          <span>{focus.name} · 第 {focus.idx} 帧</span>
+          <button type="button" className="pet-mini-btn" onClick={onClose}>关闭</button>
+        </div>
+        <div className="pet-modal-img">
+          <div className="pet-anim-cell-img big" style={{ backgroundImage: `url("${focus.url}")` }} />
+        </div>
+      </div>
+    </div>
+  );
+  const root = document.getElementById('plite-overlay-root');
+  return root ? createPortal(node, root) : node;
+}
+
 const DEFAULT_NEW_INSTANCE = (id: string): PetInstance => ({
   id, shown: true, x: 0.6, y: 0.5, scale: 1, walk: true, layer: 'front',
   persona: '', memoryMode: 'private', modelId: '', workspaceId: '',
@@ -105,6 +130,8 @@ export function PetSettingsPanel() {
   const [newCharId, setNewCharId] = useState('');
   const [newCharName, setNewCharName] = useState('');
   const [uploading, setUploading] = useState<string>('');
+  const [expandAnim, setExpandAnim] = useState<string | null>(null);
+  const [focusFrame, setFocusFrame] = useState<{ url: string; idx: number; name: string } | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const uploadTarget = useRef<{ charId: string; anim: string } | null>(null);
 
@@ -254,30 +281,68 @@ export function PetSettingsPanel() {
               <div>画布：{current.canvas.w}×{current.canvas.h}</div>
             </div>
           </div>
-          {Object.entries(current.animations).map(([name, a]) => (
-            <div key={name} className="pet-anim-row">
-              <div className="pet-anim-info">
-                <span className="pet-anim-name">{name}</span>
-                <span className="pet-anim-tag">
-                  {a.count} 帧 · {a.fps}fps · {a.loop ? '循环' : `一次→${a.next ?? '停'}`}
-                </span>
+          {Object.entries(current.animations).map(([name, a]) => {
+            const open = expandAnim === name;
+            return (
+              <div key={name} className={`pet-anim-block${open ? ' open' : ''}`}>
+                <div className="pet-anim-row">
+                  <div className="pet-anim-info">
+                    <span className="pet-anim-name">{name}</span>
+                    <span className="pet-anim-tag">
+                      {a.count} 帧 · {a.fps}fps · {a.loop ? '循环' : `一次→${a.next ?? '停'}`}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    className="pet-mini-btn"
+                    disabled={!a.count}
+                    onClick={() => setExpandAnim(open ? null : name)}
+                  >
+                    {open ? '收起' : '看帧'}
+                  </button>
+                  <button
+                    type="button"
+                    className="pet-mini-btn"
+                    disabled={uploading === `${current.id}/${name}`}
+                    onClick={() => pickFiles(current.id, name)}
+                  >
+                    {uploading === `${current.id}/${name}` ? '上传中…' : '加帧'}
+                  </button>
+                </div>
+                {open && !!a.count && (
+                  <div className="pet-anim-frames">
+                    <div className="pet-anim-live">
+                      <AnimPreview char={current} anim={name} size={72} />
+                      <span className="pet-anim-tag">动图预览（{a.fps}fps）</span>
+                    </div>
+                    <div className="pet-anim-strip">
+                      {animFrames(current, name).map((url, idx) => (
+                        <div key={idx} className="pet-anim-cell" onClick={() => setFocusFrame({ url, idx, name })}>
+                          <div
+                            className="pet-anim-cell-img"
+                            style={{ backgroundImage: `url("${url}")` }}
+                          />
+                          <span className="pet-anim-cell-idx">{idx}</span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
               </div>
-              <button
-                type="button"
-                className="pet-mini-btn"
-                disabled={uploading === `${current.id}/${name}`}
-                onClick={() => pickFiles(current.id, name)}
-              >
-                {uploading === `${current.id}/${name}` ? '上传中…' : '加帧'}
-              </button>
-            </div>
-          ))}
+            );
+          })}
           {!Object.keys(current.animations).length && (
             <div className="pet-panel-hint">还没有动画目录。上传帧到 idle 开始。</div>
           )}
           <div className="pet-anim-row pet-anim-add">
             <NewAnimUpload charId={current.id} onDone={() => { void refreshChars(); }} />
           </div>
+          {focusFrame && (
+            <FrameModal
+              focus={focusFrame}
+              onClose={() => setFocusFrame(null)}
+            />
+          )}
         </div>
       ) : (
         <>

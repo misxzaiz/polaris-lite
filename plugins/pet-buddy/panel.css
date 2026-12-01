@@ -416,6 +416,99 @@
 .pet-anim-name { font-size: 13px; font-weight: 600; }
 .pet-anim-tag { font-size: 11px; color: var(--text-dim, #8a8a8a); }
 
+.pet-anim-block {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.pet-anim-block.open .pet-anim-row {
+  border-bottom-left-radius: 0;
+  border-bottom-right-radius: 0;
+}
+.pet-anim-block .pet-anim-frames {
+  border: 1px solid var(--border);
+  border-top: none;
+  border-radius: 0 0 10px 10px;
+  padding: 8px;
+  background: color-mix(in srgb, var(--bg) 60%, transparent);
+}
+.pet-anim-frames .pet-anim-live {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 8px;
+}
+/* 帧缩略图横排：窄屏可横向滚动，不挤爆 */
+.pet-anim-strip {
+  display: flex;
+  gap: 8px;
+  overflow-x: auto;
+  padding-bottom: 2px;
+  -webkit-overflow-scrolling: touch;
+}
+.pet-anim-cell {
+  flex: 0 0 auto;
+  width: 64px;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.pet-anim-cell-img {
+  width: 64px;
+  height: 64px;
+  border-radius: 8px;
+  background-color: color-mix(in srgb, var(--accent) 7%, transparent);
+  background-repeat: no-repeat;
+  background-position: center;
+  background-size: contain;
+}
+.pet-anim-cell-img.big {
+  width: 100%;
+  height: 100%;
+}
+.pet-anim-cell-idx {
+  font-size: 10px;
+  color: var(--text-dim, #8a8a8a);
+  text-align: center;
+}
+/* 帧大图弹层：挂宿主 overlay root 时锚定视口，无 root 时退化为面板内绝对居中 */
+.pet-modal {
+  position: absolute;
+  inset: 0;
+  z-index: 1200;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(0, 0, 0, 0.6);
+  padding: 16px;
+}
+.pet-modal-body {
+  background: var(--panel-bg, #1e1e22);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  width: min(420px, 100%);
+  max-height: 90vh;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px;
+}
+.pet-modal-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 13px;
+}
+.pet-modal-img {
+  min-height: 0;
+  overflow: hidden;
+}
+.pet-modal-img .pet-anim-cell-img.big {
+  height: min(64vw, 380px);
+}
+
 .pet-anim-add {
   flex-wrap: wrap;
   gap: 8px;
