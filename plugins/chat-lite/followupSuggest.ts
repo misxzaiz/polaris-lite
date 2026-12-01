@@ -10,7 +10,8 @@
  *   到 onSettle，所以这里从 store 侧兜底判断——settle 后该消息 streaming=false 且
  *   最后一个 text 块为空（无正文）则跳过。MVP 语义：有正文才值得建议。
  * - 生成通道：cap.ai.chat 单发（同 starter-suggestions Panel 的 generateOne 模式），
- *   独立 sessionId（`fup-${原会话id}` 前缀）+ 事件按 messageId 防串台。不落主会话消息。
+ *   payload 带真实 sessionId（notification-center 完成通知按 sessionId==活跃会话判静默，
+ *   假 id 会误弹「回复完成」）+ 独立 messageId + 事件按 messageId 防串台。不落主会话消息。
  *   失败静默降级：不显示 chips，不报错（建议是锦上添花，不是主流程）。
  * - 开关存储：kv（chat-lite/followup-suggestions，走 SRV.kv 同源 HTTP，与
  *   GuardrailRows 同款口径——kv 是插件数据存储纪律，见 AGENTS.md）。默认开启。
@@ -194,7 +195,10 @@ export function requestFollowup(sessionId: string, messageId: string, messages: 
   });
 
   void host
-    .dispatch({ target: 'cap.ai.chat', action: 'start', payload: { sessionId: `fup-${sessionId}`, messageId: genMsgId, prompt, history: [] } })
+    // sessionId 传真实会话 id（非 fup- 假 id）：notification-center 按「sessionId 是否
+    // 等于活跃会话」决定弹不弹完成通知——假 id 会被误判为后台会话而弹「回复完成」
+    // （2026-12-01 用户反馈）。仍不落主会话消息：事件消费方按 messageId 防串台。
+    .dispatch({ target: 'cap.ai.chat', action: 'start', payload: { sessionId, messageId: genMsgId, prompt, history: [] } })
     .catch(() => { clearTimeout(timer); finish(false); });
 }
 
