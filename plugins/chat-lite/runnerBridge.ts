@@ -101,6 +101,8 @@ export async function startRunnerRun(payload: {
   modelId?: string;
   /** 自带目录引擎的模型选择（如 CLI 模型）；服务端适配器自行解释 */
   option?: string;
+  /** 会话级思考档位（服务端引擎据此覆盖模型默认；缺省=跟随） */
+  thinking?: string;
   /** 会话绑定工作区根 id（服务端据此解析 bash cwd / files 默认根 / system prompt） */
   workspaceId?: string;
   /** 关联只读目录 ids（files 可读、bash 不可达） */

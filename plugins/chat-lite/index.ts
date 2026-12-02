@@ -578,6 +578,8 @@ export async function sendToSession(sessionId: string, text: string, attachments
       modelId: modelRef?.modelId,
       // 自带目录引擎的模型选择（如 CLI 模型）——平台只搬运，服务端适配器自行解释
       option: modelRef?.option,
+      // 会话级思考档位（覆盖模型能力表默认；缺省=跟随，零回归）
+      thinking: session?.thinking,
       // 会话绑定工作区 + 关联只读目录（服务端据此解析 bash cwd / files 默认根 / system prompt）
       workspaceId: session?.workspaceId,
       linkedWorkspaceIds: session?.linkedWorkspaceIds,
@@ -638,6 +640,7 @@ export async function sendToSession(sessionId: string, text: string, attachments
       // 引擎选择：核心分派器按 engineId 路由到 cap.ai.chat.<id>；option 由引擎自行解释
       ...(engineId ? { engineId } : {}),
       ...(modelRef?.option ? { option: modelRef.option } : {}),
+      ...(session?.thinking && session.thinking !== 'auto' ? { thinking: session.thinking } : {}),
       ...(modelRef?.providerId ? { providerId: modelRef.providerId } : {}),
       ...(modelRef?.modelId ? { modelId: modelRef.modelId } : {}),
       // 会话绑定的文件工作区（agent-loop 据此设置 bash cwd 与 system prompt；缺省=默认 workspace）

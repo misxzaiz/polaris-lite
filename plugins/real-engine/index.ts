@@ -32,6 +32,8 @@ interface ModelCaps {
   maxOutputTokens: number;
   effort: 'minimal' | 'low' | 'medium' | 'high' | null;
   vision: boolean;
+  /** 上游确认过 thinking:{type:'disabled'} 不报错（model-admin 探测回填）；关闭思考时据此选用 */
+  canDisableThinking?: boolean;
 }
 
 /** ai.usage 事件载荷（spec：docs/context-insight-plan.md §4.1；v2 增缓存字段） */
@@ -344,12 +346,22 @@ function applyHealedCap(provider: ActiveProvider, patch: { maxOutputTokens?: num
 }
 
 /** 按供应商方言把能力字段拼进请求体（宁缺毋错传：未知字段不发送） */
-function buildCapabilityParams(provider: ActiveProvider): Record<string, unknown> {
+/** 会话级思考档位覆盖模型能力表默认：off=尽量关思考（模型探测确认支持时发
+ *  thinking:{type:'disabled'}，否则降 minimal 保底不报错），指定档位直传 reasoning_effort；
+ *  缺省（undefined/auto）完全维持原行为，零回归。 */
+function buildCapabilityParams(provider: ActiveProvider, thinking?: string): Record<string, unknown> {
   const caps = activeCaps(provider);
   const out: Record<string, unknown> = {};
   // 输出上限：能力表权威（识别自动回填）；未知时给保守下限，不再让上游小默认值掐断回复
   out.max_tokens = caps && caps.maxOutputTokens > 0 ? caps.maxOutputTokens : DEFAULT_MAX_OUTPUT_TOKENS;
-  if (caps?.effort) out.reasoning_effort = caps.effort;
+  if (thinking === 'off') {
+    if (caps?.canDisableThinking) out.thinking = { type: 'disabled' };
+    else out.reasoning_effort = 'minimal';
+  } else if (thinking === 'minimal' || thinking === 'low' || thinking === 'medium' || thinking === 'high') {
+    out.reasoning_effort = thinking;
+  } else if (caps?.effort) {
+    out.reasoning_effort = caps.effort;
+  }
   return out;
 }
 
@@ -371,6 +383,8 @@ const streamHandler: StreamCapabilityHandler = async (req, emit) => {
     /** 会话级模型覆盖（会话设置面板写入，经 chat-lite/agent-loop 透传；缺省=跟随全局默认） */
     providerId?: string;
     modelId?: string;
+    /** 会话级思考档位（覆盖模型能力表默认；缺省=跟随） */
+    thinking?: string;
   };
   const sessionId = payload.sessionId ?? 'unknown';
   const messageId = payload.messageId ?? 'unknown';
@@ -561,7 +575,7 @@ const streamHandler: StreamCapabilityHandler = async (req, emit) => {
         messages: attemptMessages,
         // 工具定义透传（agent-loop 编排；引擎不理解语义，仅管道）
         ...(payload.tools?.length ? { tools: payload.tools, tool_choice: payload.toolChoice ?? 'auto' } : {}),
-        ...buildCapabilityParams(provider),
+        ...buildCapabilityParams(provider, payload.thinking),
       };
       // usage 帧主动索取（被动校准与用量归因依赖真实 usage；方言拒绝时拉黑本会话不再发）
       if (!streamOptionsBlocked.has(provider.id)) relayBody.stream_options = { include_usage: true };

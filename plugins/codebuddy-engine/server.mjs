@@ -52,6 +52,13 @@ const REPLAY_WINDOW_MS = 60_000;
 
 const running = new Map();
 
+/** 会话思考档位 → CLI --effort：off 映射 minimal（CLI 无完全关闭开关，最接近的降档）；
+ *  仅白名单档位透传，脏值一律空串（adapter 不传该参数，CLI 用默认），防脏值打到 CLI 拒启。 */
+function thinkingEffort(thinking) {
+  if (thinking === 'off') return 'minimal';
+  return ['minimal', 'low', 'medium', 'high'].includes(thinking) ? thinking : '';
+}
+
 /** 读取登记工作区根（与 agent-bash 同源：file-browser 维护的 workspace-roots.json） */
 function readRegisteredRoots(dataDir) {
   try {
@@ -378,7 +385,7 @@ export function createServerPart(options = {}) {
      * CLI 的工具已全部执行完毕，toolCalls 聚合后带 injected 结果（runner 端
      * skipExecution 标记直接采用，不再重复执行）。
      */
-    async runTurn({ model, messages, signal, onDelta, onReasoning, onToolCall, onToolResult, onToolArgsDelta }) {
+    async runTurn({ model, messages, signal, thinking, onDelta, onReasoning, onToolCall, onToolResult, onToolArgsDelta }) {
       if (hardOff) throw new Error('codebuddy 引擎已被禁用（PLITE_CODEBUDDY=0）');
       const prompt = flattenPrompt({ messages });
       const textAcc = [];
@@ -522,6 +529,7 @@ export function createServerPart(options = {}) {
         work_dir: workdir,
         model: String(model?.activeModel ?? 'hy4flash-free'),
         permission_mode: 'bypassPermissions',
+        effort: thinkingEffort(thinking),
       };
       try {
         const mcpCfgPath = resolve(dataDir, 'mcp-servers.json');
@@ -734,6 +742,7 @@ export function createServerPart(options = {}) {
         work_dir: workdir,
         model: String(payload.model ?? 'hy4flash-free'),
         permission_mode: 'bypassPermissions',
+        effort: thinkingEffort(payload.thinking),
       };
       // MCP 透传（plans/extension-capability-pure-plugin-plan.md §2.1）：
       // mcp-bridge 的原生配置 <dataDir>/mcp-servers.json 是单一数据源；这里把启用的

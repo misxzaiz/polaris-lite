@@ -17,7 +17,7 @@
 import { useEffect, useState } from 'react';
 import { CHANNEL_PANEL_INTENT, type AiEngineInfo } from '@sdk';
 import { useSessionStore } from './store';
-import { useEnginesList, useSessionSettingsCore, useTrustMode } from './settingsModel';
+import { THINKING_OPTIONS, useEnginesList, useSessionSettingsCore, useSessionThinking, useTrustMode } from './settingsModel';
 import { GuardrailRows, MemoryRows, FollowupRows } from './SessionSettingsPanel';
 import { ShareDrawerRows } from './ShareDrawer';
 import { WorkspacePickerBody } from './WorkspacePickerBody';
@@ -46,6 +46,7 @@ function switchPanelTab(title: string): void {
 
 export function ChatSettingsPanel(): JSX.Element {
   const core = useSessionSettingsCore();
+  const { thinking, setThinking } = useSessionThinking();
   const { trustMode, trustTitle, trustLabel, toggleTrust } = useTrustMode();
   const engines = useEnginesList(0);
 
@@ -293,6 +294,25 @@ export function ChatSettingsPanel(): JSX.Element {
           {core.defaultsActive ? '新会话沿用' : core.hasAnyDefault ? '另有默认' : '跟随全局'}
         </span>
       </button>
+
+      {/* 思考等级（会话级覆盖；缺省跟随模型能力表默认） */}
+      <div className="chat-assistant-row chat-thinking-row">
+        <span className="chat-assistant-key">思考等级</span>
+        <span className="chat-thinking-chips">
+          {THINKING_OPTIONS.map((o) => (
+            <button
+              key={o.value}
+              type="button"
+              className={`chat-effort-chip ${thinking === o.value ? 'sel' : ''}`}
+              onClick={() => setThinking(o.value)}
+              title={o.desc}
+              aria-pressed={thinking === o.value}
+            >
+              {o.label}
+            </button>
+          ))}
+        </span>
+      </div>
 
       {/* ===== 执行：工作目录（行内展开选择器）+ 执行模式 + 循环护栏 ===== */}
       <div className="chat-assistant-sec">执行</div>

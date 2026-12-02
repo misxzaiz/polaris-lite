@@ -35,7 +35,9 @@ export function createServerPart(options = {}) {
     return { provider, activeModel };
   }
 
-  function buildCapabilityParams(model) {
+  // 会话级思考档位覆盖模型能力表默认（缺省完全维持原行为）：
+  // off=探测确认支持则 thinking:{type:'disabled'}，否则降 minimal 保底；指定档位直传。
+  function buildCapabilityParams(model, thinking) {
     const provider = model.provider;
     // 能力参数必须取会话实际选中的模型（model.activeModel），不能取 provider.activeModel：
     // 两者不一致时（用户手动换模型），按 provider 默认模型的上限发请求会被上游拒（如 131072 > 65536）。
@@ -43,7 +45,14 @@ export function createServerPart(options = {}) {
       ?? provider.models?.[0]?.capabilities;
     const out = {};
     out.max_tokens = caps && caps.maxOutputTokens > 0 ? caps.maxOutputTokens : 8192;
-    if (caps?.effort) out.reasoning_effort = caps.effort;
+    if (thinking === 'off') {
+      if (caps?.canDisableThinking) out.thinking = { type: 'disabled' };
+      else out.reasoning_effort = 'minimal';
+    } else if (['minimal', 'low', 'medium', 'high'].includes(thinking)) {
+      out.reasoning_effort = thinking;
+    } else if (caps?.effort) {
+      out.reasoning_effort = caps.effort;
+    }
     return out;
   }
 
@@ -52,7 +61,7 @@ export function createServerPart(options = {}) {
    * 聚合 delta/reasoning/tool_calls，断流自动续写。
    * 返回 { text, toolCalls, finishReason, partialToolCalls, usage, lastUsage }。
    */
-  async function runTurn({ model, messages, tools, signal, onDelta, onReasoning, onRetry, onToolArgsDelta }) {
+  async function runTurn({ model, messages, tools, signal, thinking, onDelta, onReasoning, onRetry, onToolArgsDelta }) {
     let carriedText = '';
     let wireUsage = null;
     for (let attempt = 1; attempt <= MAX_STREAM_RETRIES; attempt += 1) {
@@ -62,7 +71,7 @@ export function createServerPart(options = {}) {
         stream: true,
         messages: attemptMessages,
         ...(tools?.length ? { tools, tool_choice: 'auto' } : {}),
-        ...buildCapabilityParams(model),
+        ...buildCapabilityParams(model, thinking),
         stream_options: { include_usage: true },
       };
       const resp = await undiciFetch(`${model.provider.baseURL}/chat/completions`, {

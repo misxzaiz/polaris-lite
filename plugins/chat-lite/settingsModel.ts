@@ -12,7 +12,7 @@
  */
 import { useCallback, useEffect, useState } from 'react';
 import { type AiEngineInfo } from '@sdk';
-import { useSessionStore } from './store';
+import { type ThinkingLevel, useSessionStore } from './store';
 import { getEngines, loadEngines } from './engineCatalog';
 import { clearSessionDefaults, loadSessionDefaults, saveSessionDefaults, type SessionDefaults } from './session-defaults';
 import { onRootsChanged } from './workspace-prefs';
@@ -152,4 +152,31 @@ export function useSessionSettingsCore() {
     setSessionWorkspace, setSessionLinkedWorkspaces, createSession,
     queueItems, queueLen: queueItems.length,
   };
+}
+
+/** 思考档位选项（两处设置面板共用，文案单一出处） */
+export const THINKING_OPTIONS: { value: ThinkingLevel; label: string; desc: string }[] = [
+  { value: 'auto', label: '跟随', desc: '跟随模型默认：使用模型能力表设定的思考档位（推荐）' },
+  { value: 'off', label: '关', desc: '尽量关闭思考；需模型/上游支持，不支持时自动降为最低档' },
+  { value: 'minimal', label: '最低', desc: '最少思考量，响应最快（部分模型等同关闭）' },
+  { value: 'low', label: '低', desc: '较低思考量，适合简单问答' },
+  { value: 'medium', label: '中', desc: '中等思考量' },
+  { value: 'high', label: '高', desc: '最多思考量，适合复杂推理' },
+];
+
+/** 会话级思考档位（浮层与右栏设置面板共用同一 hook，防两份实现漂移）。
+ *  'auto'=跟随模型能力表默认；无会话时切换为空操作（不发动作，避免误建会话）。 */
+export function useSessionThinking(): {
+  thinking: ThinkingLevel;
+  setThinking: (level: ThinkingLevel) => void;
+} {
+  const activeId = useSessionStore((s) => s.activeId);
+  const thinking = useSessionStore((s) => (
+    s.sessions.find((x) => x.id === s.activeId)?.thinking ?? 'auto'
+  ));
+  const setSessionThinking = useSessionStore((s) => s.setSessionThinking);
+  const setThinking = useCallback((level: ThinkingLevel) => {
+    if (activeId) setSessionThinking(activeId, level);
+  }, [activeId, setSessionThinking]);
+  return { thinking, setThinking };
 }

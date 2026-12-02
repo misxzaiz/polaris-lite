@@ -1736,3 +1736,32 @@
 }
 .chat-followup-chip.disguise .chat-followup-send { background: var(--text-dim, #7a8296); }
 .chat-followup-send:hover { opacity: 0.85; }
+
+/* ---- 会话思考等级（会话设置→模型分区）：6 档 chip，窄屏自动换行 ---- */
+.chat-thinking-row { align-items: flex-start; flex-wrap: wrap; gap: 6px; }
+.chat-thinking-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  min-width: 0;
+  flex: 1 1 160px;
+}
+.chat-effort-chip {
+  appearance: none;
+  border: 1px solid var(--line, rgba(128, 138, 160, 0.35));
+  background: var(--surface-2, rgba(128, 138, 160, 0.08));
+  color: var(--text-dim, #7a8296);
+  border-radius: 999px;
+  padding: 3px 9px;
+  font-size: 11px;
+  line-height: 1.5;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 0.12s, color 0.12s, border-color 0.12s;
+}
+.chat-effort-chip:hover { border-color: var(--accent, #4e7cff); color: var(--text, #111); }
+.chat-effort-chip.sel {
+  background: var(--accent, #4e7cff);
+  border-color: var(--accent, #4e7cff);
+  color: #fff;
+}

@@ -80,6 +80,10 @@ function trimCard(card: ToolCardData): ToolCardData {
   return { ...card, stdout: cut(card.stdout), stderr: cut(card.stderr), command: cut(card.command), argsJson: cut(card.argsJson) };
 }
 
+/** 会话级思考档位：'auto'=跟随模型能力表默认（缺省，零回归）；'off'=尽量关闭思考；
+ *  minimal/low/medium/high=覆盖模型默认档位。随会话 meta 上云，多端一致。 */
+export type ThinkingLevel = 'auto' | 'off' | 'minimal' | 'low' | 'medium' | 'high';
+
 /** 会话的 store 形态：核心 ChatSession 的 role 不足以容纳工具卡，消息用 StoreMessage 放宽 */
 export type ChatSessionShape = Omit<ChatSession, 'messages'> & {
   /** 会话绑定的文件工作区根 id（file-browser roots.id；缺省=跟随全局默认） */
@@ -88,6 +92,9 @@ export type ChatSessionShape = Omit<ChatSession, 'messages'> & {
   linkedWorkspaceIds?: string[];
   /** 会话级模型引用（继承核心 ChatSession.modelRef）：缺省=跟随全局默认引擎与模型。
    *  引擎/供应商/模型/自带模型变体统一为这一组 id，语义由被引擎解释，随会话 JSON 上云。 */
+  /** 会话级思考档位（会话设置→模型分区）：缺省/auto=跟随模型能力表默认；
+   *  off=尽量关闭思考（需模型支持）；其余档位覆盖模型默认。随 meta 上云。 */
+  thinking?: ThinkingLevel;
   /** 最后活跃时间（任意消息/标题/绑定变更即刷新）；侧栏与相邻切换按此排序（新→旧）。
    *  缺省回退 createdAt（旧快照兼容）。随会话 JSON 一并上云，多端排序一致。 */
   lastActiveAt?: number;
@@ -159,6 +166,8 @@ interface SessionState {
   /** 局部更新会话级 modelRef（undefined 字段=删除该键，回到跟随全局默认）。
    *  一个入口覆盖引擎/供应商/模型/自带变体，新增引擎不再新增专属 setter。 */
   setSessionModelRef: (id: string, patch: Partial<ModelRef>) => void;
+  /** 设置会话思考档位（'auto'=清除该键，回到跟随模型默认）；随 meta 上云。 */
+  setSessionThinking: (id: string, level: ThinkingLevel) => void;
   /** 分叉：复制 msgId（含）之前的全部历史为新会话（继承工作区/模型/关联目录绑定），
    *  原会话零改动。返回新会话 id；分叉溯源字段随 meta 上云。 */
   forkSession: (sessionId: string, msgId: string, title?: string) => string | null;
@@ -537,6 +546,17 @@ export const useSessionStore = create<SessionState>((set, get) => ({
     // meta 增量推（全量 modelRef 覆盖；清空后推空对象=服务端建壳/浅覆盖语义下的「清空」）
     const ref = get().sessions.find((s) => s.id === id)?.modelRef;
     pushMetaNow(id, { modelRef: ref ?? {} });
+  },
+
+  setSessionThinking: (id, level) => {
+    const value = level === 'auto' ? undefined : level;
+    set((st) => ({
+      sessions: sortSessions(st.sessions.map((s) => (
+        s.id === id ? touch({ ...s, thinking: value }) : s
+      ))),
+    }));
+    // undefined 键经 JSON 序列化被省略 → 服务端浅覆盖语义下回到「跟随模型默认」
+    pushMetaNow(id, { thinking: value });
   },
 
   deleteSession: (id) => {

@@ -480,6 +480,8 @@ function syncUserMessage(run, prompt, createdAt, userId, attachments) {
     return run.engine.runTurn({
       model: run.model,
       ...args,
+      // 会话级思考档位（仅合法值透传）：引擎据此覆盖模型能力表默认；空串=跟随。
+      ...(run.thinking ? { thinking: run.thinking } : {}),
       ...(['real', 'codebuddy'].includes(run.engine.id) || !run.engine.id
         ? { onToolArgsDelta: (callId, delta) => emitEvent(run, 'tool.args.delta', { sessionId: run.sessionId, messageId: run.assistantId, callId, delta }) }
         : {}),
@@ -1473,9 +1475,12 @@ function syncUserMessage(run, prompt, createdAt, userId, attachments) {
       if (!engine) {
         return send(res, 400, { error: `AI 引擎 ${engineId || '(未指定)'} 未注册服务端适配器`, code: 'ENGINE_NOT_FOUND' });
       }
-      // option 是「自带目录引擎」的模型选择（如 CLI 模型）——平台只搬运，引擎自行解释
-      const model = engine.resolveModel?.({ providerId: body.providerId, modelId: body.modelId, option: body.option }) ?? null;
-      const runId = `r-${Date.now().toString(36)}-${randomUUID().slice(0, 8)}`;
+        // option 是「自带目录引擎」的模型选择（如 CLI 模型）——平台只搬运，引擎自行解释
+        const model = engine.resolveModel?.({ providerId: body.providerId, modelId: body.modelId, option: body.option }) ?? null;
+        // 会话级思考档位：合法值透传给引擎 runTurn（off/minimal/low/medium/high）；
+        // 缺省或非法值一律空串=跟随模型能力表默认，防止脏值打到上游被拒。
+        const thinking = ['off', 'minimal', 'low', 'medium', 'high'].includes(body.thinking) ? body.thinking : '';
+        const runId = `r-${Date.now().toString(36)}-${randomUUID().slice(0, 8)}`;
       const run = {
         id: runId,
         sessionId,
@@ -1505,6 +1510,7 @@ function syncUserMessage(run, prompt, createdAt, userId, attachments) {
         engine,
         engineId,
         model,
+        thinking,
         execCwd: body.execCwd,
         boundRootId: body.rootId,
         shellHint: body.shellHint,

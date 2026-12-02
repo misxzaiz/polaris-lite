@@ -139,7 +139,7 @@ export function pushMessages(
  *  会话不存在时服务端建壳——新建会话的落档入口。 */
 export function pushMeta(
   id: string,
-  patch: Partial<Pick<ChatSessionShape, 'title' | 'pinned' | 'workspaceId' | 'linkedWorkspaceIds' | 'modelRef' | 'lastActiveAt' | 'forkFromSessionId' | 'forkAtMsgId' | 'kind' | 'petId' | 'memoryScope'>>,
+  patch: Partial<Pick<ChatSessionShape, 'title' | 'pinned' | 'workspaceId' | 'linkedWorkspaceIds' | 'modelRef' | 'lastActiveAt' | 'forkFromSessionId' | 'forkAtMsgId' | 'kind' | 'petId' | 'memoryScope' | 'thinking'>>,
 ): Promise<{ ok: true; data: { version: number; updatedAt: number } } | { ok: false; status: number; code?: string }> {
   return jsonFetch<{ version: number; updatedAt: number }>(`${BASE}/${encodeURIComponent(id)}/meta`, {
     method: 'POST',

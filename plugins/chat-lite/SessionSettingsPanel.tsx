@@ -19,6 +19,7 @@ import { ShareDrawerRows } from './ShareDrawer';
 import { ChevronRightIcon } from './icons';
 import { SRV } from './serverApi';
 import { onPrefsChanged, readPanelHeight, readSectionPrefs, writePanelHeight, type SettingsSectionPrefs } from './settingsPrefs';
+import { THINKING_OPTIONS, useSessionThinking } from './settingsModel';
 import { isFollowupEnabled, toggleFollowupEnabled } from './followupSuggest';
 
 // ---- 抽屉状态桥（与 workspace-layout/stateBridge 同纪律，chat-lite 就地轻量实现）----
@@ -382,6 +383,7 @@ export function SessionSettingsPanel(props: SessionSettingsPanelProps) {
     queueLen, queueItems, onClearPending, onSendPendingNow, onEditPending, onRemovePendingItem,
     barRef, popRef, wsPopRef, onDone, escRef,
   } = props;
+  const { thinking, setThinking } = useSessionThinking();
 
   // ---- 供应商列表（打开浮层时现拉，payload 小、免陈旧）----
   const [providers, setProviders] = useState<ProviderEntry[] | null>(null);
@@ -706,6 +708,25 @@ export function SessionSettingsPanel(props: SessionSettingsPanelProps) {
             )}
           </div>
           )}
+
+          {/* 思考等级（会话级覆盖；缺省跟随模型能力表默认） */}
+          <div className="chat-assistant-row chat-thinking-row">
+            <span className="chat-assistant-key">思考等级</span>
+            <span className="chat-thinking-chips">
+              {THINKING_OPTIONS.map((o) => (
+                <button
+                  key={o.value}
+                  type="button"
+                  className={`chat-effort-chip ${thinking === o.value ? 'sel' : ''}`}
+                  onClick={() => setThinking(o.value)}
+                  title={o.desc}
+                  aria-pressed={thinking === o.value}
+                >
+                  {o.label}
+                </button>
+              ))}
+            </span>
+          </div>
 
           {/* 新会话默认：把上面的 modelRef（引擎/供应商/模型/自带变体）快照为新建会话默认。
               全空时快照即「跟随全局」，仍可显式记住；再点一次取消回到跟随全局。

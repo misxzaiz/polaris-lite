@@ -41,6 +41,8 @@ interface ChatStartPayload {
   attachments?: { name?: string; mime?: string; content?: string; textContent?: string }[];
   /** 会话级 CLI 模型（chat-lite 的 modelRef.option 经分派器透传）；缺省=CLI 默认 */
   option?: string;
+  /** 会话级思考档位（服务端映射为 --effort；off→minimal）；缺省=CLI 默认 */
+  thinking?: string;
   model?: string;
   workdir?: string;
   workspaceId?: string;
