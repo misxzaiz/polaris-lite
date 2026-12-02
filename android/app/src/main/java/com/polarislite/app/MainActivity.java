@@ -1,10 +1,12 @@
 package com.polarislite.app;
 
+import android.app.DownloadManager;
 import android.content.ActivityNotFoundException;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.graphics.Color;
 import android.net.Uri;
+import android.os.Environment;
 import android.view.Window;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebResourceResponse;
@@ -139,6 +141,30 @@ public class MainActivity extends BridgeActivity {
     private void hookClientOnce(WebView webView) {
         if (bootstrapHooked) return;
         bootstrapHooked = true;
+        // WebView 默认不处理 <a download>：不设 DownloadListener 时点击毫无反应。
+        // 统一交给系统 DownloadManager（通知栏可见、落公共 Download/ 目录）。
+        webView.setDownloadListener((url, userAgent, contentDisposition, mimeType, contentLength) -> {
+            try {
+                String name = "plite-download";
+                try {
+                    if (contentDisposition != null) {
+                        int i = contentDisposition.indexOf("filename=");
+                        if (i >= 0) {
+                            name = contentDisposition.substring(i + 9).replace("\"", "").trim();
+                        }
+                    }
+                } catch (Exception ignored) { }
+                DownloadManager.Request req = new DownloadManager.Request(Uri.parse(url));
+                req.setMimeType(mimeType);
+                String cookie = android.webkit.CookieManager.getInstance().getCookie(url);
+                if (cookie != null) req.addRequestHeader("cookie", cookie);
+                req.setTitle(name);
+                req.setDescription("polaris-lite 下载");
+                req.setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED);
+                req.setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, name);
+                getSystemService(DownloadManager.class).enqueue(req);
+            } catch (Exception ignored) { }
+        });
         final BridgeWebViewClient capClient = getBridge().getWebViewClient();
         webView.setWebViewClient(new BridgeWebViewClient(getBridge()) {
             @Override
