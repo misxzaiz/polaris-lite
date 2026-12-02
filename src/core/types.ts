@@ -178,14 +178,19 @@ export interface LayoutRootProps {
  * 容器贡献描述：插件声明「我来渲染某类宿主 chrome」。
  * 当前支持的容器：'slot-tabs'（多面板 tab 条）。
  * 宿主按注册表查用；多个插件贡献同一容器时取 order 最小者（稳定可预期）。
+ * chat-settings-tab 例外：会话设置面板内的插件 tab 分区，多插件并列共存
+ * （每个插件挂一个 tab），解析走 listContainers 复数取用。
  */
 export interface ContainerDescriptor {
-  /** 容器种类（受控枚举，按需扩展；layout-root = 工作区布局树宿主容器,P2-2） */
-  container: 'slot-tabs' | 'layout-root' | 'topbar' | 'overlay-global';
+  /** 容器种类（受控枚举，按需扩展；layout-root = 工作区布局树宿主容器,P2-2；
+   *  chat-settings-tab = 会话设置面板内的插件 tab 分区） */
+  container: 'slot-tabs' | 'layout-root' | 'topbar' | 'overlay-global' | 'chat-settings-tab';
   /** 插件内组件导出名（组件签名 = TabChromeProps） */
   component: string;
   /** 同类容器的优先级，小者优先 */
   order?: number;
+  /** 仅 chat-settings-tab：tab 显示名（如「电台」「记账」）；省略时回退插件 name */
+  tab?: string;
 }
 
 /** AI 引擎模型目录项（引擎自报，宿主不校验语义） */

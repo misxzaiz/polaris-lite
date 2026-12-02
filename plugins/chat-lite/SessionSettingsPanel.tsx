@@ -13,12 +13,13 @@
  */
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { CHANNEL_PANEL_INTENT, CHANNEL_DRAWER_EVENT, CHANNEL_DRAWER_STATE, type AiEngineInfo } from '@sdk';
+import { CHANNEL_PANEL_INTENT, CHANNEL_DRAWER_EVENT, CHANNEL_DRAWER_STATE, CHANNEL_HOST_COMPONENT_RESOLVER, type AiEngineInfo } from '@sdk';
 import { type PendingSend } from './store';
 import { ShareDrawerRows } from './ShareDrawer';
 import { ChevronRightIcon } from './icons';
 import { SRV } from './serverApi';
 import { onPrefsChanged, readPanelHeight, readSectionPrefs, writePanelHeight, type SettingsSectionPrefs } from './settingsPrefs';
+import { BUILTIN_TABS, readPluginSettingsTabs, readHiddenTabs, type PluginSettingsTab, type HiddenTabPrefs } from './settingsTabs';
 import { THINKING_OPTIONS, useSessionThinking } from './settingsModel';
 import { isFollowupEnabled, toggleFollowupEnabled } from './followupSuggest';
 
@@ -75,6 +76,28 @@ interface ProviderEntry {
 
 /** 弹层定位形态（bottom 贴住锚点上方） */
 interface PopupPos { left: number; width: number; bottom: number; maxHeight: number }
+
+/* ---------------- 插件 tab 分区（chat-settings-tab 容器消费）---------------------
+ * 插件在 manifest contributes.containers 声明 { container: 'chat-settings-tab',
+ * tab: '电台', component: 'RadioSection', order: 60 }，宿主注册表存档、本面板经
+ * window 桥（CHANNEL_CHAT_SETTINGS_TABS）取复数清单渲染。组件本体经宿主组件解析桥
+ * （CHANNEL_HOST_COMPONENT_RESOLVER，ArtifactSlot 兜底渲染同款通道）按
+ * pluginId.component 查表。查不到=贡献残缺（插件声明了组件但没导出），静默跳过。 */
+export function PluginTabSection({ tab: pluginTab }: { tab: PluginSettingsTab }): JSX.Element | null {
+  if (typeof window === 'undefined') return null;
+  const resolver = (window as unknown as Record<string, unknown>)[CHANNEL_HOST_COMPONENT_RESOLVER] as
+    | ((pluginId: string, component: string) => React.ComponentType | undefined)
+    | undefined;
+  if (!resolver) return null;
+  const Comp = resolver(pluginTab.pluginId, pluginTab.component);
+  if (!Comp) return null;
+  return (
+    <>
+      <div className="chat-assistant-sec">{pluginTab.label}</div>
+      <Comp />
+    </>
+  );
+}
 
 /* ---------------- 长期记忆分区（自包含：同 ShareDrawerRows 形态，ChatInput 零传参）-----
  * 读写走同源 HTTP（SRV.longMemory，经 serverApi.ts 登记——chat-lite 的唯一跨插件
@@ -402,6 +425,22 @@ export function SessionSettingsPanel(props: SessionSettingsPanelProps) {
   const [sectionPrefs, setSectionPrefs] = useState<SettingsSectionPrefs>(() => readSectionPrefs());
   useEffect(() => onPrefsChanged(() => setSectionPrefs(readSectionPrefs())), []);
 
+  // ---- 面板内底部 tab（2026-12-02 定稿）：内置四组 + 插件 chat-settings-tab 容器贡献，
+  //      tab 显隐（hiddenTabs）per-device localStorage（settingsPrefs 同纪律）。 ----
+  const [pluginTabs] = useState<PluginSettingsTab[]>(() => readPluginSettingsTabs());
+  const [hiddenTabs, setHiddenTabs] = useState<HiddenTabPrefs>(() => readHiddenTabs());
+  useEffect(() => onPrefsChanged(() => {
+    setSectionPrefs(readSectionPrefs());
+    setHiddenTabs(readHiddenTabs());
+  }), []);
+  const visibleBuiltinTabs = BUILTIN_TABS.filter((t) => t.sections.some((s) => sectionPrefs[s]));
+  const visiblePluginTabs = pluginTabs.filter((t) => !hiddenTabs[t.key]);
+  const [tab, setTabState] = useState<string>('model');
+  const activeTab = visibleBuiltinTabs.some((t) => t.id === tab) || visiblePluginTabs.some((t) => t.key === tab)
+    ? tab
+    : (visibleBuiltinTabs[0]?.id ?? visiblePluginTabs[0]?.key ?? null);
+  const setTab = (id: string): void => { setTabState(id); };
+
   // ---- 浮层高度：拖顶边把手调整，localStorage 持久化（null=自适应现状）。
   //      拖动以「起始高度 + 纵向位移」计算，上限=输入条顶部可用空间，下限 240px。 ----
   const [heightPx, setHeightPx] = useState<number | null>(() => readPanelHeight());
@@ -634,8 +673,8 @@ export function SessionSettingsPanel(props: SessionSettingsPanelProps) {
           <button className="chat-picker-done" onClick={onDone}>完成</button>
         </div>
         <div className="chat-settings-body">
-          {/* ===== 模型（会话级覆盖）—— 分区显隐经 settingsPrefs 配置 ===== */}
-          {sectionPrefs.model && (<>
+          {/* ===== tab：模型（引擎/供应商/模型/思考等级/新会话默认）—— 分区显隐经 settingsPrefs 配置 ===== */}
+          {activeTab === 'model' && sectionPrefs.model && (<>
           <div className="chat-assistant-sec">模型</div>
           {/* AI 引擎行：列表来自 cap.ai.engine（各引擎插件的 manifest 声明），
               chat-lite 不认识任何具体引擎 id；默认引擎即「跟随全局」。 */}
@@ -750,8 +789,8 @@ export function SessionSettingsPanel(props: SessionSettingsPanelProps) {
           </button>
           </>)}
 
-          {/* ===== 执行：工作目录（打开现有选择浮层，浮层不自动关）+ 执行模式 ===== */}
-          {sectionPrefs.execute && (<>
+          {/* ===== tab：执行：工作目录（打开现有选择浮层，浮层不自动关）+ 执行模式 ===== */}
+          {activeTab === 'execute' && sectionPrefs.execute && (<>
           <div className="chat-assistant-sec">执行</div>
           <button
             className="chat-assistant-row chat-row-btn"
@@ -784,14 +823,14 @@ export function SessionSettingsPanel(props: SessionSettingsPanelProps) {
           <GuardrailRows />
           </>)}
 
-          {/* ===== 长期记忆：全局开关（long-memory 插件 HTTP；不可达=分区隐藏）===== */}
-          {sectionPrefs.memory && (<>
+          {/* ===== tab：记忆 —— 长期记忆全局开关（long-memory 插件 HTTP；不可达=分区隐藏）===== */}
+          {activeTab === 'memory' && sectionPrefs.memory && (<>
           <div className="chat-assistant-sec">记忆</div>
           <MemoryRows />
           </>)}
 
-          {/* ===== 待发队列 ===== */}
-          {sectionPrefs.queue && (<>
+          {/* ===== tab：记忆·队列：待发队列 ===== */}
+          {activeTab === 'memory' && sectionPrefs.queue && (<>
           <div className="chat-assistant-sec">待发队列</div>
           {queueLen === 0 ? (
             <div className="chat-assistant-row">
@@ -819,8 +858,8 @@ export function SessionSettingsPanel(props: SessionSettingsPanelProps) {
           )}
           </>)}
 
-          {/* ===== 消息通知：通知中心入口行（面板直达：点开右栏并停到「通知」Tab）===== */}
-          {sectionPrefs.notify && (<>
+          {/* ===== tab：记忆·队列 —— 消息通知：通知中心入口行（面板直达：点开右栏并停到「通知」Tab）===== */}
+          {activeTab === 'memory' && sectionPrefs.notify && (<>
           <div className="chat-assistant-sec">通知</div>
           <button
             className="chat-assistant-row chat-row-btn chat-notify-row"
@@ -840,9 +879,9 @@ export function SessionSettingsPanel(props: SessionSettingsPanelProps) {
           </button>
           </>)}
 
-          {/* ===== 分享（needs #069 v3）：网页链接（token+有效期）+ 本地导出（个人版 md / AI 分析版）。
+          {/* ===== tab：分享（needs #069 v3）：网页链接（token+有效期）+ 本地导出（个人版 md / AI 分析版）。
               同源 HTTP 直连 transcript-share server 半边，无跨插件 cap 授权面。 ===== */}
-          {sectionPrefs.share && (<>
+          {activeTab === 'share' && sectionPrefs.share && (<>
           <div className="chat-assistant-sec">分享</div>
           <ShareDrawerRows />
           </>)}
@@ -860,10 +899,51 @@ export function SessionSettingsPanel(props: SessionSettingsPanelProps) {
             <span className="chat-assistant-go" aria-hidden="true"><ChevronRightIcon /></span>
           </button>
 
+          {/* ===== 插件 tab（chat-settings-tab 容器贡献）：内容为插件组件本体，
+              经宿主组件解析桥（CHANNEL_HOST_COMPONENT_RESOLVER，BlockGroup 同款通道）
+              按 pluginId.component 查表渲染。查不到组件=贡献残缺，静默跳过不渲染。 ===== */}
+          {visiblePluginTabs.filter((t) => t.key === activeTab).map((t) => (
+            <PluginTabSection key={t.key} tab={t} />
+          ))}
+
           {/* ===== 继续对话建议开关（面板最底部；不受分区显隐配置影响，永远可见） ===== */}
+          {activeTab === 'model' && (<>
           <div className="chat-assistant-sec">对话增强</div>
           <FollowupRows />
+          </>)}
         </div>
+
+        {/* 面板内底部 tab 条：内置分组 + 插件贡献并列，可横滑（tab 多时溢出滚动）。
+            分组内全部分区被隐藏时该 tab 不出现；插件 tab 显隐走 hiddenTabs（右栏编辑）。 */}
+        {(visibleBuiltinTabs.length > 0 || visiblePluginTabs.length > 0) && (
+          <div className="chat-settings-tabs" role="tablist" aria-label="会话设置分组">
+            {visibleBuiltinTabs.map((t) => (
+              <button
+                key={t.id}
+                type="button"
+                role="tab"
+                className={`chat-settings-tab ${activeTab === t.id ? 'on' : ''}`}
+                aria-selected={activeTab === t.id}
+                onClick={() => setTab(t.id)}
+              >
+                {t.label}
+              </button>
+            ))}
+            {visiblePluginTabs.map((t) => (
+              <button
+                key={t.key}
+                type="button"
+                role="tab"
+                className={`chat-settings-tab plg ${activeTab === t.key ? 'on' : ''}`}
+                aria-selected={activeTab === t.key}
+                title={`由插件 ${t.pluginId} 注册`}
+                onClick={() => setTab(t.key)}
+              >
+                {t.label}
+              </button>
+            ))}
+          </div>
+        )}
       </div>
 
       {/* 模型选择浮层：与面板同位叠放（同 bottom 锚点），关闭后回到面板 */}

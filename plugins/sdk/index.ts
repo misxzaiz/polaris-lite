@@ -83,6 +83,12 @@ export const CHANNEL_ARTIFACT_RENDERERS = '__PLITE_ARTIFACT_RENDERERS__';
  *  右侧面板组件内嵌进对话流——插件无需各自登记 artifact 渲染器。 */
 export const CHANNEL_HOST_COMPONENT_RESOLVER = '__PLITE_HOST_COMPONENT_RESOLVER__';
 
+/** 会话设置插件 tab 清单桥（chat-settings-tab 容器）：宿主挂 () => 贡献清单
+ *  （pluginId/component/tab/order），chat-lite 会话设置面板消费——插件在 manifest
+ *  contributes.containers 里声明 { container: 'chat-settings-tab', tab: '电台',
+ *  component: 'RadioSection', order: 60 } 即可把自己的分区挂进会话设置 tab 条。 */
+export const CHANNEL_CHAT_SETTINGS_TABS = '__PLITE_CHAT_SETTINGS_TABS__';
+
 /** 产物型工具名登记表（Set<string>）：产物插件在 setup 时把「会产生 artifact 的工具名」
  *  加进来；chat-lite 折叠过程块时据此判断该组是否平铺（不写死 render/browser/…）。
  *  第二个产物插件起零改 chat-lite。 */

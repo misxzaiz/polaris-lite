@@ -24,6 +24,7 @@ import { WorkspacePickerBody } from './WorkspacePickerBody';
 import { SRV } from './serverApi';
 import { clearPending, editPending, removePendingItem, sendPendingNow } from './index';
 import { onPrefsChanged, readSectionPrefs, SETTINGS_SECTION_LIST, writeSectionPrefs, type SettingsSectionPrefs } from './settingsPrefs';
+import { readHiddenTabs, readPluginSettingsTabs, writeHiddenTabs, type HiddenTabPrefs, type PluginSettingsTab } from './settingsTabs';
 import { ChevronRightIcon } from './icons';
 
 /** /api/providers/list 的 masked 供应商行（与浮层同款字段） */
@@ -50,7 +51,17 @@ export function ChatSettingsPanel(): JSX.Element {
   const { trustMode, trustTitle, trustLabel, toggleTrust } = useTrustMode();
   const engines = useEnginesList(0);
 
-  // ---- 行内展开（替代浮层的锚定弹层）：engine/provider/model/option/workspace ----
+  // ---- 插件设置 tab（chat-settings-tab 容器贡献）：清单在右栏一次拉取（全量视图
+  //      即编辑器本体）；显隐 hiddenTabs per-device localStorage（settingsPrefs 同纪律）。
+  const [pluginTabs] = useState<PluginSettingsTab[]>(() => readPluginSettingsTabs());
+  const [hiddenTabs, setHiddenTabs] = useState<HiddenTabPrefs>(() => readHiddenTabs());
+
+  // ---- 展示分区偏好（编辑器本体；全量视图不受此配置影响）----
+  const [sectionPrefs, setSectionPrefs] = useState<SettingsSectionPrefs>(() => readSectionPrefs());
+  useEffect(() => onPrefsChanged(() => {
+    setSectionPrefs(readSectionPrefs());
+    setHiddenTabs(readHiddenTabs());
+  }), []);
   const [expand, setExpand] = useState<ExpandKind>(null);
   const toggleExpand = (kind: Exclude<ExpandKind, null>): void => {
     setExpand((cur) => {
@@ -77,10 +88,6 @@ export function ChatSettingsPanel(): JSX.Element {
       setProvidersErr(true);
     }
   };
-
-  // ---- 展示分区偏好（编辑器本体；全量视图不受此配置影响）----
-  const [sectionPrefs, setSectionPrefs] = useState<SettingsSectionPrefs>(() => readSectionPrefs());
-  useEffect(() => onPrefsChanged(() => setSectionPrefs(readSectionPrefs())), []);
 
   // ---- 名称解析：会话覆盖优先，缺省跟随全局默认（显示实际生效值，不是空白）----
   const activeEntry = core.sessionProviderId ? (providers?.find((p) => p.id === core.sessionProviderId) ?? null) : null;
@@ -443,6 +450,31 @@ export function ChatSettingsPanel(): JSX.Element {
         <span className="chat-assistant-key">恢复默认</span>
         <span className="chat-row-aux">全部展示</span>
       </button>
+
+      {/* ===== 插件设置分区（chat-settings-tab 容器贡献的显隐编辑器）：浮层 tab 条里
+           插件 tab 的开关。无插件贡献时整分区不出现（P0-4 兜底语义同上）。 ===== */}
+      {pluginTabs.length > 0 && (<>
+      <div className="chat-assistant-sec">插件设置分区</div>
+      {pluginTabs.map((t) => (
+        <div key={t.key} className="chat-assistant-row">
+          <span className="chat-assistant-key">{t.label}</span>
+          <button
+            className={`chat-trust-chip ${!hiddenTabs[t.key] ? 'trusted' : ''}`}
+            onClick={() => {
+              const next = { ...hiddenTabs, [t.key]: !!hiddenTabs[t.key] };
+              next[t.key] = !next[t.key];
+              setHiddenTabs(next);
+              writeHiddenTabs(next);
+            }}
+            aria-pressed={!hiddenTabs[t.key]}
+            title={`由插件 ${t.pluginId} 注册的会话设置 tab`}
+          >
+            {hiddenTabs[t.key] ? '隐藏' : '展示'}
+          </button>
+          <span className="chat-row-aux">{t.pluginId}</span>
+        </div>
+      ))}
+      </>)}
 
       {/* ===== 继续对话建议开关（面板最底部，与浮层 FollowupRows 同一实现导出） ===== */}
       <div className="chat-assistant-sec">对话增强</div>

@@ -105,6 +105,12 @@ export class SlotRegistry {
     return [...list].sort((a, b) => (a.order ?? 0) - (b.order ?? 0))[0];
   }
 
+  /** 某类容器的全部贡献（order 稳定排序）。chat-settings-tab 等并列容器用：
+   *  多插件各挂一个 tab，不是「最优者独占」，取复数清单逐一渲染。 */
+  listContainers(kind: ContainerDescriptor['container']): ContainerEntry[] {
+    return [...(this.containers.get(kind) ?? [])].sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
+  }
+
   resolve(slot: SlotId): SlotEntry | undefined {
     const list = this.slots.get(slot) ?? [];
     return [...list].sort((a, b) => (a.order ?? 0) - (b.order ?? 0))[0];

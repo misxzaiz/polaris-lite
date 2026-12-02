@@ -73,6 +73,13 @@ async function bootstrap(): Promise<void> {
   (window as unknown as Record<string, unknown>).__PLITE_HOST_COMPONENT_RESOLVER__ =
     (pluginId: string, componentName: string) => getRuntimeComponent(pluginId, componentName);
 
+  // 2.6 会话设置插件 tab 清单桥（chat-settings-tab 容器）：把宿主注册表里
+  //     chat-settings-tab 的全部贡献（pluginId/component/tab 名/order）挂到 window，
+  //     chat-lite 的会话设置面板消费复数清单渲染插件 tab（BlockGroup 组件解析桥同款
+  //     window 通道模式——@sdk 无注册表查询面，插件拿宿主注册表的既定出路）。
+  (window as unknown as Record<string, unknown>).__PLITE_CHAT_SETTINGS_TABS__ =
+    () => host.slots.listContainers('chat-settings-tab');
+
   if (failed.length) {
     console.warn('[polaris-lite] some plugins failed to load:', failed);
     showBootNotice(t('boot.pluginLoadFailed'), failed.map((f) => `${f.id}（${f.error}）`));
