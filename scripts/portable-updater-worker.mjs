@@ -27,10 +27,9 @@
  *   argv[4] / PLITE_DEPLOY_SRC_DIR    便携包根目录（正在运行的那份）
  */
 import { spawn, spawnSync } from 'node:child_process';
-import { createWriteStream } from 'node:fs';
-import { execSync } from 'node:child_process';
+import { createHash, createWriteStream } from 'node:crypto';
 import {
-  appendFileSync, cpSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync,
+  appendFileSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync,
 } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -78,10 +77,12 @@ function patchJob(patch) {
 
 // ── 下载工具：HTTP GET 到文件 + 校验大小/内容 ─────────────────────────────
 async function downloadToFile(url, dest, minBytes) {
-  const r = await fetch(url, { signal: AbortSignal.timeout(120_000) });
+  // codeload 返回 chunked（无 content-length），25MB 慢网下 120s 常不够，
+  // 单次放宽到 300s；重试在调用方（≥3 次），每次独立超时。
+  const r = await fetch(url, { signal: AbortSignal.timeout(300_000) });
   if (!r.ok) throw new Error(`HTTP ${r.status} 下载 ${url}`);
   const total = Number(r.headers.get('content-length') ?? 0);
-  if (minBytes && total && total < minBytes) throw new Error(`下载截断：${total}B < ${minBytes}B`);
+  if (minBytes && total > 0 && total < minBytes) throw new Error(`下载截断：${total}B < ${minBytes}B`);
   await pipeline(Readable.fromWeb(r.body), createWriteStream(dest));
   const sz = statSync(dest).size;
   if (minBytes && sz < minBytes) throw new Error(`下载截断：${sz}B < ${minBytes}B`);
@@ -93,6 +94,11 @@ function run(cmd, args, opts = {}) {
   if (r.error) throw new Error(`${cmd} 启动失败: ${r.error.message}`);
   if (r.status !== 0) throw new Error(`${cmd} ${args.join(' ')} 退出码 ${r.status}：${String(r.stderr || r.stdout || '').slice(-500)}`);
   return String(r.stdout ?? '');
+}
+
+/** 跨平台文件 sha1（Windows 无 sha1sum，用 Node crypto） */
+function sha1File(file) {
+  return createHash('sha1').update(readFileSync(file)).digest('hex');
 }
 
 if (!jobId) {
@@ -178,8 +184,8 @@ async function main() {
     // 4. 装依赖（比对 lock sha，未变跳过）
     phase = '安装依赖';
     patchJob({ phase });
-    const lockHash = existsSync(join(buildDir, 'package-lock.json')) ? execSync(`sha1sum ${join(buildDir, 'package-lock.json')}`, { encoding: 'utf8' }).trim() : '';
-    const curLock = existsSync(join(srcDir, 'package-lock.json')) ? execSync(`sha1sum ${join(srcDir, 'package-lock.json')}`, { encoding: 'utf8' }).trim() : '';
+    const lockHash = existsSync(join(buildDir, 'package-lock.json')) ? sha1File(join(buildDir, 'package-lock.json')) : '';
+    const curLock = existsSync(join(srcDir, 'package-lock.json')) ? sha1File(join(srcDir, 'package-lock.json')) : '';
     if (lockHash !== curLock) {
       log('[updater] package-lock 有变化，npm ci …');
       run('npm', ['ci', '--include=dev'], { cwd: buildDir, timeout: 600_000 });
@@ -253,10 +259,26 @@ async function main() {
 }
 
 function sameDir(a, b) {
+  // serverChanged 判定：目录内 .mjs/.cjs 内容是否变化（读文件而非目录本身）
   try {
-    const fa = readFileSync(a, 'utf8').split('\n').slice(0, 500).join('\n');
-    const fb = readFileSync(b, 'utf8').split('\n').slice(0, 500).join('\n');
-    return fa === fb;
+    const list = (d) => {
+      const out = [];
+      const walk = (p) => {
+        for (const e of readdirSync(p, { withFileTypes: true })) {
+          const fp = join(p, e.name);
+          if (e.isDirectory()) walk(fp);
+          else if (/\.(mjs|cjs)$/.test(e.name)) out.push(fp);
+        }
+      };
+      walk(d);
+      return out.sort();
+    };
+    const la = list(a), lb = list(b);
+    if (la.length !== lb.length) return false;
+    for (let i = 0; i < la.length; i++) {
+      if (readFileSync(la[i]).toString() !== readFileSync(lb[i]).toString()) return false;
+    }
+    return true;
   } catch { return false; }
 }
 

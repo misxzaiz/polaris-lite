@@ -157,6 +157,10 @@ for (const p of ['docs', 'types', 'scripts']) {
 cp(join(repoRoot, 'package.json'), 'package.json');
 cp(join(repoRoot, 'package-lock.json'), 'package-lock.json');
 
+// ── 4''. 便携包自更新 worker（R4）：只带这一个脚本，不拖整个 scripts/
+// 依赖仅 node 内置模块，可独立拷；随包才能让 /api/deploy/run 在便携包上找到它。
+cp(join(repoRoot, 'scripts', 'portable-updater-worker.mjs'), 'scripts/portable-updater-worker.mjs');
+
 // ── 5. 启动脚本 + README ────────────────────────────────────────────────
 const ver = JSON.parse(readFileSync(join(repoRoot, 'package.json'), 'utf8')).version;
 writeFileSync(join(outDir, 'start.cmd'), `@echo off
