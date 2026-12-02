@@ -47,7 +47,7 @@ D:/Android/Sdk/build-tools/35.0.0/apksigner.bat verify ../plite-<版本>-release
 4. **Capacitor 8 = Java 21**；`JAVA_HOME` 指向 17 时报「无效的源发行版：21」。
 5. **APK 必须允许明文 HTTP**（`AndroidManifest.xml` 已加 `android:usesCleartextTraffic="true"`）——用户填的电脑地址是 `http://IP:端口`，targetSdk 36 默认禁明文，不加则真机 `ERR_CLEARTEXT_NOT_PERMITTED`。
 6. **连接模型别动**（MainActivity）：APK 内嵌页运行在 `https://localhost` 壳源，壳里没有 Node 服务端——一切相对 `/api/*` 请求必须打到电脑。首次启动由引导层（index.html 内联脚本，仅 `https://localhost` 源渲染）收集地址，经 `plite://set-server?u=<addr>` 交 MainActivity 拦截，存 SharedPreferences 后 **WebView 直接 loadUrl 到电脑源**。切源时机必须在 **onResume**（bridge 就绪后）——onCreate 抢跑会 `ERR_CONNECTION_REFUSED`（localServer 尚未监听）。`capacitor.config.json` 的 `server.allowNavigation:["*"]` 不能删（否则切源后被甩给系统浏览器）。
-7. **全屏（隐藏状态栏）用三通道叠加**（`hideStatusBar()`）：平台 `getInsetsController().hide(statusBars)` + 旧 `SYSTEM_UI_FLAG_FULLSCREEN` + 透明状态栏色。单通道在部分国产 ROM 上不响应（实测：仅 compat hide 无效）。onResume 每次重申。
+7. **沉浸式全屏（隐藏状态栏）四件套 + 双钩子重申**（2026-12-02 实测通过，替代旧三通道方案）：① `WindowCompat.setDecorFitsSystemWindows(window, false)`（edge-to-edge，必须 super.onCreate 前设）② 状态栏/导航栏透明 ③ `WindowInsetsControllerCompat.hide(systemBars())` + `BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE`（下拉临时显示、松手自动收起）④ **onResume + onWindowFocusChanged 双钩子重申**。历史教训：2026-11 旧三通道方案（insetsController.hide + 旧 SYSTEM_UI_FLAG + 透明色，仅 onResume 重申）在国产 ROM 上被窗口焦点周期重置而回退；根治点是 `onWindowFocusChanged(hasFocus=true)` 重申——焦点重置就在那里发生，onResume 钩子够不着。依赖 `androidx.core:core`（WindowCompat/WindowInsetsControllerCompat 所在库，需在 app/build.gradle 显式加）。参考实现：MainActivity.applyImmersive()。
 8. **覆写 BridgeActivity 生命周期方法用 `public`**——父类是 public，写 protected 直接编译错「分配更低访问权限」。
 
 ## 3. 发版前检查清单
