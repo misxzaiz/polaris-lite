@@ -105,8 +105,16 @@ const doDeploy = (rev) => {
   if (OLD !== NEW) {
     const lockDiff = git('diff --name-only ' + OLD + ' ' + NEW + ' -- package-lock.json', DEST);
     if (lockDiff && existsSync(join(DEST, 'node_modules'))) {
-      console.log('[deploy-9826] package-lock.json 变化 → npm ci');
-      run('npm ci --no-audit --no-fund', DEST);
+      // Windows：npm ci 要删 node_modules，旧进程加载中的 DLL（如 sharp 的 libvips）
+      // 会被锁住 → EPERM unlink → 退出码 -4048。npm ci 前先停 pm2 进程再重启，
+      // 停机窗口只有 npm ci + build 的时长，比卡死失败强。
+      console.log('[deploy-9826] package-lock.json 变化 → 先停 ' + APP + ' 再 npm ci（避免 DLL 文件锁 EPERM）');
+      run('npx pm2 stop ' + APP, DEST);
+      try {
+        run('npm ci --no-audit --no-fund', DEST);
+      } finally {
+        run('npx pm2 start ' + APP, DEST);
+      }
     }
   }
   buildAndRestart();
