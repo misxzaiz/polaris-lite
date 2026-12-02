@@ -109,8 +109,10 @@ export function SessionSidebar() {
   /** 会话搜索词（P0-4） */
   const [query, setQuery] = useState('');
 
-  /** 动作菜单打开中的会话 id（窄屏 ⋮ / 长按唤出） */
+  /** 动作菜单打开中的会话 id（⋮ / 长按唤出，桌面与窄屏统一） */
   const [menuFor, setMenuFor] = useState<string | null>(null);
+  /** 菜单锚点视口坐标（#plite-overlay-root 为 fixed 包含块，absolute 坐标即视口坐标）；flip=向上展开 */
+  const [menuAnchor, setMenuAnchor] = useState<{ x: number; y: number; flip: boolean; maxH: number }>({ x: 0, y: 0, flip: false, maxH: 320 });
   /** 长按计时器 + 长按生效时间戳（吞掉随后 600ms 内的 click，否则松手即切会话；自过期防残留） */
   const pressTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const longPressedUntil = useRef(0);
@@ -178,6 +180,23 @@ export function SessionSidebar() {
     if (pressTimer.current) { clearTimeout(pressTimer.current); pressTimer.current = null; }
   };
 
+  /** 动作菜单锚定到触发按钮正下方（下方空间不足则向上翻转），不再固定屏幕底部。
+   *  菜单宽度与 CSS .chat-session-menu 保持一致；高度用预估值决定翻转方向，
+   *  真实高度由 max-height + overflow 兜底，不会溢出视口。 */
+  const MENU_W = 208;
+  const openMenu = (id: string, el: HTMLElement | null) => {
+    if (!el) { setMenuFor(id); return; }
+    const r = el.getBoundingClientRect();
+    const margin = 8;
+    const gap = 6;
+    const x = Math.max(margin, Math.min(r.right - MENU_W, window.innerWidth - MENU_W - margin));
+    const flip = r.bottom + 300 > window.innerHeight - margin && r.top > 300 + margin;
+    // 按展开方向的剩余空间限高，菜单内容超出时内部滚动，不溢出视口
+    const room = flip ? r.top - gap : window.innerHeight - r.bottom - gap;
+    setMenuAnchor({ x, y: flip ? r.top - gap : r.bottom + gap, flip, maxH: Math.max(120, room - margin) });
+    setMenuFor(id);
+  };
+
   // ---- 无限滚动（2026-11-22）：长列表不全量渲染，触底自动追加一批 ----
   // 行级全局切片：把「已显示总数」额度按桶顺序分摊（前面的桶用满才轮到后面）。
   // 搜索词 / 会话数量变化时重置；纯前端切片，不动同步层。
@@ -215,9 +234,11 @@ export function SessionSidebar() {
   const onRowPointerDown = (id: string, e: React.PointerEvent) => {
     if (e.pointerType !== 'touch') return;
     clearPress();
+    const row = e.currentTarget as HTMLElement; // 合成事件的 currentTarget 异步回调中会失效，提前捕获
     pressTimer.current = setTimeout(() => {
       longPressedUntil.current = Date.now() + 600;
-      setMenuFor(id);
+      // 长按整行触发时锚定到该行尾的 ⋮ 按钮，与点击 ⋮ 行为一致
+      openMenu(id, row.querySelector<HTMLElement>('.chat-session-kebab') ?? row);
     }, 500);
   };
   const onRowPointerUp = () => clearPress();
@@ -293,51 +314,13 @@ export function SessionSidebar() {
         ) : (
           <>
             {!isRenaming && <span className="chat-session-count">{s.messages.length}</span>}
-            {/* 桌面：行内三图标（hover 浮现）；窄屏：CSS 隐藏图标、显示 ⋮（44px 命中区） */}
-            <span className="chat-session-actions">
-              {!isRenaming && (
-                <button
-                  className="chat-session-act chat-session-pin"
-                  title={s.pinned ? '取消置顶' : '置顶（常驻列表最前）'}
-                  aria-label={`${s.pinned ? '取消置顶' : '置顶'} ${displayTitle(s.title, s.messages[0]?.content)}`}
-                  onClick={(e) => { e.stopPropagation(); togglePinSession(s.id); }}
-                >
-                  <PinIcon filled={s.pinned} />
-                </button>
-              )}
-              {!isRenaming && (
-                <button
-                  className="chat-session-act chat-session-rename"
-                  title="重命名（双击标题同效）"
-                  aria-label={`重命名会话 ${displayTitle(s.title, s.messages[0]?.content)}`}
-                  onClick={(e) => { e.stopPropagation(); startRename(s.id); }}
-                >
-                  <PencilIcon />
-                </button>
-              )}
-              <button
-                className="chat-session-act chat-session-folder"
-                title="设置工作区"
-                aria-label={`设置工作区 ${displayTitle(s.title, s.messages[0]?.content)}`}
-                onClick={(e) => { e.stopPropagation(); setWsPickerFor(s.id); }}
-              >
-                <FolderIcon />
-              </button>
-              <button
-                className="chat-session-act chat-session-trash"
-                title="删除会话"
-                aria-label={`删除会话 ${displayTitle(s.title, s.messages[0]?.content)}`}
-                onClick={(e) => { e.stopPropagation(); setConfirmId(s.id); }}
-              >
-                <TrashIcon />
-              </button>
-            </span>
+            {/* 桌面/窄屏统一：行尾 ⋮ 唤出锚定菜单（原桌面行内四图标 hover 常占 115px 宽度，短标题显得一片空） */}
             <button
               type="button"
               className="chat-session-kebab"
               aria-label={`会话操作 ${displayTitle(s.title, s.messages[0]?.content)}`}
               aria-haspopup="menu"
-              onClick={(e) => { e.stopPropagation(); setMenuFor(s.id); }}
+              onClick={(e) => { e.stopPropagation(); openMenu(s.id, e.currentTarget); }}
             >
               <MoreIcon />
             </button>
@@ -419,13 +402,19 @@ export function SessionSidebar() {
         <div className="chat-session-sentinel" ref={sentinelRef} aria-hidden="true" />
       )}
 
-      {/* 窄屏会话动作菜单（⋮ / 长按唤出）：底部 sheet，触控目标 44px 级。
+      {/* 会话动作菜单（⋮ / 长按唤出）：锚定触发按钮下方的 popover，桌面/窄屏统一。
           删除仍走行内两步确认（选删除后菜单关闭、该行原地出确认条）。 */}
       {menuSession && (() => {
         const root = overlayRoot();
         return root ? createPortal(
-        <div className="chat-sheet-mask" onClick={() => setMenuFor(null)}>
-          <div className="chat-sheet" role="menu" aria-label="会话操作" onClick={(e) => e.stopPropagation()}>
+        <div className="chat-session-menu-mask" onClick={() => setMenuFor(null)}>
+          <div
+            className="chat-session-menu"
+            role="menu"
+            aria-label="会话操作"
+            style={{ left: menuAnchor.x, top: menuAnchor.y, maxHeight: menuAnchor.maxH, transform: menuAnchor.flip ? 'translateY(-100%)' : undefined }}
+            onClick={(e) => e.stopPropagation()}
+          >
             <button type="button" className="chat-sheet-topbar" aria-label="返回" onClick={() => setMenuFor(null)}>
               <span className="chat-sheet-topbar-back">‹</span>
               <span className="chat-sheet-topbar-title">会话操作</span>
