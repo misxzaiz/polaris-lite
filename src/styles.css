@@ -639,3 +639,54 @@ body.ws-dragging-tab { cursor: grabbing; }
   inset: 0;
   z-index: 70;
 }
+
+/*
+ * Android 壳（沉浸式全屏）让位归零（2026-12-02 rc3）
+ * 背景：壳内系统栏已由原生四件套隐藏，但 WebView 的 env(safe-area-inset-*) 不归零
+ *（挖孔屏 displayCutout / 旧内核固定回报状态栏高度），前端 7 处让位残留 80px 空白。
+ * 方案：index.html 引导脚本检测壳 UA（WebView 自带 "wv" 标记 / 新版壳 PliteShell 追加标记）
+ * → 给 <html> 加 .plite-shell → 此处统一把让位归零（与 Polaris 前端不写 safe-area 同路线）。
+ * 浏览器/桌面/PWA 环境无此类，规则零生效。
+ */
+html.plite-shell .shell-gate {
+  padding-top: 0;
+  padding-bottom: 0;
+}
+html.plite-shell .shell-topbar {
+  padding-top: 8px;
+}
+html.plite-shell .shell-sidebar,
+html.plite-shell .shell-panel {
+  padding-top: 0;
+  padding-bottom: 0;
+}
+html.plite-shell .shell-input {
+  padding-bottom: 12px;
+}
+
+/*
+ * Android 壳（沉浸式全屏）让位归零·插件部分（2026-12-02 rc3）
+ * 插件 CSS 受架构门禁约束（禁 html/宿主类名选择器），插件面板的 safe-area
+ * 让位归零统一收编到宿主本文件管理（选择器仍按各插件自身类名，无越权）。
+ */
+html.plite-shell .ma-overlay.sheet .ma-mfoot { padding-bottom: 12px; }
+html.plite-shell .ma-toast { bottom: 20px; }
+html.plite-shell .hp-card:popover-open,
+html.plite-shell .hp-panel:popover-open { padding-top: 0; padding-bottom: 0; }
+@media (max-width: 768px), (hover: none) and (pointer: coarse) {
+  html.plite-shell .hp-panel { height: 100dvh; min-height: 0; }
+}
+html.plite-shell .gp-head { padding-top: 10px; }
+html.plite-shell .gp-body { padding-bottom: 118px; }
+html.plite-shell .gp-tabbar { height: 54px; padding-bottom: 0; }
+html.plite-shell .gp-abar { bottom: 54px; }
+html.plite-shell .gp-confirm { bottom: 132px; }
+html.plite-shell .gp-toast { bottom: 126px; }
+html.plite-shell .ip-close { top: 12px; }
+html.plite-shell .ip-zoomtag { top: 16px; }
+html.plite-shell .ip-title { bottom: 14px; }
+html.plite-shell .chat-sheet { padding-bottom: 12px; }
+html.plite-shell .chat-stream { scroll-padding-top: 70px; }
+html.plite-shell .tc-embedded-panel-fs-title { padding-top: 10px; }
+html.plite-shell .cap-fs-title { padding-top: 10px; }
+html.plite-shell .pet-world-bar { padding-bottom: 12px; }

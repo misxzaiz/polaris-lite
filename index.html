@@ -36,6 +36,13 @@
         document.documentElement.dataset.theme = mode;
         var meta = document.querySelector('meta[name="theme-color"]');
         if (meta) meta.setAttribute('content', mode === 'dark' ? '#0b0b0d' : '#ffffff');
+        // Android 壳检测：壳 WebView 的 UA 自带 "wv" 标记（浏览器 Chrome 没有）。
+        // 壳内沉浸式全屏（系统栏已隐藏）时 WebView 的 env(safe-area-inset-*) 不归零
+        //（挖孔/旧内核固定回报状态栏高度），CSS 在 .plite-shell 下把让位归零（见 styles.css 末尾）。
+        var ua = navigator.userAgent;
+        if (ua.indexOf('PliteShell') >= 0 || /\bwv\b/.test(ua)) {
+          document.documentElement.classList.add('plite-shell');
+        }
       })();
     </script>
   </head>

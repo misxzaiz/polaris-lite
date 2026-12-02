@@ -76,3 +76,7 @@ nonexistent-dir-for-test/
 nul
 
 /test-rabbit.html
+
+# APK 产物：统一放 versions/，不加入 git
+/versions/
+/versions/*.apk
