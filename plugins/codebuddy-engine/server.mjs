@@ -121,7 +121,7 @@ function flattenPrompt(payload) {
 }
 
 /** adapter AIEvent → polaris-lite StreamEvent */
-function translateEvent(sessionId, messageId, frame) {
+function translateEvent(sessionId, messageId, frame, startedAt = Date.now()) {
   switch (frame.type) {
     case 'session_start':
       // 状态行走 message.reasoning 通道太吵；chat-lite 看门狗只认 message.*，
@@ -157,6 +157,13 @@ function translateEvent(sessionId, messageId, frame) {
           stdout: typeof frame.result === 'string' ? frame.result : JSON.stringify(frame.result ?? ''),
         },
       };
+    case 'tool_args_delta':
+      // 工具参数增量（直连通道）：adapter 的 input_json_delta 逐片透传，
+      // 与 real-engine 同构，供 render 等大参数工具流式预览（ToolCard ArgsBlock）
+      return {
+        kind: 'tool.args.delta',
+        payload: { sessionId, messageId, callId: String(frame.call_id ?? ''), delta: String(frame.delta ?? '') },
+      };
     case 'usage':
       return {
         kind: 'ai.usage',
@@ -168,7 +175,11 @@ function translateEvent(sessionId, messageId, frame) {
           cachedTokens: Number(frame.cache_read_input_tokens ?? 0) || undefined,
           cacheCreationTokens: Number(frame.cache_creation_input_tokens ?? 0) || undefined,
           model: frame.actual_model || undefined,
-          durationMs: 0,
+          // 直连通道耗时：用本轮起始时间算真实时长（原恒 0）；CLI 无公开窗口，
+          // contextWindow 与 contextWindow() 同口径 200k——补齐后 ContextMeter
+          // 的 ai.usage 与 real-engine 同源可读
+          durationMs: Math.max(0, Date.now() - startedAt),
+          contextWindow: 200_000,
         },
       };
     case 'error':
@@ -339,12 +350,35 @@ export function createServerPart(options = {}) {
     },
 
     /**
+     * 非流式补全（上下文压缩摘要专用）：agent-runner 的 maybeCompact 会直接调
+     * engine.complete；此前本引擎无此方法 → 必抛 TypeError → 压缩永久失败。
+     * CLI 无 chat/completions，复用 runTurn 跑一次「纯文本摘要 prompt」：把
+     * system/user 摊平成两条消息，明确禁止工具调用，取收敛后的正文即可。
+     * maxTokens 无对应 CLI 参数（忽略）；摘要不要求精确截断，truncated 恒 false
+     * 让压缩链路跳过「截断重试」（摘要略降质，但绝不会误抛打断任务）。
+     */
+    async complete({ model, system, user, maxTokens, signal }) {
+      if (hardOff) throw new Error('codebuddy 引擎已被禁用（PLITE_CODEBUDDY=0）');
+      const r = await codebuddyEngine.runTurn({
+        model,
+        messages: [
+          { role: 'system', content: String(system ?? '') },
+          { role: 'user', content: `${String(user ?? '')}\n\n只输出摘要文本本身，不要调用任何工具、不要读写文件。` },
+        ],
+        signal,
+      });
+      // maxTokens 无 CLI 对应项，仅用于接口对齐；显式引用避免误读为遗漏
+      void maxTokens;
+      return { text: r.text, truncated: false };
+    },
+
+    /**
      * 一轮编排：spawn adapter → CLI 跑完自持工具循环 → 聚合结果。
      * 返回 real-engine 同款 { text, toolCalls, finishReason, partialToolCalls, usage, lastUsage }。
      * CLI 的工具已全部执行完毕，toolCalls 聚合后带 injected 结果（runner 端
      * skipExecution 标记直接采用，不再重复执行）。
      */
-    async runTurn({ model, messages, signal, onDelta, onReasoning, onToolCall, onToolResult }) {
+    async runTurn({ model, messages, signal, onDelta, onReasoning, onToolCall, onToolResult, onToolArgsDelta }) {
       if (hardOff) throw new Error('codebuddy 引擎已被禁用（PLITE_CODEBUDDY=0）');
       const prompt = flattenPrompt({ messages });
       const textAcc = [];
@@ -462,6 +496,10 @@ export function createServerPart(options = {}) {
                 });
                 onToolResult?.({ id: String(frame.call_id ?? ''), name: entry.name, result, success: frame.success !== false });
               }
+            } else if (t === 'tool_args_delta') {
+              // 参数增量（runner 通道）：与直连 translateEvent 同构，逐片透传给
+              // agent-runner 扇出 tool.args.delta；无回调时静默（直连/摘要场景）
+              onToolArgsDelta?.(String(frame.call_id ?? ''), String(frame.delta ?? ''));
             } else if (t === 'usage') {
               usageFrags.push({
                 prompt_tokens: Number(frame.input_tokens ?? 0),
@@ -578,6 +616,7 @@ export function createServerPart(options = {}) {
 
       const run = {
         sessionId, messageId, dataDir, key,
+        startedAt: Date.now(), // 直连 ai.usage.durationMs 的时间基准（重连沿用原 run）
         killed: false, child: null, adapterStdin: null,
         finished: false,
         seq: 0,
@@ -736,7 +775,7 @@ export function createServerPart(options = {}) {
           try { frame = JSON.parse(line); } catch { continue; }
           if (frame.event !== 'ai_event') continue; // 响应帧（result）不进 UI
           if (frame.type === 'session_end') { finish(frame.reason === 'aborted' ? 'interrupted' : 'completed'); return; }
-          const ev = translateEvent(sessionId, messageId, frame);
+          const ev = translateEvent(sessionId, messageId, frame, run.startedAt);
           if (ev) emitEvent(ev.kind, ev.payload);
           // HTML 预览联动：Write 工具成功写了 .html → 落 preview 并发 artifact.created
           //（Write 的参数在 tool_call_start 帧；start/end 两帧按 call_id 配对取 file_path）。

@@ -123,12 +123,14 @@ function parseLine(line, sessionId) {
           emit(sessionId, 'thinking', { content: e.delta.thinking || '' });
         } else if (e.delta.type === 'input_json_delta' && typeof e.delta.partial_json === 'string') {
           // tool_use 参数分片聚合：按 index 对应的 call_id 累积（index → id 映射
-          // 在 content_block_start 时登记）
+          // 在 content_block_start 时登记）；同时逐片 emit 给宿主做流式预览
+          // （render 等大参数工具——对齐 real-engine 的 tool.args.delta）
           const callId = blockIndexToCallId.get(e.index);
           if (callId) {
             const arr = toolInputFrags.get(callId) || [];
             arr.push(e.delta.partial_json);
             toolInputFrags.set(callId, arr);
+            emit(sessionId, 'tool_args_delta', { call_id: callId, delta: e.delta.partial_json });
           }
         }
       }

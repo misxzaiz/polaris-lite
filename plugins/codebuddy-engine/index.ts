@@ -169,7 +169,9 @@ export const codebuddyEnginePlugin: LitePlugin = {
       modelSource: 'builtin',
       // supportsTools:true——CLI 在服务端适配器（runTurn）里跑自持工具循环，
       // 编排走 agent-runner（断联续跑）；直连通道降级为 CLI 缺失环境兜底与独立档。
-      features: { supportsTools: true, slashSkills: false },
+      // slashSkills:true——CLI init 帧已带回 slash_commands（adapter.cjs:88），
+      // 开启宿主 /slash 技能展开，与 real-engine 对齐（chat-lite engineCatalog 据此放行）。
+      features: { supportsTools: true, slashSkills: true },
     },
     events: [],
     contributes: { slots: [] },
