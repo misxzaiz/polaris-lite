@@ -32,7 +32,12 @@ docs/*.png
 .polaris-lite-dev/
 
 # Capacitor Android 构建产物与本地签名（keystore 不入库）
-android/
+# android/ 壳源码入库（2026-12-02 用户定）：Capacitor 壳的 MainActivity/Gradle 配置等
+# 需版本管理（沉浸式全屏等改动已翻过丢失的险）。例外：签名相关（keystore.properties
+# 含密码 + jks 在 android-signing/）仍永久忽略；android/ 内部的标准 Android .gitignore
+# 继续拦 build 产物与复制进壳的 web 资产（assets/public）。
+!android/
+android/plite-keystore.properties
 android-signing/
 plite-*.apk
 
