@@ -455,3 +455,120 @@ test('phaseOf：deploy-9826 的原始输出能翻成用户可读阶段，重复�
   assert.equal(phaseOf('> vite build', '构建前端'), null, '同阶段重复不该触发回写');
   assert.ok(DEPLOY_PHASES.length >= 5);
 });
+
+// ── R2/R3/R5：便携包自更新（portable）模式 ──────────────────────────
+
+test('portable：PLITE_UPDATER=1 且无 .git 时 status 200 + mode=portable + GitHub 回退', async () => {
+  const { srcDir, dataDir } = layout();
+  // 便携包没有 .git；版本戳存在（R1 启动时回填）→ 才能算 behind
+  writeFileSync(join(dataDir, 'app-updater-version.json'), JSON.stringify({
+    sha: '1'.repeat(40), subject: 'portable build', time: new Date().toISOString(),
+  }), 'utf8');
+  delete process.env.PLITE_UPDATER;
+  process.env.PLITE_UPDATER = '1';
+  process.env.PLITE_SRC_DIR = srcDir;
+  const oldFetch = globalThis.fetch;
+  globalThis.fetch = async (url) => {
+    const u = String(url);
+    if (u.includes('/commits/master')) {
+      return new Response(JSON.stringify({ sha: '2cd7fc63' + '0'.repeat(32), commit: { message: 'fix: x\n\nbody' } }), { status: 200 });
+    }
+    if (u.includes('/compare/')) {
+      return new Response(JSON.stringify({ ahead_by: 17 }), { status: 200 });
+    }
+    throw new Error('unexpected fetch ' + u);
+  };
+  try {
+    const mw = createServerPart({ dataDir, getSession: () => ({ user: 'root' }) });
+    const s = (await call(mw, '/api/deploy/status')).json();
+    assert.equal(s.enabled, true);
+    assert.equal(s.mode, 'portable');
+    assert.equal(s.target.sha, '2cd7fc63' + '0'.repeat(32));
+    assert.equal(s.target.subject, 'fix: x');
+    assert.equal(s.behind, 17);
+    assert.equal(s.dirty, null, 'portable 无 git，dirty 必须为 null');
+  } finally {
+    globalThis.fetch = oldFetch;
+    delete process.env.PLITE_UPDATER;
+    delete process.env.PLITE_SRC_DIR;
+  }
+});
+
+test('portable：无 .git 且 GitHub 不可用时 target 为 null、behind 为 null（不冒充最新）', async () => {
+  const { srcDir, dataDir } = layout();
+  process.env.PLITE_UPDATER = '1';
+  process.env.PLITE_SRC_DIR = srcDir;
+  const oldFetch = globalThis.fetch;
+  globalThis.fetch = async () => { throw new Error('network down'); };
+  try {
+    const mw = createServerPart({ dataDir, getSession: () => ({ user: 'root' }) });
+    const s = (await call(mw, '/api/deploy/status')).json();
+    assert.equal(s.target.sha, null);
+    assert.equal(s.behind, null);
+  } finally {
+    globalThis.fetch = oldFetch;
+    delete process.env.PLITE_UPDATER;
+    delete process.env.PLITE_SRC_DIR;
+  }
+});
+
+test('portable：run 端点走 portable worker + detached（无 pm2 也可用）', async () => {
+  const { srcDir, dataDir } = layout();
+  // 便携包 srcDir 里没有 scripts/，但 worker 路径检查需要它存在——mock 出来
+  mkdirSync(join(srcDir, 'scripts'), { recursive: true });
+  writeFileSync(join(srcDir, 'scripts', 'portable-updater-worker.mjs'), '// mock');
+  process.env.PLITE_UPDATER = '1';
+  process.env.PLITE_SRC_DIR = srcDir;
+  const oldFetch = globalThis.fetch;
+  globalThis.fetch = async (url) => {
+    if (String(url).includes('/commits/master')) {
+      return new Response(JSON.stringify({ sha: 'a'.repeat(40), commit: { message: 'fix' } }), { status: 200 });
+    }
+    throw new Error('unexpected');
+  };
+  let spawned = null;
+  try {
+    const mw = createServerPart({
+      dataDir, getSession: () => ({ user: 'root' }),
+      usePm2: false, // 便携包强制 detached，测试显式禁 pm2
+      spawn: (cmd, args, opts) => { spawned = { cmd, args, opts }; return { pid: 12345, unref() {} }; },
+      spawnSync: () => ({ status: 0, stdout: '', stderr: '' }),
+    });
+    const res = await call(mw, '/api/deploy/run', { method: 'POST' });
+    assert.equal(res.state.status, 202);
+    assert.ok(spawned, '应走 detached spawn');
+    assert.ok(
+      spawned.args.some((a) => typeof a === 'string' && a.endsWith('portable-updater-worker.mjs')),
+      '应拉起 portable worker',
+    );
+    // 单飞：job.json 已写 queued → 再次 run 409
+    const res2 = await call(mw, '/api/deploy/run', { method: 'POST' });
+    assert.equal(res2.state.status, 409);
+  } finally {
+    globalThis.fetch = oldFetch;
+    delete process.env.PLITE_UPDATER;
+    delete process.env.PLITE_SRC_DIR;
+  }
+});
+
+test('portable：restart 端点触发退出码 75（start.cmd 循环重拉）', async () => {
+  const { srcDir, dataDir } = layout();
+  process.env.PLITE_UPDATER = '1';
+  process.env.PLITE_SRC_DIR = srcDir;
+  const oldExit = process.exit;
+  let exitCode = null;
+  process.exit = (code) => { exitCode = code; };
+  try {
+    const mw = createServerPart({ dataDir, getSession: () => ({ user: 'root' }) });
+    const res = await call(mw, '/api/deploy/restart', { method: 'POST' });
+    assert.equal(res.state.status, 200);
+    assert.equal(res.json().restarting, true);
+    // setImmediate 里 process.exit(75) 会在事件循环空转时触发；手动等一拍
+    await new Promise((r) => setTimeout(r, 30));
+    assert.equal(exitCode, 75);
+  } finally {
+    process.exit = oldExit;
+    delete process.env.PLITE_UPDATER;
+    delete process.env.PLITE_SRC_DIR;
+  }
+});

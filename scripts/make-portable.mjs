@@ -161,19 +161,36 @@ cp(join(repoRoot, 'package-lock.json'), 'package-lock.json');
 const ver = JSON.parse(readFileSync(join(repoRoot, 'package.json'), 'utf8')).version;
 writeFileSync(join(outDir, 'start.cmd'), `@echo off
 rem polaris-lite portable v${ver} —— 一键启动（需 Node.js ≥22.13）
+rem 自更新循环：退出码 75 = 服务端文件已更新，自动重新拉起跑在新代码上。
 setlocal
 cd /d "%~dp0"
 if not defined PORT set PORT=9825
+if not defined PLITE_UPDATER set PLITE_UPDATER=1
 echo [polaris-lite] http://127.0.0.1:%PORT%  (data: %cd%\\.polaris-lite)
+:loop
 node server/prod-server.mjs
+if "%ERRORLEVEL%"=="75" (
+  echo [polaris-lite] 更新完成，重新拉起…
+  goto loop
+)
 pause
 `);
 writeFileSync(join(outDir, 'start.sh'), `#!/usr/bin/env bash
 # polaris-lite portable v${ver} —— 一键启动（需 Node.js ≥22.13）
+# 自更新循环：退出码 75 = 服务端文件已更新，自动重新拉起跑在新代码上。
 cd "$(dirname "$0")"
 export PORT="\${PORT:-9825}"
+export PLITE_UPDATER="\${PLITE_UPDATER:-1}"
 echo "[polaris-lite] http://127.0.0.1:$PORT  (data: $PWD/.polaris-lite)"
-node server/prod-server.mjs
+while :; do
+  node server/prod-server.mjs
+  code=$?
+  if [ "$code" = "75" ]; then
+    echo "[polaris-lite] 更新完成，重新拉起…"
+    continue
+  fi
+  break
+done
 `);
 writeFileSync(join(outDir, 'README.md'), `# polaris-lite 便携包 v${ver}
 

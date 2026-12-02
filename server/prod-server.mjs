@@ -10,8 +10,8 @@
  * 形态：导出 createProdServer() 供测试装配；直接 `node server/prod-server.mjs` 时才监听端口。
  */
 import { createServer } from 'node:http';
-import { createReadStream, existsSync, realpathSync, statSync } from 'node:fs';
-import { extname, join, resolve, sep } from 'node:path';
+import { createReadStream, existsSync, mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs';
+import { dirname, extname, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createHost } from './host.mjs';
 
@@ -54,7 +54,38 @@ export function resolveStatic(rawUrl, dist) {
   }
 }
 
+/**
+ * R1：便携包实例回填版本戳。
+ * 若 <dataDir>/app-updater-version.json 不存在，就从 dist/index.html 的
+ * plite-build-sha meta 读出并写入 { sha, subject: 'portable build', time }。
+ * 已存在则不覆盖（deploy-9826 写入的戳优先级更高）；meta 缺失（dev 未注入）
+ * 则跳过，保持 app-updater 的「版本信息不可用」降级语义。
+ */
+function ensureVersionStamp(dist, dataDir) {
+  try {
+    const versionFile = resolve(dataDir, 'app-updater-version.json');
+    if (existsSync(versionFile)) return; // 已存在：deploy 写入的戳优先
+    const indexPath = join(dist, 'index.html');
+    if (!existsSync(indexPath)) return;
+    const html = readFileSync(indexPath, 'utf8');
+    const m = html.match(/<meta name="plite-build-sha" content="([0-9a-f]{7,64})"/i);
+    if (!m) return; // 无 meta：dev/未注入，保持降级
+    const sha = m[1];
+    let time = null;
+    try {
+      time = statSync(indexPath).mtime.toISOString();
+    } catch { /* mtime 拿不到就留 null */ }
+    mkdirSync(dataDir, { recursive: true });
+    writeFileSync(versionFile, JSON.stringify({ sha, subject: 'portable build', time }, null, 2), 'utf8');
+    console.log(`[polaris-lite] 版本戳回填：${sha.slice(0, 7)}（portable build）`);
+  } catch (e) {
+    console.warn(`[polaris-lite] 版本戳回填跳过：${e?.message ?? e}`);
+  }
+}
+
 export function createProdServer({ dist = resolve(process.cwd(), 'dist'), dataDir = process.env.PLITE_DATA_DIR, secureCookies = false, policyOptions } = {}) {
+  // R1：便携包形态（无 deploy 流程）启动时回填版本戳，让 /api/app-updater/version 返回真实 sha
+  ensureVersionStamp(dist, resolve(dataDir ?? '.polaris-lite'));
   const { middlewares } = createHost({ dataDir, secureCookies, policyOptions });
 
   const serveStatic = (req, res) => {

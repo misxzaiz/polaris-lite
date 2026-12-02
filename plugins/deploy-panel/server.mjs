@@ -120,6 +120,10 @@ export function createServerPart(options = {}) {
     ? options.enabled
     : (process.env.PLITE_DEPLOY_PANEL === '1'
       || (port === '9826' && process.env.PLITE_DEPLOY_PANEL !== '0'));
+  // R3：便携包自更新模式（PLITE_UPDATER=1，start.cmd 默认开启）。
+  // 与 PLITE_DEPLOY_PANEL 正交：便携包没有 9826 clone，deploy 端点复用同一骨架，
+  // 但 target/worker 走 portable 分支（GitHub 回退 + 无 pm2 的 detached worker）。
+  const portableUpdater = process.env.PLITE_UPDATER === '1';
 
   const audit = (entry) => {
     try {
@@ -167,7 +171,45 @@ export function createServerPart(options = {}) {
     return { sha: v.sha, subject: v.subject ?? null, time: v.time ?? null };
   }
 
+  // ── R2：GitHub API 回退（便携包无 .git，无法 rev-parse/rev-list）────────────
+  const REPO = 'misxzaiz/polaris-lite';
+  let ghCache = { at: 0, target: null };
+  function isGitRepo(dir) {
+    return existsSync(resolve(dir, '.git'));
+  }
+  async function ghFetch(url) {
+    const r = await fetch(url, {
+      headers: { 'User-Agent': 'polaris-lite-updater', Accept: 'application/vnd.github+json' },
+      signal: AbortSignal.timeout(10_000),
+    });
+    if (!r.ok) throw new Error(`GitHub HTTP ${r.status}`);
+    return r.json();
+  }
+  /** 远端 master 最新 commit（带 10s 节流缓存） */
+  async function gitHubTarget() {
+    if (Date.now() - ghCache.at < 30_000 && ghCache.target) return ghCache.target;
+    const data = await ghFetch(`https://api.github.com/repos/${REPO}/commits/master`);
+    const sha = typeof data?.sha === 'string' ? data.sha : null;
+    const subject = (data?.commit?.message ?? '').split('\n')[0] || null;
+    ghCache = { at: Date.now(), target: { sha, subject } };
+    return ghCache.target;
+  }
+  /** 落后数：GitHub compare API ahead_by；拿不到返回 null（UI 标「数量未知」） */
+  async function gitHubBehind(localSha) {
+    try {
+      const data = await ghFetch(`https://api.github.com/repos/${REPO}/compare/${localSha}...master`);
+      const n = data?.ahead_by;
+      return typeof n === 'number' ? n : null;
+    } catch {
+      return null;
+    }
+  }
+
   function targetVersion() {
+    if (portableUpdater && !isGitRepo(srcDir)) {
+      // 便携包：无本地 git，回退 GitHub API（同步返回缓存占位，实际值由 status 异步补）
+      return { sha: null, subject: null, source: 'github-pending' };
+    }
     const sha = git(['rev-parse', 'origin/master']);
     if (!sha) return { sha: null, subject: null };
     const subject = git(['log', '-1', '--format=%s', sha]);
@@ -175,6 +217,7 @@ export function createServerPart(options = {}) {
   }
 
   function behindCount() {
+    if (portableUpdater && !isGitRepo(srcDir)) return null; // 无本地历史，由 async 补
     const n = git(['rev-list', '--count', 'HEAD..origin/master']);
     return n && /^\d+$/.test(n) ? Number(n) : null;
   }
@@ -193,8 +236,9 @@ export function createServerPart(options = {}) {
   const pm2Bin = resolve(srcDir, 'node_modules', '.bin', process.platform === 'win32' ? 'pm2.cmd' : 'pm2');
   const spawnSyncFn = options.spawnSync ?? spawnSync;
 
-  function launchWorker({ jobId, logFile }) {
-    if (existsSync(pm2Bin) && options.usePm2 !== false) {
+  function launchWorker({ jobId, logFile, workerPath: wp = workerPath }) {
+    // portable 模式强制走 detached：便携包机器上没有 pm2（也不该引入守护框架）
+    if (!portableUpdater && existsSync(pm2Bin) && options.usePm2 !== false) {
       try {
         // 上一个 job 的 app 可能还以 stopped 状态留着：先删掉，避免 --name 冲突
         spawnSyncFn(pm2Bin, ['delete', PM2_NAME], {
@@ -202,7 +246,7 @@ export function createServerPart(options = {}) {
         });
         const r = spawnSyncFn(
           pm2Bin,
-          ['start', workerPath, '--name', PM2_NAME, '--no-autorestart', '--', dataDir, jobId, srcDir],
+          ['start', wp, '--name', PM2_NAME, '--no-autorestart', '--', dataDir, jobId, srcDir],
           { cwd: srcDir, shell: true, windowsHide: true, encoding: 'utf8', timeout: 30_000 },
         );
         if (!r?.error && r?.status === 0) return { ok: true, mode: 'pm2' };
@@ -218,7 +262,7 @@ export function createServerPart(options = {}) {
     let child;
     const out = openSync(logFile, 'a');
     try {
-      child = spawnFn(process.execPath, [workerPath, dataDir, jobId, srcDir], {
+      child = spawnFn(process.execPath, [wp, dataDir, jobId, srcDir], {
         cwd: srcDir,
         detached: true,
         stdio: ['ignore', out, out],
@@ -270,18 +314,19 @@ export function createServerPart(options = {}) {
 
     try {
       if (pathname === '/api/deploy/status' && req.method === 'GET') {
-        fetchClone();
+        if (!portableUpdater) fetchClone(); // portable 无本地 git，跳过 fetch
         const job = readJob();
         const last = readJson(lastRunFile);
-        return sendJson(200, {
+        const base = {
           enabled: true,
+          mode: portableUpdater ? 'portable' : 'deploy9826',
           instance: { port: process.env.PORT ?? null, dataDir },
           srcDir,
           cloneDir,
           current: currentVersion(),
           target: targetVersion(),
           behind: behindCount(),
-          dirty: dirtySrc(),
+          dirty: portableUpdater ? null : dirtySrc(),
           job: job
             ? {
                 id: job.id,
@@ -309,7 +354,18 @@ export function createServerPart(options = {}) {
                 notified: last.notified !== false,
               }
             : null,
-        });
+        };
+        // R2：portable 模式异步补 GitHub 远端版本（首屏先回 pending，随后刷新到位）
+        if (portableUpdater && !isGitRepo(srcDir)) {
+          try {
+            const gh = await gitHubTarget();
+            const localSha = currentVersion().sha;
+            const behind = localSha ? await gitHubBehind(localSha) : null;
+            base.target = gh ?? { sha: null, subject: null };
+            base.behind = behind;
+          } catch { /* 保持 pending / null，前端标「数量未知」 */ }
+        }
+        return sendJson(200, base);
       }
 
       if (pathname === '/api/deploy/run' && req.method === 'POST') {
@@ -322,15 +378,32 @@ export function createServerPart(options = {}) {
           });
         }
 
-        const target = targetVersion();
+        // R2/R3：portable 模式 run 端点——目标走 GitHub API，worker 走便携包自更新脚本
+        let target = targetVersion();
+        if (portableUpdater && !isGitRepo(srcDir)) {
+          try {
+            target = await gitHubTarget();
+          } catch {
+            return sendJson(409, {
+              error: '读不到远端 master（GitHub API 不可用）',
+              code: 'DEPLOY_NO_TARGET',
+            });
+          }
+        }
         if (!target.sha) {
           return sendJson(409, {
             error: '读不到 origin/master（clone 路径或 git 状态异常）',
             code: 'DEPLOY_NO_TARGET', cloneDir,
           });
         }
-        if (!existsSync(workerPath)) {
-          return sendJson(500, { error: '缺少 scripts/deploy-worker.mjs', code: 'DEPLOY_NO_WORKER', path: workerPath });
+        const updaterWorkerPath = portableUpdater
+          ? resolve(srcDir, 'scripts', 'portable-updater-worker.mjs')
+          : workerPath;
+        if (!existsSync(updaterWorkerPath)) {
+          return sendJson(500, {
+            error: portableUpdater ? '缺少 scripts/portable-updater-worker.mjs' : '缺少 scripts/deploy-worker.mjs',
+            code: 'DEPLOY_NO_WORKER', path: updaterWorkerPath,
+          });
         }
 
         const jobId = randomUUID().slice(0, 8);
@@ -356,7 +429,7 @@ export function createServerPart(options = {}) {
         // 确认却看到按钮退回「一键部署」。提前回 202，前端立刻切「部署中」。
         sendJson(202, { jobId, targetSha: target.sha });
 
-        const launched = launchWorker({ jobId, logFile });
+        const launched = launchWorker({ jobId, logFile, workerPath: updaterWorkerPath });
         if (!launched.ok) {
           // 拉起失败在响应之后收尾：前端拿不到这个 500，唯一的信息通道是 status，
           // 所以 job.json 和 last-run.json 都要写——前端 failedLast 读 lastRun，
@@ -398,6 +471,22 @@ export function createServerPart(options = {}) {
           pid: launched.pid ?? null, by: session?.user ?? null,
         });
         return; // 202 已回，但必须 return：不然后面还会撞 404 fallback 覆写响应
+      }
+
+      // R5：便携包更新完成后前端触发重启。start.cmd 循环捕获退出码 75 自动重拉。
+      // 服务端文件（server/*.mjs 或 plugins/*/server.mjs）有变化才必须重启；纯 dist
+      // 更新不需要（实测 dist 运行中替换即时生效）。worker 写 needsRestart 标记，
+      // 前端轮询到后调本端点 → 优雅退出 75 → start.cmd 重拉 → 跑在新代码上。
+      if (pathname === '/api/deploy/restart' && req.method === 'POST' && portableUpdater) {
+        await readBody();
+        const job = readJob();
+        if (job && (job.status === 'running' || job.status === 'queued')) {
+          return sendJson(409, { error: '更新进行中，无法重启', code: 'DEPLOY_BUSY' });
+        }
+        audit({ event: 'restart-request', by: session?.user ?? null, at: new Date().toISOString() });
+        // 给前端一点时间收 200，再退出（不设延时，响应已 flush）
+        setImmediate(() => process.exit(75));
+        return sendJson(200, { ok: true, restarting: true });
       }
 
       if (pathname === '/api/deploy/ack' && req.method === 'POST') {

@@ -59,6 +59,8 @@ interface DeployLastRun {
 
 interface DeployStatus {
   enabled: boolean;
+  /** 'deploy9826' = 9826 一键部署；'portable' = 便携包一键自更新 */
+  mode?: 'deploy9826' | 'portable';
   instance: { port: string | null; dataDir: string };
   current: { sha: string | null; subject: string | null; time: string | null };
   target: { sha: string | null; subject: string | null };
@@ -280,6 +282,25 @@ export function VersionPanel(): JSX.Element {
 
   const reload = (): void => { window.location.reload(); };
 
+  // R5：便携包更新完成后（服务端文件有变化）触发重启——调 /api/deploy/restart，
+  // 服务端进程优雅退出码 75，start.cmd 循环自动重新拉起跑在新代码上。
+  const requestRestart = async (): Promise<void> => {
+    setError(null);
+    try {
+      const res = await fetch('/api/deploy/restart', { method: 'POST' });
+      if (!res.ok) {
+        const data = (await res.json().catch(() => ({}))) as { error?: string };
+        setError(data.error ?? `重启失败（HTTP ${res.status}）`);
+      } else {
+        setError('正在重启生效…请稍候，页面会自动刷新');
+        // 服务端即将退出，等 3s 后尝试 reload（若 start.cmd 已拉起则拿到新页面）
+        setTimeout(() => window.location.reload(), 3000);
+      }
+    } catch {
+      setError('重启失败：网络异常（服务端可能已重启，请手动刷新）');
+    }
+  };
+
   const toggleAutoCheck = (): void => {
     const next = !autoCheck;
     setAutoCheck(next);
@@ -295,6 +316,10 @@ export function VersionPanel(): JSX.Element {
   const canDeploy = !running && (upToDate !== true || failedLast);
   const deployBehind = st != null && st.behind != null && st.behind > 0;
   const pageBehind = us.result === 'update';
+  // R6：portable 模式（便携包自更新）——behind 为 null 是「数量未知」而非「一致」
+  const isPortable = st?.mode === 'portable';
+  // 便携包更新完成后若服务端文件有变化，需前端调 /api/deploy/restart 触发退出码 75
+  const needsRestart = st?.lastRun?.ok === true && (st.lastRun as { needsRestart?: boolean }).needsRestart === true;
 
   const arm = (): void => {
     if (submitting) return; // 双保险：投递中不允许再次武装确认
@@ -353,17 +378,25 @@ export function VersionPanel(): JSX.Element {
   // 旧的，不优先判 submitting 会让按钮退回「一键部署」且可再点（会撞 409）。
   let mainBtn: { text: string; cls: string; disabled: boolean; onClick?: () => void };
   if (submitting) {
-    mainBtn = { text: '正在投递部署…', cls: '', disabled: true };
+    mainBtn = { text: '正在投递更新…', cls: '', disabled: true };
   } else if (running) {
-    mainBtn = { text: `部署中…（${st?.job?.phase ?? '进行中'}）`, cls: '', disabled: true };
+    mainBtn = { text: `更新中…（${st?.job?.phase ?? '进行中'}）`, cls: '', disabled: true };
   } else if (failedLast) {
-    mainBtn = { text: '重新部署', cls: 'dp-btn-danger', disabled: !canDeploy, onClick: arm };
+    mainBtn = { text: isPortable ? '重试更新' : '重新部署', cls: 'dp-btn-danger', disabled: !canDeploy, onClick: arm };
   } else if (deployBehind) {
-    mainBtn = { text: '一键部署到 9826', cls: '', disabled: !canDeploy, onClick: arm };
+    mainBtn = {
+      text: isPortable ? `一键更新（落后 ${st?.behind} 个 commit）` : '一键部署到 9826',
+      cls: '', disabled: !canDeploy, onClick: arm,
+    };
+  } else if (needsRestart) {
+    mainBtn = { text: '重启生效', cls: '', disabled: false, onClick: () => void requestRestart() };
   } else if (pageBehind) {
     mainBtn = { text: '立即更新（刷新）', cls: '', disabled: false, onClick: reload };
   } else {
-    mainBtn = { text: '全部最新（一致）', cls: '', disabled: true };
+    // R6：behind 为 null（信息缺失）绝不显示「一致」；portable 且无落后数 → 状态未知
+    mainBtn = isPortable && st?.behind == null
+      ? { text: '状态未知（无法确认最新）', cls: '', disabled: true }
+      : { text: '全部最新（一致）', cls: '', disabled: true };
   }
   // 次按钮：页面壳也落后时给一个并列的刷新入口（主按钮优先管部署）
   const showRefreshBtn = !running && pageBehind && (deployBehind || failedLast);
@@ -391,14 +424,15 @@ export function VersionPanel(): JSX.Element {
             {!disabled && (
               <>
                 <div className={`au-gap ${deployBehind || failedLast ? '' : 'au-gap-ok'}`}>
-                  {st?.behind == null ? '差距未知'
-                    : failedLast ? '上次部署失败'
+                  {st?.behind == null ? '数量未知（无法从远端核对）'
+                    : failedLast ? '上次更新失败'
                     : deployBehind ? `落后 ${st.behind} 个 commit`
+                    : isPortable ? '一致 · 便携包已是最新'
                     : '一致 · 9826 已是最新'}
                 </div>
                 <ChainNode
                   dot={failedLast ? 'err' : running || deployBehind ? 'warn' : 'ok'}
-                  name="9826 分析实例"
+                  name={isPortable ? '便携包（本机运行目录）' : '9826 分析实例'}
                   sha={short(st?.current.sha)}
                   meta={st?.current.time ? fmtTime(st.current.time) : undefined}
                 />
@@ -420,7 +454,7 @@ export function VersionPanel(): JSX.Element {
         {confirming ? (
           <>
             <button className={`dp-btn ${failedLast ? 'dp-btn-danger' : ''}`} onClick={() => void deploy()} disabled={submitting}>
-              确认部署 {short(st?.target.sha)}
+              {isPortable ? '确认更新' : '确认部署'} {short(st?.target.sha)}
             </button>
             <button className="dp-btn dp-btn-ghost" onClick={() => setConfirming(false)} disabled={submitting}>取消</button>
           </>
@@ -480,8 +514,9 @@ export function VersionPanel(): JSX.Element {
 
       {!disabled && (
         <div className="au-hint">
-          发布成功会自动重启 9826；本页会自动重连，刷新后即跑在新版本上。
-          发布目标固定为 origin/master；会 <b>reset --hard</b> 9826 的 clone（里面未提交的实验改动会被覆盖）。
+          {isPortable
+            ? <>更新会下载最新源码到本机，重新构建并切换运行目录；<b>不会</b>触碰 <code>.polaris-lite/</code>（账号/会话/数据）。服务端文件变化时自动重启生效。</>
+            : <>发布成功会自动重启 9826；本页会自动重连，刷新后即跑在新版本上。发布目标固定为 origin/master；会 <b>reset --hard</b> 9826 的 clone（里面未提交的实验改动会被覆盖）。</>}
         </div>
       )}
       <div className="au-hint">
