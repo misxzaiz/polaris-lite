@@ -118,6 +118,35 @@ export function SlotTabChrome({ slot, tabs, activeKey, onSelect, onRefresh }: Ta
   const tabRefs = useRef<(HTMLButtonElement | null)[]>([]);
   const barRef = useRef<HTMLDivElement | null>(null);
   const wrapRef = useRef<HTMLDivElement | null>(null);
+
+  // ---- 触屏 tap 兜底（2026-12-02 Bug1 修复）----
+  // 真机手指 tap 必带 5~20px 漂移：Chromium 把带位移 touch 判定为滚动手势、吞掉
+  // click，tab 又不在可滚方向上（滚动不发生、click 也没了）——实测 15px 漂移 6/6
+  // 切换全失败。click 正常时（精确点击/鼠标）pointerup 兜底与它幂等（select 同值
+  // 短路），因此只需在 pointerup 时补一发：位移 < 24px（Chromium slop 上限附近）
+  // 就直接激活。真滚动手势位移远超 24px，不会被误激活。
+  const tapStartRef = useRef<{ x: number; y: number; key: string } | null>(null);
+  const onTabPointerDown = (key: string) => (e: React.PointerEvent<HTMLElement>) => {
+    if (e.pointerType === 'mouse') return; // 鼠标有完整 click，不掺和
+    tapStartRef.current = { x: e.clientX, y: e.clientY, key };
+  };
+  const onTabPointerUp = (key: string) => (e: React.PointerEvent<HTMLElement>) => {
+    const s = tapStartRef.current;
+    tapStartRef.current = null;
+    if (!s || s.key !== key) return;
+    if (Math.hypot(e.clientX - s.x, e.clientY - s.y) > 24) return; // 是滚动/滑动，不是 tap
+    selectWithSeen(key); // click 被吞时的兜底激活；click 正常时 select 同值短路
+  };
+  // pointercancel：漂移 tap 时 Chromium 用它替代 pointerup（实测 15px 漂移：
+  // pd → pc，无 pu、无 click）。注意 pointercancel 的 clientX/Y 实测为 (0,0)，
+  // 坐标不可信——不能用距离检查，靠 pointerdown 落点已在该 tab 上即可（浏览器
+  // 只在系统接管手势后才派发 pointercancel，能落在 tab 上的单指小漂移就是 tap）。
+  const onTabPointerCancel = (key: string) => () => {
+    const s = tapStartRef.current;
+    tapStartRef.current = null;
+    if (!s || s.key !== key) return;
+    selectWithSeen(key);
+  };
   // 断点翻转后 tab 条几何剧变，溢出计数必须重测（宿主 shellState 的窄屏订阅桥接）
   const [narrow, setNarrow] = useState(getIsNarrow);
   useEffect(() => subscribeNarrow(setNarrow), []);
@@ -336,6 +365,9 @@ export function SlotTabChrome({ slot, tabs, activeKey, onSelect, onRefresh }: Ta
               className={`slot-tab sc-tab ${t.key === activeKey ? 'active' : ''} ${t.pinned ? 'sc-pinned' : ''}`}
               title={t.title}
               style={i >= narrowVis ? { display: 'none' } : undefined}
+              onPointerDown={onTabPointerDown(t.key)}
+              onPointerUp={onTabPointerUp(t.key)}
+            onPointerCancel={onTabPointerCancel(t.key)}
               onClick={() => selectWithSeen(t.key)}
             >
               {t.title}
@@ -405,6 +437,9 @@ export function SlotTabChrome({ slot, tabs, activeKey, onSelect, onRefresh }: Ta
             tabIndex={i === focusIdx ? 0 : -1}
             className={`slot-tab sc-tab ${t.key === activeKey ? 'active' : ''} ${t.pinned ? 'sc-pinned' : ''}`}
             title={t.title}
+            onPointerDown={onTabPointerDown(t.key)}
+            onPointerUp={onTabPointerUp(t.key)}
+            onPointerCancel={onTabPointerCancel(t.key)}
             onClick={() => selectWithSeen(t.key)}
           >
             {t.title}

@@ -325,7 +325,13 @@ function AnchorView({ node }: { node: AnchorNode }) {
               type="button"
               className="shell-drawer-close"
               aria-label="关闭能力面板"
-              onClick={() => setDrawer('none')}
+              // 2026-12-02 死锁修复：全屏态下 × 必须同时退出全屏。此前只 setDrawer('none')，
+              // 而 .shell-panel.fs 的 transform:none 会覆盖抽屉收起位移——面板纹丝不动，
+              // mask 已随 drawer='none' 卸载、手机无 Esc，形成退不出的死锁（实测复现）。
+              onClick={() => {
+                setFs(false);
+                setDrawer('none');
+              }}
             >
               <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
                 <path d="M6 6l12 12M18 6L6 18" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
