@@ -41,13 +41,37 @@ const run = (cmd, cwd, { capture = false } = {}) => {
   }
   return (r.stdout ?? '').trim();
 };
+// 非致命版本：失败只报错并返回 false，由调用方决定后续动作（不直接 exit）
+const runSoft = (cmd, cwd) => {
+  const r = spawnSync(cmd, {
+    cwd, shell: true, encoding: 'utf8', env: cleanEnv(), stdio: 'inherit',
+  });
+  if (r.status !== 0) {
+    console.error('\n[deploy-9826] 命令失败(exit ' + r.status + '): ' + cmd);
+    return false;
+  }
+  return true;
+};
 const git = (args, cwd = SRC) => run('git ' + args, cwd, { capture: true });
 const shortLog = (rev, cwd) => git('log -1 --format="%h %s" ' + rev, cwd);
 
-const buildAndRestart = () => {
-  if (!existsSync(join(DEST, 'node_modules'))) {
-    console.log('[deploy-9826] node_modules 缺失 → npm ci');
-    run('npm ci --no-audit --no-fund', DEST);
+const buildAndRestart = ({ needCi = false } = {}) => {
+  // Windows：npm ci 要删 node_modules，运行中的 9826 进程锁着 DLL（如 sharp 的 libvips）
+  // → EPERM unlink → 退出码 -4048，所以 npm ci 前必须先 pm2 stop。
+  // 另：npm ci 中途失败会把 node_modules 删到半截（process 还活着但包残缺），
+  // 用 react 目录缺失探测损坏，下次部署自动触发完整重装。
+  const broken = existsSync(join(DEST, 'node_modules')) && !existsSync(join(DEST, 'node_modules', 'react'));
+  if (needCi || broken || !existsSync(join(DEST, 'node_modules'))) {
+    console.log('[deploy-9826] 重装依赖 → 先停 ' + APP + ' 再 npm ci（规避 DLL 文件锁 EPERM）');
+    run('npx pm2 stop ' + APP, DEST);
+    if (!runSoft('npm ci --no-audit --no-fund', DEST)) {
+      // 以前这里用 finally 无条件 pm2 start：npm ci 把 node_modules 删到半截后
+      // 拉起残缺进程 → 启动即崩 → PM2 反复重试（曾累积 66 次重启）。
+      // 现在失败就保持停机，把问题暴露在部署日志里。
+      console.error('[deploy-9826] npm ci 失败，9826 保持停机（不自动拉起，避免崩溃重启循环）。');
+      console.error('[deploy-9826] 处理：确认没有进程占用 node_modules 后重跑 npm run deploy:9826。');
+      process.exit(1);
+    }
   }
   // public/plugins 是 gitignore 的构建产物（fresh clone 没有），npm run build 里的
   // check:plugins 只校验不生成——缺了它 9826 前端一个插件都没有，必须先 build:plugins
@@ -102,22 +126,15 @@ const doDeploy = (rev) => {
   } else {
     console.log('[deploy-9826] 目标版本与当前一致(' + NEW.slice(0, 7) + ')，仍执行重建');
   }
-  if (OLD !== NEW) {
-    const lockDiff = git('diff --name-only ' + OLD + ' ' + NEW + ' -- package-lock.json', DEST);
-    if (lockDiff && existsSync(join(DEST, 'node_modules'))) {
-      // Windows：npm ci 要删 node_modules，旧进程加载中的 DLL（如 sharp 的 libvips）
-      // 会被锁住 → EPERM unlink → 退出码 -4048。npm ci 前先停 pm2 进程再重启，
-      // 停机窗口只有 npm ci + build 的时长，比卡死失败强。
-      console.log('[deploy-9826] package-lock.json 变化 → 先停 ' + APP + ' 再 npm ci（避免 DLL 文件锁 EPERM）');
-      run('npx pm2 stop ' + APP, DEST);
-      try {
-        run('npm ci --no-audit --no-fund', DEST);
-      } finally {
-        run('npx pm2 start ' + APP, DEST);
-      }
-    }
+  const lockDiff = OLD !== NEW
+    ? git('diff --name-only ' + OLD + ' ' + NEW + ' -- package-lock.json', DEST)
+    : '';
+  if (lockDiff) {
+    console.log('[deploy-9826] package-lock.json 变化 → npm ci（带停机，见 buildAndRestart）');
   }
-  buildAndRestart();
+  // 以前「版本一致」分支只写版本戳就打印"已重启"——既不构建也不重启，属于假成功；
+  // 现在无论版本是否变化都完整走一次构建 + 重启。
+  buildAndRestart({ needCi: Boolean(lockDiff) });
   stamp(NEW);
   console.log('[deploy-9826] 完成：' + shortLog(NEW, DEST));
   console.log('[deploy-9826] 9826 已重启并 pm2 save：http://127.0.0.1:9826');
