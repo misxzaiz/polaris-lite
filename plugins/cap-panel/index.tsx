@@ -5,12 +5,10 @@
  * 验收修复（C-5 P2）：轮询降频至 5s 且仅在页面可见时轮询（describe 已不入审计链）；
  * 审计展示补 pluginId 与错误信息。
  *
- * 全屏（2026-12-01）：右上角全屏按钮，portal 到宿主 #plite-overlay-root。
- * fixed/inset/z-index 复用宿主 .tc-embedded-panel-fs（插件 CSS 禁 position:fixed，
- * 构建门禁由宿主持有），cap-fs 只补背景/布局。Esc 或关闭按钮退出全屏。
+ * 2026-12-02：移除内容区全屏按钮（用户要求）。全屏入口改由抽屉头整栏
+ * 全屏（workspace-layout .shell-panel.fs）承担，本插件不再持有 fs 状态与 portal。
  */
 import { useEffect, useState } from 'react';
-import { createPortal } from 'react-dom';
 import type { LitePlugin, SlotHostApi } from '@sdk';
 import './cap-panel.css';
 
@@ -39,7 +37,6 @@ export function CapPanel() {
   const [caps, setCaps] = useState<string[]>([]);
   const [audit, setAudit] = useState<AuditItem[]>([]);
   const [policies, setPolicies] = useState<PolicyRow[]>([]);
-  const [fs, setFs] = useState(false);
 
   useEffect(() => {
     const hostApi = api;
@@ -66,18 +63,6 @@ export function CapPanel() {
       clearInterval(timer);
     };
   }, []);
-
-  // 全屏态：Esc 关闭（与 chat-lite EmbeddedPanel 同范式）
-  useEffect(() => {
-    if (!fs) return;
-    const onKey = (e: KeyboardEvent): void => {
-      if (e.key === 'Escape') setFs(false);
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [fs]);
-
-  const overlayRoot = typeof document !== 'undefined' ? document.getElementById('plite-overlay-root') : null;
 
   const content = (
     <>
@@ -118,29 +103,7 @@ export function CapPanel() {
 
   return (
     <div className="cap-panel" data-testid="cap-panel">
-      <div className="cap-toolbar">
-        <button className="cap-fs-btn" onClick={() => setFs(true)} title="全屏" aria-label="全屏">
-          <svg viewBox="0 0 16 16" width="13" height="13" aria-hidden>
-            <path d="M2 6V2h4M2 2l4.5 4.5M14 10v4h-4M14 14l-4.5-4.5M14 6V2h-4M14 2L9.5 6.5M2 10v4h4M2 14l4.5-4.5" fill="none" stroke="currentColor" strokeWidth="1.5" />
-          </svg>
-        </button>
-      </div>
       {content}
-      {fs && overlayRoot &&
-        createPortal(
-          <div className="tc-embedded-panel-fs cap-fs">
-            <div className="cap-fs-title">
-              <span>能力面板</span>
-              <button className="cap-fs-btn" onClick={() => setFs(false)} title="关闭全屏" aria-label="关闭全屏">
-                <svg viewBox="0 0 16 16" width="13" height="13" aria-hidden>
-                  <path d="M4 4l8 8M12 4l-8 8" fill="none" stroke="currentColor" strokeWidth="1.5" />
-                </svg>
-              </button>
-            </div>
-            <div className="cap-fs-body">{content}</div>
-          </div>,
-          overlayRoot,
-        )}
     </div>
   );
 }

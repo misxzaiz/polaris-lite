@@ -688,5 +688,5 @@ html.plite-shell .ip-title { bottom: 14px; }
 html.plite-shell .chat-sheet { padding-bottom: 12px; }
 html.plite-shell .chat-stream { scroll-padding-top: 70px; }
 html.plite-shell .tc-embedded-panel-fs-title { padding-top: 10px; }
-html.plite-shell .cap-fs-title { padding-top: 10px; }
+/* 2026-12-02：cap-fs-title 随内容区全屏按钮移除而删除（死代码清理）。 */
 html.plite-shell .pet-world-bar { padding-bottom: 12px; }

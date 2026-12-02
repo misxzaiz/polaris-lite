@@ -39,58 +39,8 @@
 .cap-status { color: var(--plite-success); font-size: 9px; letter-spacing: 0.04em; text-transform: uppercase; }
 .cap-status.fail { color: var(--plite-danger); }
 
-/* 工具栏（全屏按钮）：面板右上角，与内容同宽对齐 */
-.cap-toolbar {
-  display: flex;
-  justify-content: flex-end;
-  margin-bottom: 6px;
-}
-.cap-fs-btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  min-width: 26px;
-  min-height: 26px;
-  padding: 3px;
-  border: 1px solid var(--border);
-  border-radius: 6px;
-  background: transparent;
-  color: var(--text-dim);
-  cursor: pointer;
-  transition: color 0.15s, background 0.15s, border-color 0.15s;
-}
-.cap-fs-btn:hover { color: var(--text); background: var(--bg-hover); border-color: var(--border-strong); }
-
-/* 全屏浮层（portal 到宿主 #plite-overlay-root）：fixed/inset/z-index 由宿主
-   styles.css 的 .tc-embedded-panel-fs 提供（插件 CSS 禁 position:fixed，构建门禁）。
-   这里只补背景、标题栏与 body 布局。 */
-.cap-fs {
-  background: var(--bg, #fff);
-  display: flex;
-  flex-direction: column;
-}
-.cap-fs-title {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 10px 14px;
-  padding-top: max(10px, env(safe-area-inset-top));
-  border-bottom: 1px solid var(--border);
-  font-size: 13px;
-  font-weight: 600;
-  color: var(--text, #222);
-}
-.cap-fs-title span { flex: 1; }
-.cap-fs-body {
-  flex: 1;
-  overflow: auto;
-}
-.cap-fs-body .cap-panel { padding: 20px 18px 28px; }
-
-/* 窄屏：加大触点（手机端为主） */
-@media (max-width: 600px) {
-  .cap-fs-btn { min-width: 34px; min-height: 34px; }
-}
+/* 2026-12-02：移除内容区全屏按钮（用户要求），全屏入口统一由抽屉头整栏全屏承担。
+   以下原 .cap-toolbar/.cap-fs-btn/.cap-fs* 规则已随之删除。 */
 
 @supports (scrollbar-width: thin) {
   .cap-panel { scrollbar-width: thin; scrollbar-color: var(--border-strong) transparent; }
