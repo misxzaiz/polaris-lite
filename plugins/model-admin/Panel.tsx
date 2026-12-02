@@ -788,6 +788,18 @@ export function ModelAdminPanel() {
 
   // ================= 编辑页（推叠导航第二层：点供应商卡进入） =================
 
+  // 注意：必须在下方 `if (editing) return`（编辑页 early return）之前声明——
+  // 构建产物压缩后此 const 与编辑页按钮闭包同帧，声明在 return 之后会形成 TDZ
+  // （点击「能力检定」时报 Cannot access before initialization，并触发错误 toast）。
+  const detectFromForm = async (): Promise<void> => {
+    if (isNew) {
+      setFormError('请先保存供应商（检定需要服务端持有连接信息）');
+      return;
+    }
+    setFormError(null);
+    setDetectSheet(editing!.id);
+  };
+
   if (editing) {
     return (
       <div className="cap-panel model-admin ma-page-edit" data-testid="model-admin">
@@ -896,16 +908,6 @@ export function ModelAdminPanel() {
       </div>
     );
   }
-
-  /** 编辑页触发的检定：需要先保存（服务端按 id 检定）；新建中提示先保存 */
-  const detectFromForm = async (): Promise<void> => {
-    if (isNew) {
-      setFormError('请先保存供应商（检定需要服务端持有连接信息）');
-      return;
-    }
-    setFormError(null);
-    setDetectSheet(editing!.id);
-  };
 
   // ================= 列表视图（总目页：推叠导航第一层） =================
 

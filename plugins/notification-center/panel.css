@@ -175,8 +175,11 @@
 .nc-toast.jumpable { cursor: pointer; }
 .nc-toast.jumpable:hover { border-color: var(--border-strong); }
 .nc-toast.jumpable:hover .ncp-t { text-decoration: underline; text-underline-offset: 3px; }
+/* 2026-12-02 遮挡治理：窄屏不再横贯全宽（此前 left:10 right:10 全宽盖住面板
+ * 顶栏/tab 条 5 秒，toast 存续期间点击全被吞）。收窄为右上角非全宽浮条，
+ * 最多 ~78vw，左侧留出可交互通道。 */
 @media (max-width: 768px), (hover: none) and (pointer: coarse) {
-  .nc-region { left: 10px; right: 10px; width: auto; top: 50px; }
+  .nc-region { left: auto; right: 10px; width: min(320px, 78vw); top: 50px; }
 }
 @media (prefers-reduced-motion: reduce) {
   .nc-toast, .nc-toast.leaving, .nc-life { animation: none; }
