@@ -190,16 +190,25 @@ function startChannel(): void {
     attempt += 1;
     channelError = attempt > 1 ? `第 ${attempt} 次重试连接中…` : '';
     notifyChannel();
-    // 探测真实拒绝原因（SSE onerror 不给 status 码；先发一个带 cookie 的 GET 探路）
-    void fetch('/api/phone/hello', { credentials: 'include', cache: 'no-store' }).then((r) => {
-      if (r.status === 401) {
-        channelError = '登录会话无效（401），请重新登录后再试';
+    // 探测真实拒绝原因（SSE onerror 不给 status 码；先发一个带 cookie 的 GET 探路）。
+    // 必须 8s 超时：手机 WiFi↔流量切换时挂起的 fetch 永远不返回，面板会卡死在「建立中」。
+    void fetch('/api/phone/hello', { credentials: 'include', cache: 'no-store', signal: AbortSignal.timeout(8_000) })
+      .then((r) => {
+        if (r.status === 401) {
+          channelError = '登录会话无效（401），请重新登录后再试';
+          notifyChannel();
+          scheduleReconnect(15_000);
+          return false;
+        }
+        return true;
+      }, () => {
+        // 网络不可达/超时/挂起被掐：透出原因并退避重试，不再永远「建立中」
+        channelError = '探测服务器超时（网络切换或不可达），8 秒后重试';
         notifyChannel();
-        scheduleReconnect(15_000);
+        scheduleReconnect(8_000);
         return false;
-      }
-      return true;
-    }).then((go) => {
+      })
+      .then((go) => {
       if (!go) return;
       es = new EventSource(`/api/phone/events?deviceId=${encodeURIComponent(deviceId)}`);
       es.addEventListener('registered', (ev) => {
