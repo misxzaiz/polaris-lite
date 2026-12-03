@@ -3,6 +3,13 @@
 .pa-panel h3 { margin: 0; font-size: 14px; font-weight: 500; color: var(--text); letter-spacing: 0.06em; }
 .pa-hint { color: var(--text-faint); font-size: 11px; line-height: 1.8; }
 
+.pa-manual-row {
+  display: flex;
+  gap: 8px;
+  margin-top: 10px;
+}
+.pa-manual-row .pa-btn { flex: 1; }
+
 .pa-consent-row, .pa-consented {
   display: flex;
   align-items: center;

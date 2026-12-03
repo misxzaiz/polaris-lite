@@ -172,10 +172,13 @@ function getDeviceId(): string {
 
 let started = false;
 let channelError = ''; // 透出给面板：SSE 建连失败的真实原因（替代永远「建立中」的盲区）
+/** 手动控制通道：面板「重新连接/清空连接」按钮用（闭包注入，见 startChannel 尾部） */
+let forceReconnectFn: (() => void) | null = null;
+let resetDeviceFn: (() => void) | null = null;
 function startChannel(): void {
   if (started || typeof window === 'undefined' || !IS_PHONE) return;
   started = true;
-  const deviceId = getDeviceId();
+  let deviceId = getDeviceId();
   let es: EventSource | null = null;
   let reconnectTimer = 0;
   let lastConnectAt = 0;
@@ -287,6 +290,30 @@ function startChannel(): void {
     if (channelState) { channelState = { ...channelState, online: false }; notifyChannel(); }
     connect();
   });
+
+  // ---- 手动控制（面板按钮）----
+  // 强制重连：清掉退避定时器与挂起的旧连接，立刻重新建连（不重启 app、不换设备 ID）
+  forceReconnectFn = () => {
+    window.clearTimeout(reconnectTimer);
+    reconnectTimer = 0;
+    try { es?.close(); } catch { /* 已断 */ }
+    channelError = '手动重连中…';
+    if (channelState) { channelState = { ...channelState, online: false }; }
+    notifyChannel();
+    connect();
+  };
+  // 清空连接：换新设备 ID + 清本地登记，回到初始「未连接」状态（服务端旧 ID 会自动超时离线）
+  resetDeviceFn = () => {
+    window.clearTimeout(reconnectTimer);
+    reconnectTimer = 0;
+    try { es?.close(); } catch { /* 已断 */ }
+    try { localStorage.removeItem('plite.phone.deviceId'); } catch { /* 隐私模式 */ }
+    deviceId = getDeviceId();
+    channelState = null;
+    channelError = '已清空连接，重新建立中…';
+    notifyChannel();
+    connect();
+  };
 }
 
 async function register(deviceId: string): Promise<void> {
@@ -389,6 +416,12 @@ export function PhoneAgentPanel() {
         </div>
       ) : (
         <div className="pa-hint">{channelError || '连接通道建立中…'}</div>
+      )}
+      {IS_PHONE && (
+        <div className="pa-manual-row">
+          <button className="pa-btn" onClick={() => forceReconnectFn?.()}>重新连接</button>
+          <button className="pa-btn pa-ghost" onClick={() => resetDeviceFn?.()}>清空连接</button>
+        </div>
       )}
       {hostApiRef === null && null /* hostApi 引用只用于事件，不渲染 */}
     </div>
