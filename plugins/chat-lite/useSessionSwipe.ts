@@ -69,7 +69,10 @@ export function useSessionSwipe() {
   }, []);
 
   const onPointerDown = useCallback((e: React.PointerEvent<HTMLDivElement>) => {
-    if (e.pointerType === 'mouse' && e.button !== 0) return;
+    // 仅触摸/笔启用滑切：鼠标拖拽不该触发（桌面版输入框上缘曾残留进度线）；
+    // 桌面切会话走侧栏与 Alt+←/→ 快捷键。
+    if (e.pointerType === 'mouse') return;
+    if (e.button !== 0) return;
     gesture.current = {
       pointerId: e.pointerId,
       startX: e.clientX,
