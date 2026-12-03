@@ -157,7 +157,9 @@ export function SessionSidebar() {
 
   const filtered = useMemo(() => {
     // 桌宠专属会话（kind='pet'）不污染主对话列表——它们走桌宠气泡 UI，不在侧栏出现。
-    const visible = sessions.filter((s) => s.kind !== 'pet');
+    // 小屋角色会话（house-*，house 服务端经 loopback 落档）同理——它们是成员的独立
+    // 上下文档，只在聊天室模式被 house 引擎消费，不是用户的对话。
+    const visible = sessions.filter((s) => s.kind !== 'pet' && !String(s.id ?? '').startsWith('house-'));
     if (!q) return visible;
     const local = visible.filter((s) => `${s.title} ${s.messages[0]?.content ?? ''}`.toLowerCase().includes(q));
     const hitIds = new Set(local.map((s) => s.id));

@@ -225,17 +225,36 @@ export function createServerPart(options = {}) {
   }
 
   /** 会话绑定版触发：成员回复直接写回用户会话（chat-store mergeMessages）
-   *  + 小屋公共流双写。成员自身上下文走 house-<charId> 独立会话。 */
+   *  + 小屋公共流双写。成员自身上下文走 house-<charId> 独立会话。
+   *  回复收割：优先从角色会话档读最新 assistant 文本（AI 直接回复，不依赖
+   *  house_speak 工具调用——工具非强制，AI 可能不用，2026-12-04 实测教训）；
+   *  会话档为空时回落公共流（AI 用了 house_speak 的情形）。 */
   async function relayToSession(sessionId, character, userText) {
-    // 1) 角色编排（独立会话=独立上下文；回复经 house_speak 落公共流）
+    // 1) 记录触发时刻（收割时只取此之后的回复）
+    const firedAt = Date.now();
+    // 2) 角色编排（独立会话=独立上下文）
     const r = await triggerCharacter(character, `房东（哥）在聊天室说：「${userText}」`);
     if (!r.ok) return { ok: false, error: r.error ?? 'trigger failed' };
-    // 2) 收割角色回复：从公共流尾部找该角色最新发言（triggerCharacter 内已收敛等待）
-    const stream = loadStream();
-    const replied = [...stream].reverse().find((m) => m.characterId === character.id && m.at > Date.now() - 120_000);
-    const replyText = replied ? replied.text : null;
+    // 3) 从角色会话档收割最新 assistant 回复（chat-store service 的 readRecord）
+    let replyText = null;
+    try {
+      const svc = registry?.getService?.('chat-store');
+      if (svc?.readRecord) {
+        const rec = svc.readRecord(`house-${character.id}`);
+        const msgs = Array.isArray(rec?.session?.messages) ? rec.session.messages : [];
+        const asst = [...msgs].reverse().find((m) => m?.role === 'assistant' && typeof m.content === 'string'
+          && m.content.trim() && (m.createdAt ?? 0) >= firedAt - 60_000);
+        if (asst) replyText = asst.content.trim().slice(0, MAX_EVENT_TEXT);
+      }
+    } catch { /* 收割失败回落公共流 */ }
+    // 4) 回落：公共流里找该角色最新发言（AI 主动调了 house_speak 的情形）
+    if (!replyText) {
+      const stream = loadStream();
+      const spoke = [...stream].reverse().find((m) => m.characterId === character.id && m.at >= firedAt - 120_000);
+      replyText = spoke ? spoke.text : null;
+    }
     if (!replyText) return { ok: false, error: 'no reply captured' };
-    // 3) 写回用户会话：assistant 消息 + author 徽标字段（ChatMessage 契约的可选扩展，
+    // 5) 写回用户会话：assistant 消息 + author 徽标字段（ChatMessage 契约的可选扩展，
     //    旧客户端忽略未知字段——chat-lite 渲染层消费 author 显示成员徽标）
     const svc = registry?.getService?.('chat-store');
     if (!svc?.mergeMessages) return { ok: false, error: 'chat-store unavailable' };
@@ -248,6 +267,15 @@ export function createServerPart(options = {}) {
       createdAt: Date.now(),
       endedAt: Date.now(),
     }]);
+    // 6) 公共流同步留档（供小屋面板/其他成员看板消费）
+    appendStream({
+      id: `h-${Date.now().toString(36)}-${randomBytes(3).toString('hex')}`,
+      author: character.name,
+      characterId: character.id,
+      text: replyText,
+      at: Date.now(),
+      trigger: 'relay',
+    });
     return { ok: !!ok, reply: replyText };
   }
 
@@ -508,6 +536,9 @@ export function createServerPart(options = {}) {
         const body = await readBody();
         const sid = String(body?.sessionId ?? '');
         if (!SESSION_ID_RE.test(sid)) return send(400, { error: 'sessionId invalid' });
+        // 防呆：house-* 是角色独立上下文档（house 引擎专用），不是用户对话——拒绑，
+        // 否则 relay 与角色编排共用同一会话会触发同会话单飞锁死锁（2026-12-04 实测教训）
+        if (sid.startsWith('house-')) return send(400, { error: '不能绑定小屋角色会话（house-*）', code: 'ROLE_SESSION' });
         const enabled = body?.enabled !== false;
         const binding = setBinding(sid, enabled);
         audit({ op: 'bind', sessionId: sid, enabled });
@@ -521,6 +552,7 @@ export function createServerPart(options = {}) {
         const body = await readBody();
         const sid = String(body?.sessionId ?? '');
         if (!SESSION_ID_RE.test(sid)) return send(400, { error: 'sessionId invalid' });
+        if (sid.startsWith('house-')) return send(400, { error: '不能绑定小屋角色会话（house-*）', code: 'ROLE_SESSION' });
         const text = String(body?.text ?? '').trim();
         if (!text) return send(400, { error: 'text required' });
         if (text.length > MAX_EVENT_TEXT) return send(400, { error: `text 过长（>${MAX_EVENT_TEXT} 字）` });
