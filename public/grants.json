@@ -471,6 +471,11 @@
       "provides": [],
       "events": []
     },
+    "house": {
+      "capabilities": [],
+      "provides": [],
+      "events": []
+    },
     "image-push": {
       "capabilities": [],
       "provides": [],

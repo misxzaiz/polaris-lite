@@ -833,9 +833,9 @@ export function ModelAdminPanel() {
             <span className="ma-hint">Key 由服务端保存（providers.json），浏览器不保留明文</span>
             <div className="ma-frow">
               <button className="ma-btn" aria-busy={fetchState?.busy ?? false} disabled={!editing.baseURL} onClick={() => void openFetchModels()}>
-                {fetchState?.busy ? '拉取中…' : '⟳ 拉取 /models'}
+                {fetchState?.busy ? '拉取中…' : '拉取 /models'}
               </button>
-              <button className="ma-btn" onClick={() => void detectFromForm()} disabled={!isNew && !editing.apiKey && !editingKeyMasked}>🔍 能力检定</button>
+              <button className="ma-btn" onClick={() => void detectFromForm()} disabled={!isNew && !editing.apiKey && !editingKeyMasked}>能力检定</button>
             </div>
           </div>
           <div className="ma-fsec">
@@ -869,12 +869,12 @@ export function ModelAdminPanel() {
                       <i className={SOURCE_LABEL[m.capabilities.detected ?? 'builtin']?.cls ?? 'src-builtin'} />
                     </span>
                     <code className="ma-reg-id" title={m.id}>{m.id}</code>
-                    {editing.activeModel === m.id && <span className="ma-reg-star" title="默认调用模型">★</span>}
+                    {editing.activeModel === m.id && <span className="ma-reg-star" title="默认调用模型">默认</span>}
                     <button
                       className="ma-reg-del"
                       aria-label={`移除模型 ${m.id}`}
                       onClick={(e) => { e.stopPropagation(); removeModelEntry(m.id); }}
-                    >✕</button>
+                    >×</button>
                   </div>
                   <div className="ma-reg-caps">
                     {capBadges(m).map((b) => <em key={b.cls + b.label} className={b.cls}>{b.label}</em>)}
@@ -941,7 +941,7 @@ export function ModelAdminPanel() {
         <span><i className="src-upstream" />上游</span>
         <span><i className="src-catalog" />目录</span>
         <span><i className="src-builtin" />内置</span>
-        <span className="ma-legend-star">★ 默认</span>
+        <span className="ma-legend-star">默认</span>
       </div>
       <div className="ma-list">
         {configs.map((c) => {
@@ -1020,7 +1020,7 @@ export function ModelAdminPanel() {
                             <i className={SOURCE_LABEL[m.capabilities.detected ?? 'builtin']?.cls ?? 'src-builtin'} />
                           </span>
                           <code className="ma-reg-id">{m.id}</code>
-                          {c.activeModel === m.id && <span className="ma-reg-star" title="默认调用模型">★</span>}
+                          {c.activeModel === m.id && <span className="ma-reg-star" title="默认调用模型">默认</span>}
                         </div>
                         <div className="ma-reg-caps">
                           {capBadges(m).map((b) => <em key={b.cls + b.label} className={b.cls}>{b.label}</em>)}
@@ -1088,7 +1088,7 @@ export function ModelAdminPanel() {
                 </div>
                 <div className="ma-frow">
                   <button className="ma-btn ma-btn-pri" disabled={busy || !c.hasKey} onClick={() => void detectCapabilities(c.id, false)}>
-                    {busy ? '检定中…' : '▶ 开始检定'}
+                    {busy ? '检定中…' : '开始检定'}
                   </button>
                   <button className="ma-btn" disabled={busy || !c.hasKey} title="深度检定：验证思考档位是否真被网关执行（约 8k token/模型）" onClick={() => void detectCapabilities(c.id, true)}>
                     深度检定

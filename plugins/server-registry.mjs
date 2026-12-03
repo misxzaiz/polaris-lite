@@ -89,6 +89,8 @@ const RAW_SERVER_PLUGINS = [
   // cron-agent：定时 AI 任务（到点以独立会话调 /api/agent/start 触发完整编排；
   // cron_tasks 工具 + /api/cron/* 面板接口；纯 server 半边，同 agent-runner 惯例）
   { id: 'cron-agent', entry: './cron-agent/server.mjs' },
+  // house：小屋——多角色 AI 聊天室（/api/house/* + 触发引擎 loopback agent/start + house_speak 工具）
+  { id: 'house', entry: './house/server.mjs' },
   // chat-commands：对话命令系统（session_goal 工具声明；/goal 登记在前端旁听，无 HTTP 路由）
   { id: 'chat-commands', entry: './chat-commands/server.mjs' },
 ];

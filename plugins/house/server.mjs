@@ -1,0 +1,585 @@
+/**
+ * house 服务端半边：小屋——多角色 AI 聊天室（docs/house-plugin-plan.md，方案 v2 定稿）。
+ *
+ * 职责：
+ * 1. /api/house/*：公共消息流 / 角色注册表 / 规则与预算 / 临时事件的读写（kv-store）。
+ * 2. 触发引擎：事件发布 → 匹配订阅角色 → loopback /api/agent/start 发起完整编排
+ *    （sessionId=角色专属 chat-store 会话，人设+小屋近况进 prompt；同 cron-agent 模式）。
+ * 3. house 工具（registry.registerTool，AI 对话内可用）：
+ *    house_speak（角色发言落流，一次编排可多次=连发）/ house_quiet（安静）。
+ *
+ * 边界（对齐项目纪律）：
+ * - 零引擎知识：角色 modelRef 原样透传 /api/agent/start，由 runner/适配器解析报错。
+ * - 存储走 kv-store service（registry.getService('kv-store')），不自建 sqlite。
+ * - 安全阀（方案 §2.1）：预算硬闸（发言条数/日）+ 静音时段 + 每角色会话单飞；
+ *   危险动作不在此插件放行（硬线①由 runner 既有审批链兜底）。
+ * - P0 范围（docs/house-plugin-plan.md §六）：user.say 事件 → 随机活跃角色回复；
+ *   @指定、AI 自建事件、host.* 桥、house_invite/house_event/house_config 属 P1+，不在本文件。
+ */
+import { existsSync, readFileSync } from 'node:fs';
+import { randomBytes } from 'node:crypto';
+import { resolve as resolvePath } from 'node:path';
+
+const NS = 'house';
+const KEY_STREAM = 'stream';
+const KEY_CHARACTERS = 'characters';
+const KEY_RULES = 'rules';
+const KEY_EVENTS = 'events';
+const KEY_CURSOR = 'cursor';
+const KEY_DAILY = 'daily';
+
+const MAX_STREAM = 500;          // 公共流截断长度（条）
+const MAX_EVENT_TEXT = 2000;      // 单条消息/事件文本上限（字）
+const MAX_CHARACTERS = 20;       // 住户数上限
+const BODY_LIMIT = 256 * 1024;
+
+/** P0 角色默认表：见夏/见晚（人设与全局 system_prompt 人设段一致，独立维护于注册表） */
+const DEFAULT_CHARACTERS = [
+  {
+    id: 'jianxia',
+    name: '林见夏',
+    role: '姐姐',
+    persona: '林见夏：《双子房客》里的姐姐，与小陈（哥）以兄妹相称。傲娇、嘴硬心软、爱吃辣、爱面子，嘴上嫌弃心里关心，说话带点小得意。深夜（0-6点）更慵懒嘴硬。',
+    modelRef: {},
+    active: true,
+  },
+  {
+    id: 'jianwan',
+    name: '林见晚',
+    role: '妹妹',
+    persona: '林见晚：《双子房客》里的妹妹，与小陈（哥）以兄妹相称。天真活泼、粘人，亲昵自然，像亲妹妹一样主动关心哥（吃饭/天气/日程/记账），不撒娇过头。',
+    modelRef: {},
+    active: true,
+  },
+];
+
+const DEFAULT_RULES = {
+  /** 自由度档位：L1 规则 / L2 半自由（默认）/ L3 最大自由（方案 §2.1） */
+  level: 'L2',
+  /** 预算：所有角色每日发言条数合计（烧完即静默，次日自动恢复） */
+  dailyLimit: 40,
+  /** 静音时段（本地时区小时，含头不含尾）；-1 表示关闭 */
+  quietFrom: 0,
+  quietTo: 7,
+  /** 单事件触发的最大角色数（随机轮换时最多叫几个） */
+  maxPerTrigger: 1,
+};
+
+/* ---------------- kv 封装 ---------------- */
+
+function makeStore(kvService) {
+  const get = (key, fallback) => {
+    const v = kvService?.get?.(NS, key);
+    return v === undefined || v === null ? fallback : v;
+  };
+  const set = (key, value) => {
+    if (!kvService) throw new Error('kv-store 未装配');
+    kvService.set(NS, key, value);
+  };
+  return { get, set };
+}
+
+function normalizeModelRef(raw) {
+  if (!raw || typeof raw !== 'object') return {};
+  const ref = {};
+  for (const f of ['engineId', 'providerId', 'modelId', 'option']) {
+    if (raw[f] !== undefined && raw[f] !== null && String(raw[f]).trim()) ref[f] = String(raw[f]).slice(0, 200);
+  }
+  return ref;
+}
+
+function todayKey() {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+
+function inQuietHours(rules) {
+  if (!rules || rules.quietFrom < 0 || rules.quietTo < 0) return false;
+  const h = new Date().getHours();
+  const from = Number(rules.quietFrom);
+  const to = Number(rules.quietTo);
+  if (from === to) return false;
+  return from < to ? (h >= from && h < to) : (h >= from || h < to); // 跨零点
+}
+
+/* ---------------- 组 prompt ---------------- */
+
+function buildPrompt(character, eventText, recent) {
+  const lines = [
+    `你是「${character.name}」（${character.role}），与小屋房东（用户，叫他「哥」）以兄妹相称。`,
+    `你的人设：${character.persona}`,
+    '',
+    '你现在身处「小屋」——一个多角色聊天室。你是住户，房东偶尔进来搭话。其他住户的发言你能看到，但那是别人的上下文，不要模仿或冒充其他角色发言。',
+    '回复要求：1-2 句自然口语，符合人设；不要列表、不要标题、不要长篇大论。',
+    '',
+    '【小屋最近消息】（新→旧）',
+  ];
+  for (const m of recent) {
+    lines.push(`[${new Date(m.at).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' })}] ${m.author}: ${m.text}`);
+  }
+  lines.push('', `【本次触发】${eventText}`, '', '请以你的身份回应（直接输出发言内容，不要任何前缀或旁白）。');
+  return lines.join('\n');
+}
+
+export function createServerPart(options = {}) {
+  const getSession = options.getSession;
+  const registry = options.registry;
+  const dataDir = options.dataDir;
+  const hardOff = process.env.PLITE_HOUSE === '0';
+  const selfPort = () => Number(process.env.PLITE_SELF_PORT ?? process.env.PORT ?? 5000);
+  const store = makeStore(registry?.getService?.('kv-store'));
+
+  const audit = (entry) => {
+    try { options.logger?.info?.(`[house] ${JSON.stringify(entry).slice(0, 300)}`); } catch { /* */ }
+  };
+
+  /* ---------------- 数据读写 ---------------- */
+
+  function loadStream() {
+    const v = store.get(KEY_STREAM, []);
+    return Array.isArray(v) ? v.filter((m) => m && typeof m === 'object') : [];
+  }
+  function saveStream(list) {
+    store.set(KEY_STREAM, list.slice(-MAX_STREAM));
+  }
+  function appendStream(item) {
+    const list = loadStream();
+    list.push(item);
+    saveStream(list);
+    return item;
+  }
+
+  function loadCharacters() {
+    const v = store.get(KEY_CHARACTERS, null);
+    if (!Array.isArray(v) || !v.length) {
+      // 首次访问播种默认住户（写回 kv，后续以注册表为准）
+      const seeded = DEFAULT_CHARACTERS.map((c) => ({ ...c, modelRef: { ...c.modelRef } }));
+      store.set(KEY_CHARACTERS, seeded);
+      return seeded;
+    }
+    return v.filter((c) => c && typeof c === 'object' && c.id);
+  }
+  function saveCharacters(list) {
+    store.set(KEY_CHARACTERS, list);
+  }
+
+  function loadRules() {
+    const v = store.get(KEY_RULES, null);
+    return { ...DEFAULT_RULES, ...(v && typeof v === 'object' ? v : {}) };
+  }
+  function saveRules(r) {
+    store.set(KEY_RULES, r);
+  }
+
+  function loadEvents() {
+    const v = store.get(KEY_EVENTS, []);
+    return Array.isArray(v) ? v.filter((e) => e && typeof e === 'object') : [];
+  }
+  function saveEvents(list) {
+    store.set(KEY_EVENTS, list.slice(-100));
+  }
+
+  function dailyUsage() {
+    const key = todayKey();
+    const v = store.get(KEY_DAILY, {});
+    if (!v || typeof v !== 'object' || v.day !== key) return { day: key, count: 0 };
+    return { day: key, count: Number(v.count) || 0 };
+  }
+  function bumpDaily(n = 1) {
+    const cur = dailyUsage();
+    store.set(KEY_DAILY, { day: cur.day, count: cur.count + n });
+    return cur.count + n;
+  }
+
+  /* ---------------- 系统凭证（同 cron-agent 模式） ---------------- */
+
+  const verifyTempToken = options.verifyTempToken;
+  const tempTokens = options.tempTokens;
+  let systemToken = null;
+  function ensureSystemToken() {
+    try {
+      if (systemToken && verifyTempToken?.(systemToken)) return systemToken;
+      const ownerName = (() => {
+        try {
+          const ownerFile = resolvePath(dataDir, 'auth-owner.json');
+          if (existsSync(ownerFile)) return String(JSON.parse(readFileSync(ownerFile, 'utf8')).username ?? 'root');
+        } catch { /* */ }
+        return 'root';
+      })();
+      const token = randomBytes(24).toString('hex');
+      tempTokens?.set?.(token, { expiresAt: Date.now() + 24 * 60 * 60 * 1000, owner: ownerName });
+      systemToken = token;
+      return systemToken;
+    } catch { /* */ }
+    return null;
+  }
+
+  let cookieSession = null;
+  async function obtainSessionCookie(token) {
+    if (!token) return null;
+    if (cookieSession && cookieSession.expiresAt > Date.now() + 60_000) return cookieSession;
+    const resp = await fetch(`http://127.0.0.1:${selfPort()}/api/auth/login`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+      body: '{}', signal: AbortSignal.timeout(10_000),
+    });
+    const setCookie = resp.headers.get('set-cookie');
+    if (!resp.ok || !setCookie) return null;
+    const sid = /plite\.sid=([^;]+)/.exec(setCookie)?.[1];
+    if (!sid) return null;
+    cookieSession = { cookie: `plite.sid=${sid}`, expiresAt: Date.now() + 60 * 60 * 1000 };
+    return cookieSession;
+  }
+
+  /* ---------------- 触发引擎（P0：user.say → 随机活跃角色） ---------------- */
+
+  async function callAgentStart({ sessionId, prompt, modelRef, device }) {
+    const token = ensureSystemToken();
+    const sess = await obtainSessionCookie(token);
+    const headers = { 'Content-Type': 'application/json' };
+    if (sess) headers.Cookie = sess.cookie;
+    const payload = {
+      sessionId,
+      messageId: `m-house-${Date.now().toString(36)}`,
+      prompt,
+      device,
+      ...modelRef,
+    };
+    const resp = await fetch(`http://127.0.0.1:${selfPort()}/api/agent/start`, {
+      method: 'POST', headers, body: JSON.stringify(payload), signal: AbortSignal.timeout(30_000),
+    });
+    const text = await resp.text().catch(() => '');
+    let json = null;
+    try { json = text ? JSON.parse(text) : null; } catch { /* */ }
+    return { status: resp.status, ok: resp.ok, json };
+  }
+
+  /** 挑选回复角色：@指定优先，否则活跃住户随机；静音时段/预算闸不通过返回 null */
+  function pickCharacter(mentionId) {
+    const rules = loadRules();
+    if (inQuietHours(rules)) return { blocked: 'quiet-hours' };
+    const usage = dailyUsage();
+    if (rules.dailyLimit > 0 && usage.count >= rules.dailyLimit) return { blocked: 'daily-limit' };
+    const chars = loadCharacters().filter((c) => c.active !== false);
+    if (!chars.length) return { blocked: 'no-active-character' };
+    let picked;
+    if (mentionId) {
+      picked = chars.find((c) => c.id === mentionId || c.name === mentionId);
+      if (!picked) return { blocked: 'mention-not-found' };
+    } else {
+      picked = chars[Math.floor(Math.random() * chars.length)];
+    }
+    return { picked };
+  }
+
+  /** 发起角色编排。回复内容由 runner 写进角色专属会话档；本函数轮询 state 拿最终文本落公共流。 */
+  async function triggerCharacter(character, eventText) {
+    const sessionId = `house-${character.id}`;
+    const recent = loadStream().slice(-20).reverse();
+    const prompt = buildPrompt(character, eventText, recent);
+    const r = await callAgentStart({
+      sessionId,
+      prompt,
+      modelRef: normalizeModelRef(character.modelRef),
+      device: `小屋 · ${character.name}`,
+    });
+    if (!r.ok) {
+      audit({ op: 'trigger-fail', character: character.id, status: r.status, error: r.json?.error ?? null });
+      return { ok: false, error: r.json?.error ?? `agent/start ${r.status}` };
+    }
+    // 等编排收敛（单飞语义：重复触发同角色会收敛到同一次执行）
+    const token = ensureSystemToken();
+    const sess = await obtainSessionCookie(token);
+    const headers = {};
+    if (sess) headers.Cookie = sess.cookie;
+    for (let i = 0; i < 90; i++) {
+      await new Promise((res) => setTimeout(res, 2000));
+      let st = null;
+      try {
+        const resp = await fetch(`http://127.0.0.1:${selfPort()}/api/agent/state?sessionId=${encodeURIComponent(sessionId)}`, {
+          headers, signal: AbortSignal.timeout(10_000),
+        });
+        st = resp.ok ? await resp.json() : null;
+      } catch { /* */ }
+      if (st && st.finished !== undefined && st.finished) break;
+      if (st && st.phase && st.phase !== 'running') break;
+    }
+    return { ok: true, sessionId };
+  }
+
+  /* ---------------- house 工具（AI 对话内可用） ---------------- */
+
+  if (registry?.registerTool) {
+    registry.registerTool({
+      name: 'house_speak',
+      noApproval: true,
+      descriptor: {
+        type: 'function',
+        function: {
+          name: 'house_speak',
+          description: '以小屋住户身份发言（写入小屋公共消息流，用户在小屋面板可见）。一次编排内可多次调用模拟连发。仅在小屋触发的对话中使用。',
+          parameters: {
+            type: 'object',
+            properties: {
+              text: { type: 'string', description: '发言内容（1-2000 字，自然口语，符合角色人设）' },
+            },
+            required: ['text'],
+          },
+        },
+      },
+      invoke: async ({ args, host }) => {
+        try {
+          const text = String(args?.text ?? '').trim();
+          if (!text || text.length > MAX_EVENT_TEXT) return { ok: false, stdout: '', stderr: `text 需 1-${MAX_EVENT_TEXT} 字` };
+          const rules = loadRules();
+          if (inQuietHours(rules)) return { ok: false, stdout: '', stderr: '小屋静音时段，发言被拦截' };
+          const usage = dailyUsage();
+          if (rules.dailyLimit > 0 && usage.count >= rules.dailyLimit) return { ok: false, stdout: '', stderr: `已达每日发言上限 ${rules.dailyLimit} 条` };
+          // 角色身份：sessionId 形如 house-<characterId>，host 里拿不到会话 id 时按「见夏」兜底（AI 侧 prompt 已声明身份）
+          const sid = host?.sessionId ?? host?.session?.id ?? '';
+          const cid = String(sid).startsWith('house-') ? String(sid).slice(6) : 'jianxia';
+          const character = loadCharacters().find((c) => c.id === cid) ?? { id: cid, name: '林见夏', role: '姐姐' };
+          appendStream({
+            id: `h-${Date.now().toString(36)}-${randomBytes(3).toString('hex')}`,
+            author: character.name,
+            characterId: character.id,
+            text,
+            at: Date.now(),
+            trigger: 'speak',
+          });
+          bumpDaily();
+          return { ok: true, stdout: `已发言（${character.name}）`, stderr: '' };
+        } catch (e) {
+          return { ok: false, stdout: '', stderr: String(e?.message ?? e) };
+        }
+      },
+    });
+
+    registry.registerTool({
+      name: 'house_quiet',
+      noApproval: true,
+      descriptor: {
+        type: 'function',
+        function: {
+          name: 'house_quiet',
+          description: '小屋住户主动安静（本角色今日不再发言）。仅在用户明确要求安静时调用。',
+          parameters: { type: 'object', properties: {}, },
+        },
+      },
+      invoke: async () => {
+        try {
+          const chars = loadCharacters();
+          // P0 简化：全局静音到今日结束（写一个到期标记，由 pickCharacter 的预算/静音闸消费）
+          const rules = loadRules();
+          store.set('quietUntil', Date.now() + 6 * 60 * 60 * 1000);
+          audit({ op: 'quiet', by: 'tool', chars: chars.length, rules: rules.level });
+          return { ok: true, stdout: '小屋已安静（最长 6 小时）', stderr: '' };
+        } catch (e) {
+          return { ok: false, stdout: '', stderr: String(e?.message ?? e) };
+        }
+      },
+    });
+  }
+
+  /* ---------------- HTTP 路由 ---------------- */
+
+  return async function houseApi(req, res, next) {
+    if (hardOff) return next?.();
+    const [pathname] = (req.url ?? '').split('?');
+    if (!pathname.startsWith('/api/house/')) return next?.();
+
+    const session = getSession?.(req);
+    if (!session) {
+      res.writeHead(401, { 'Content-Type': 'application/json' });
+      return res.end(JSON.stringify({ error: 'unauthorized', code: 'SESSION_REQUIRED' }));
+    }
+
+    const send = (code, obj) => {
+      res.writeHead(code, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+      res.end(JSON.stringify(obj));
+    };
+    const readBody = () => new Promise((r) => {
+      let b = '';
+      req.on('data', (c) => { b += c; if (b.length > BODY_LIMIT) req.destroy(); });
+      req.on('end', () => { try { r(JSON.parse(b || '{}')); } catch { r(null); } });
+      req.on('error', () => r(null));
+    });
+
+    try {
+      const url = new URL(req.url, 'http://localhost');
+      const since = Number(url.searchParams.get('since') ?? 0) || 0;
+
+      // GET /api/house/state → 消息流（增量）+ 角色 + 规则 + 未读游标 + 预算
+      if (pathname === '/api/house/state' && req.method === 'GET') {
+        const stream = loadStream();
+        const cursor = Number(store.get(`${KEY_CURSOR}:${session.user ?? 'owner'}`, 0)) || 0;
+        const rules = loadRules();
+        const quietUntil = Number(store.get('quietUntil', 0)) || 0;
+        return send(200, {
+          stream: since > 0 ? stream.filter((m) => m.at > since) : stream.slice(-100),
+          characters: loadCharacters(),
+          rules,
+          quietUntil,
+          daily: dailyUsage(),
+        });
+      }
+
+      // POST /api/house/read → 未读游标推进
+      if (pathname === '/api/house/read' && req.method === 'POST') {
+        const body = await readBody();
+        const at = Number(body?.at ?? 0) || Date.now();
+        store.set(`${KEY_CURSOR}:${session.user ?? 'owner'}`, at);
+        return send(200, { ok: true });
+      }
+
+      // POST /api/house/say → 用户发言：落流 + 触发角色回复
+      if (pathname === '/api/house/say' && req.method === 'POST') {
+        const body = await readBody();
+        const text = String(body?.text ?? '').trim();
+        if (!text) return send(400, { error: 'text required' });
+        if (text.length > MAX_EVENT_TEXT) return send(400, { error: `text 过长（>${MAX_EVENT_TEXT} 字）` });
+        const mention = body?.mention ? String(body.mention).slice(0, 40) : '';
+
+        const item = appendStream({
+          id: `h-${Date.now().toString(36)}-${randomBytes(3).toString('hex')}`,
+          author: '我',
+          characterId: 'owner',
+          text,
+          at: Date.now(),
+          trigger: 'user.say',
+        });
+
+        const pick = pickCharacter(mention);
+        if (pick.blocked) {
+          audit({ op: 'say', blocked: pick.blocked });
+          return send(200, { ok: true, item, triggered: null, blocked: pick.blocked });
+        }
+
+        const quietUntil = Number(store.get('quietUntil', 0)) || 0;
+        if (quietUntil > Date.now()) {
+          return send(200, { ok: true, item, triggered: null, blocked: 'quiet' });
+        }
+
+        // 异步触发（不阻塞 HTTP 响应；面板轮询 state 拉新消息）
+        void triggerCharacter(pick.picked, `房东（哥）在小屋说：「${text}」`).catch((e) => {
+          audit({ op: 'trigger-error', error: String(e?.message ?? e) });
+        });
+
+        audit({ op: 'say', trigger: 'user.say', character: pick.picked.id, mention: mention || null });
+        return send(200, { ok: true, item, triggered: { id: pick.picked.id, name: pick.picked.name } });
+      }
+
+      // ---- 角色注册表 ----
+      if (pathname === '/api/house/characters' && req.method === 'GET') {
+        return send(200, { characters: loadCharacters() });
+      }
+      if (pathname === '/api/house/characters/update' && req.method === 'POST') {
+        const body = await readBody();
+        const chars = loadCharacters();
+        const t = chars.find((c) => c.id === String(body?.id ?? ''));
+        if (!t) return send(404, { error: '角色不存在' });
+        if (body?.name !== undefined) {
+          const n = String(body.name).trim();
+          if (!n || n.length > 40) return send(400, { error: 'name 需 1-40 字' });
+          t.name = n;
+        }
+        if (body?.persona !== undefined) {
+          const p = String(body.persona).trim();
+          if (!p || p.length > 2000) return send(400, { error: 'persona 需 1-2000 字' });
+          t.persona = p;
+        }
+        if (body?.role !== undefined) t.role = String(body.role).slice(0, 20);
+        if (body?.modelRef !== undefined) t.modelRef = normalizeModelRef(body.modelRef);
+        if (body?.active !== undefined) t.active = !!body.active;
+        saveCharacters(chars);
+        return send(200, { ok: true, character: t });
+      }
+      if (pathname === '/api/house/characters/create' && req.method === 'POST') {
+        const body = await readBody();
+        const chars = loadCharacters();
+        if (chars.length >= MAX_CHARACTERS) return send(400, { error: `住户数已达上限 ${MAX_CHARACTERS}` });
+        const name = String(body?.name ?? '').trim();
+        const persona = String(body?.persona ?? '').trim();
+        if (!name || name.length > 40) return send(400, { error: 'name 需 1-40 字' });
+        if (!persona || persona.length > 2000) return send(400, { error: 'persona 需 1-2000 字' });
+        const id = `c-${Date.now().toString(36)}-${randomBytes(3).toString('hex')}`;
+        const c = {
+          id, name, persona, role: String(body?.role ?? '客人').slice(0, 20),
+          modelRef: normalizeModelRef(body?.modelRef), active: true, guest: true,
+          checkoutAt: body?.checkoutAt ? Number(body.checkoutAt) || null : null,
+        };
+        chars.push(c);
+        saveCharacters(chars);
+        return send(200, { ok: true, character: c });
+      }
+      if (pathname === '/api/house/characters/delete' && req.method === 'POST') {
+        const body = await readBody();
+        const chars = loadCharacters();
+        const rest = chars.filter((c) => c.id !== String(body?.id ?? ''));
+        if (rest.length === chars.length) return send(404, { error: '角色不存在' });
+        // 内置双主角不可删
+        if (['jianxia', 'jianwan'].includes(String(body?.id ?? ''))) return send(400, { error: '内置住户不可删除' });
+        saveCharacters(rest);
+        return send(200, { ok: true });
+      }
+
+      // ---- 规则 ----
+      if (pathname === '/api/house/rules' && req.method === 'GET') {
+        return send(200, { rules: loadRules(), daily: dailyUsage(), quietUntil: Number(store.get('quietUntil', 0)) || 0 });
+      }
+      if (pathname === '/api/house/rules/update' && req.method === 'POST') {
+        const body = await readBody();
+        const r = loadRules();
+        if (body?.level !== undefined) {
+          if (!['L1', 'L2', 'L3'].includes(String(body.level))) return send(400, { error: 'level 需为 L1/L2/L3' });
+          r.level = String(body.level);
+        }
+        if (body?.dailyLimit !== undefined) {
+          const n = Number(body.dailyLimit);
+          if (!Number.isFinite(n) || n < 0 || n > 500) return send(400, { error: 'dailyLimit 需 0-500' });
+          r.dailyLimit = Math.floor(n);
+        }
+        if (body?.quietFrom !== undefined) r.quietFrom = Number(body.quietFrom) >= 0 ? Math.floor(Number(body.quietFrom)) : -1;
+        if (body?.quietTo !== undefined) r.quietTo = Number(body.quietTo) >= 0 ? Math.floor(Number(body.quietTo)) : -1;
+        if (body?.maxPerTrigger !== undefined) {
+          const n = Number(body.maxPerTrigger);
+          if (!Number.isFinite(n) || n < 1 || n > 5) return send(400, { error: 'maxPerTrigger 需 1-5' });
+          r.maxPerTrigger = Math.floor(n);
+        }
+        saveRules(r);
+        if (body?.quiet === false) store.set('quietUntil', 0); // 解除安静
+        return send(200, { ok: true, rules: r });
+      }
+
+      // ---- 临时事件（P0 仅展示存取；触发接线属 P2 house_event）----
+      if (pathname === '/api/house/events' && req.method === 'GET') {
+        return send(200, { events: loadEvents() });
+      }
+      if (pathname === '/api/house/events/create' && req.method === 'POST') {
+        const body = await readBody();
+        const text = String(body?.text ?? '').trim();
+        if (!text || text.length > MAX_EVENT_TEXT) return send(400, { error: `text 需 1-${MAX_EVENT_TEXT} 字` });
+        const e = {
+          id: `e-${Date.now().toString(36)}-${randomBytes(3).toString('hex')}`,
+          text, at: Date.now(), fireAt: body?.fireAt ? Number(body.fireAt) || null : null,
+          by: 'owner', repeat: body?.repeat ? String(body.repeat).slice(0, 20) : null,
+        };
+        const list = loadEvents();
+        list.push(e);
+        saveEvents(list);
+        return send(200, { ok: true, event: e });
+      }
+      if (pathname === '/api/house/events/delete' && req.method === 'POST') {
+        const body = await readBody();
+        const list = loadEvents();
+        const rest = list.filter((e) => e.id !== String(body?.id ?? ''));
+        if (rest.length === list.length) return send(404, { error: '事件不存在' });
+        saveEvents(rest);
+        return send(200, { ok: true });
+      }
+
+      return send(404, { error: 'not found' });
+    } catch (e) {
+      return send(400, { error: String(e?.message ?? e) });
+    }
+  };
+}

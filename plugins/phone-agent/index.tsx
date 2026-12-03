@@ -219,7 +219,7 @@ function startChannel(): void {
     pollTimer = 0;
     notifyChannel();
     // 探测真实拒绝原因（SSE onerror 不给 status 码；先发一个带 cookie 的 GET 探路）。
-    // 必须 8s 超时：手机 WiFi↔流量切换时挂起的 fetch 永远不返回，面板会卡死在「建立中」。
+    // 必须 8s 超时：手机 WiFi 与流量互换时挂起的 fetch 永远不返回，面板会卡死在「建立中」。
     void fetch('/api/phone/hello', { credentials: 'include', cache: 'no-store', signal: AbortSignal.timeout(8_000) })
       .then((r) => {
         if (r.status === 401) {

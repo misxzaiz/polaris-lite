@@ -36,6 +36,8 @@ export const PLUGIN_LIST = [
   { id: 'ai-console', config: 'ai-console/vite.config.ts', dist: 'ai-console/dist', order: 20 },
   // cron-agent：定时 AI 任务（到点触发完整编排 + cron_tasks 工具 + 定时任务面板）
   { id: 'cron-agent', config: 'cron-agent/vite.config.ts', dist: 'cron-agent/dist', order: 19 },
+  // house：小屋——多角色 AI 聊天室（公共消息流 + 角色注册表 + user.say 事件触发编排；house_speak 工具）
+  { id: 'house', config: 'house/vite.config.ts', dist: 'house/dist', order: 19 },
   { id: 'browser-lite', config: 'browser-lite/vite.config.ts', dist: 'browser-lite/dist', order: 18 },
   // Git 能力（cap.git 提供方，server 半边）+ Git 面板（消费方；requires 保证 core 先装配）
   { id: 'git-core', config: 'git-core/vite.config.ts', dist: 'git-core/dist', order: 23 },
