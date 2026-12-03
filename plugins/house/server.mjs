@@ -27,11 +27,16 @@ const KEY_RULES = 'rules';
 const KEY_EVENTS = 'events';
 const KEY_CURSOR = 'cursor';
 const KEY_DAILY = 'daily';
+const KEY_BINDINGS = 'bindings';
 
 const MAX_STREAM = 500;          // 公共流截断长度（条）
 const MAX_EVENT_TEXT = 2000;      // 单条消息/事件文本上限（字）
 const MAX_CHARACTERS = 20;       // 住户数上限
 const BODY_LIMIT = 256 * 1024;
+const MAX_BINDING_SESSIONS = 50; // 绑定表上限（会话级聊天室开关）
+
+/** 会话 id 合法性（chat-lite 会话 id 形如 s-<36>-<5>；agent-runner 同款口径） */
+const SESSION_ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
 
 /** P0 角色默认表：见夏/见晚（人设与全局 system_prompt 人设段一致，独立维护于注册表） */
 const DEFAULT_CHARACTERS = [
@@ -177,6 +182,73 @@ export function createServerPart(options = {}) {
   }
   function saveEvents(list) {
     store.set(KEY_EVENTS, list.slice(-100));
+  }
+
+  /* ---------------- 会话绑定表（v3：聊天室模式 = 会话级开关） ----------------
+   * 绑定后该 AI 对话会话的回复路由交给小屋：用户消息照常落本会话（落档链零改动），
+   * 成员回复以 assistant 消息 + author 字段写回本会话。未绑定 = 零行为变化。 */
+  function loadBindings() {
+    const v = store.get(KEY_BINDINGS, {});
+    return v && typeof v === 'object' ? v : {};
+  }
+  function saveBindings(b) {
+    store.set(KEY_BINDINGS, b);
+  }
+  function getBinding(sessionId) {
+    const b = loadBindings()[sessionId];
+    return b && typeof b === 'object' ? b : null;
+  }
+  function setBinding(sessionId, enabled) {
+    const all = loadBindings();
+    if (enabled) {
+      const keys = Object.keys(all);
+      if (!all[sessionId] && keys.length >= MAX_BINDING_SESSIONS) {
+        // 简单上限防膨胀：淘汰最早绑定的
+        const oldest = keys.sort((a, b) => (all[a].boundAt ?? 0) - (all[b].boundAt ?? 0))[0];
+        delete all[oldest];
+      }
+      all[sessionId] = { enabled: true, boundAt: Date.now() };
+    } else if (all[sessionId]) {
+      delete all[sessionId];
+    }
+    saveBindings(all);
+    return all[sessionId] ?? null;
+  }
+
+  /** 从文本里解析 @提及（按成员名匹配；空格/句末结束） */
+  function parseMention(text, chars) {
+    for (const c of chars) {
+      if (c.active === false) continue;
+      if (text.includes(`@${c.name}`)) return c;
+    }
+    return null;
+  }
+
+  /** 会话绑定版触发：成员回复直接写回用户会话（chat-store mergeMessages）
+   *  + 小屋公共流双写。成员自身上下文走 house-<charId> 独立会话。 */
+  async function relayToSession(sessionId, character, userText) {
+    // 1) 角色编排（独立会话=独立上下文；回复经 house_speak 落公共流）
+    const r = await triggerCharacter(character, `房东（哥）在聊天室说：「${userText}」`);
+    if (!r.ok) return { ok: false, error: r.error ?? 'trigger failed' };
+    // 2) 收割角色回复：从公共流尾部找该角色最新发言（triggerCharacter 内已收敛等待）
+    const stream = loadStream();
+    const replied = [...stream].reverse().find((m) => m.characterId === character.id && m.at > Date.now() - 120_000);
+    const replyText = replied ? replied.text : null;
+    if (!replyText) return { ok: false, error: 'no reply captured' };
+    // 3) 写回用户会话：assistant 消息 + author 徽标字段（ChatMessage 契约的可选扩展，
+    //    旧客户端忽略未知字段——chat-lite 渲染层消费 author 显示成员徽标）
+    const svc = registry?.getService?.('chat-store');
+    if (!svc?.mergeMessages) return { ok: false, error: 'chat-store unavailable' };
+    const ok = svc.mergeMessages(sessionId, null, [{
+      id: `h-${Date.now().toString(36)}-${randomBytes(3).toString('hex')}`,
+      role: 'assistant',
+      content: replyText,
+      author: character.name,
+      authorId: character.id,
+      createdAt: Date.now(),
+      endedAt: Date.now(),
+    }]);
+    return { ok: !!ok, reply: replyText };
   }
 
   function dailyUsage() {
@@ -411,18 +483,59 @@ export function createServerPart(options = {}) {
       const since = Number(url.searchParams.get('since') ?? 0) || 0;
 
       // GET /api/house/state → 消息流（增量）+ 角色 + 规则 + 未读游标 + 预算
+      //    ?sid=<sessionId> → 附带该会话的绑定状态（v3：聊天室 Tab 消费）
       if (pathname === '/api/house/state' && req.method === 'GET') {
         const stream = loadStream();
         const cursor = Number(store.get(`${KEY_CURSOR}:${session.user ?? 'owner'}`, 0)) || 0;
         const rules = loadRules();
         const quietUntil = Number(store.get('quietUntil', 0) || 0);
+        const sidParam = url.searchParams.get('sid') ?? '';
+        const binding = sidParam && SESSION_ID_RE.test(sidParam) ? getBinding(sidParam) : null;
         return send(200, {
           stream: since > 0 ? stream.filter((m) => m.at > since) : stream.slice(-100),
           characters: loadCharacters(),
           rules,
           quietUntil,
           daily: dailyUsage(),
+          ...(binding ? { binding } : {}),
         });
+      }
+
+      // ---- v3：会话绑定（聊天室模式 = 会话级开关；不绑定=零行为变化）----
+
+      // POST /api/house/bind → { sessionId, enabled } 绑定/解绑
+      if (pathname === '/api/house/bind' && req.method === 'POST') {
+        const body = await readBody();
+        const sid = String(body?.sessionId ?? '');
+        if (!SESSION_ID_RE.test(sid)) return send(400, { error: 'sessionId invalid' });
+        const enabled = body?.enabled !== false;
+        const binding = setBinding(sid, enabled);
+        audit({ op: 'bind', sessionId: sid, enabled });
+        return send(200, { ok: true, binding });
+      }
+
+      // POST /api/house/relay → 聊天室会话的用户消息路由：
+      //   绑定会话的用户消息由前端照常落本会话后调用此端点触发成员回复。
+      //   body { sessionId, text }；成员选取（@优先，否则随机）；回复写回本会话。
+      if (pathname === '/api/house/relay' && req.method === 'POST') {
+        const body = await readBody();
+        const sid = String(body?.sessionId ?? '');
+        if (!SESSION_ID_RE.test(sid)) return send(400, { error: 'sessionId invalid' });
+        const text = String(body?.text ?? '').trim();
+        if (!text) return send(400, { error: 'text required' });
+        if (text.length > MAX_EVENT_TEXT) return send(400, { error: `text 过长（>${MAX_EVENT_TEXT} 字）` });
+        if (!getBinding(sid)?.enabled) return send(400, { error: 'session not bound', code: 'NOT_BOUND' });
+
+        const chars = loadCharacters().filter((c) => c.active !== false);
+        if (!chars.length) return send(200, { ok: true, triggered: null, blocked: 'no-active-character' });
+        const mention = parseMention(text, chars);
+        const pick = pickCharacter(mention ? mention.id : '', 'user');
+        if (pick.blocked) return send(200, { ok: true, triggered: null, blocked: pick.blocked });
+
+        const r = await relayToSession(sid, pick.picked, text);
+        audit({ op: 'relay', sessionId: sid, character: pick.picked.id, ok: r.ok, error: r.error ?? null });
+        if (!r.ok) return send(200, { ok: false, triggered: { id: pick.picked.id, name: pick.picked.name }, error: r.error ?? 'relay failed' });
+        return send(200, { ok: true, triggered: { id: pick.picked.id, name: pick.picked.name }, reply: r.reply ?? null });
       }
 
       // POST /api/house/read → 未读游标推进

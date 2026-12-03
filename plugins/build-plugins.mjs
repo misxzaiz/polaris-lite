@@ -486,7 +486,7 @@ function readSourceManifest(p) {
  * 同级的故障类别,必须在构建期挡掉。kind 受控枚举;component 必须非空字符串。
  */
 function readContainerContributions(literal, pluginId) {
-  const CONTAINER_KINDS = new Set(['slot-tabs', 'layout-root', 'topbar', 'overlay-global']);
+  const CONTAINER_KINDS = new Set(['slot-tabs', 'layout-root', 'topbar', 'overlay-global', 'chat-settings-tab']);
   const m = /\bcontainers\s*:\s*\[/.exec(literal);
   if (!m) return [];
   const arrStart = literal.indexOf('[', m.index);

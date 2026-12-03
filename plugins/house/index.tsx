@@ -11,6 +11,10 @@ import { useEffect as useReactEffect, useRef, useState } from 'react';
 import type { LitePlugin, SlotHostApi } from '@sdk';
 import './panel.css';
 
+// v3 聊天室模式：会话设置面板的「聊天室」tab（chat-settings-tab 容器渲染，
+// 经宿主组件解析桥按 pluginId.component 查表；导出名须与 manifest containers 声明一致）
+export { HouseChatRoomTab } from './ChatRoomTab';
+
 /* ---------------- HTTP 薄封装 ---------------- */
 
 async function getJson<T>(url: string): Promise<T | null> {
@@ -334,12 +338,15 @@ export const housePlugin: LitePlugin = {
   manifest: {
     id: 'house',
     name: '小屋',
-    version: '0.1.0',
+    version: '0.2.0',
     capabilities: [],
     provides: [],
     events: [],
     contributes: {
       slots: [{ slot: 'panel', component: 'HousePanel', order: 47, title: '小屋' }],
+      // v3 聊天室模式：把「聊天室」tab 挂进 chat-lite 会话设置面板
+      //（chat-settings-tab 容器契约；chat-lite 发送链零改动）
+      containers: [{ container: 'chat-settings-tab', component: 'HouseChatRoomTab', tab: '聊天室', order: 50 }],
     },
   },
   setup(_a: SlotHostApi) {

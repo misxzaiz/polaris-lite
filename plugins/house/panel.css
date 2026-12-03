@@ -175,3 +175,49 @@
   font-size: 12px; padding: 7px 15px; border-radius: 99px; z-index: 30;
   animation: hs-fade .2s ease; white-space: nowrap; max-width: 92%; overflow: hidden; text-overflow: ellipsis;
 }
+
+/* ============ v3 聊天室 Tab（会话设置面板 chat-settings-tab 容器渲染） ============ */
+/* 样式隔离：全部 house- 前缀（插件 CSS 门禁：禁触宿主命名空间） */
+.house-tab { display: flex; flex-direction: column; gap: 4px; padding: 4px 0 8px; }
+.house-tab-loading, .house-tab-err, .house-tab-hint {
+  font-size: 12px; color: var(--text-dim, #888); padding: 10px 2px; line-height: 1.6;
+}
+.house-tab-err { color: var(--danger, #e8756c); }
+.house-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 9px 2px; min-height: 44px; }
+.house-row-head { align-items: flex-start; border-bottom: 1px solid var(--border, #333); }
+.house-row-txt { flex: 1; min-width: 0; }
+.house-row-txt b { display: block; font-size: 13px; color: var(--text, #eee); margin-bottom: 3px; }
+.house-row-txt small { font-size: 11px; color: var(--text-dim, #888); line-height: 1.5; display: block; }
+.house-lbl { font-size: 12px; color: var(--text-dim, #999); flex-shrink: 0; }
+.house-sub { display: block; font-size: 10px; opacity: .8; }
+.house-sec { font-size: 11px; font-weight: 600; color: var(--text-dim, #777); letter-spacing: .5px; padding: 12px 2px 4px; text-transform: uppercase; }
+.house-toggle { width: 34px; height: 20px; border-radius: 10px; border: none; background: var(--border, #3a3a3a); position: relative; cursor: pointer; flex-shrink: 0; transition: background .18s; padding: 0; }
+.house-toggle i { position: absolute; top: 2px; left: 2px; width: 16px; height: 16px; border-radius: 50%; background: #fff; transition: left .18s; }
+.house-toggle.on { background: var(--ok, #4cc38a); }
+.house-toggle.on i { left: 16px; }
+.house-input { background: var(--bg-inset, #1c1f26); border: 1px solid var(--border, #333); color: var(--text, #eee); font-size: 12px; border-radius: 8px; padding: 6px 8px; outline: none; font-family: inherit; }
+.house-input:focus { border-color: var(--accent, #e8b64c); }
+.house-model { max-width: 56%; }
+.house-persona { width: 100%; margin-top: 6px; resize: vertical; min-height: 52px; line-height: 1.5; }
+.house-member-card { background: var(--bg-inset, rgba(255,255,255,.03)); border: 1px solid var(--border, #333); border-radius: 12px; padding: 10px 12px; margin: 8px 0; }
+.house-member-top { display: flex; align-items: center; gap: 9px; }
+.house-member-info { flex: 1; min-width: 0; }
+.house-member-info b { font-size: 13px; color: var(--text, #eee); display: block; }
+.house-member-info small { font-size: 10px; color: var(--text-dim, #888); }
+.house-member-row { display: flex; align-items: center; gap: 8px; margin-top: 8px; }
+.house-member-col { flex-direction: column; align-items: stretch; }
+.house-avatar { width: 28px; height: 28px; border-radius: 50%; display: inline-flex; align-items: center; justify-content: center; font-size: 12px; font-weight: 700; color: #1a1a1a; flex-shrink: 0; background: var(--accent, #e8b64c); }
+.house-avatar.cid-jianwan { background: #5bc8f5; }
+.house-avatar.cid-guest, .house-avatar[class*='cid-c-'] { background: #b58af5; }
+.house-caps { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 9px; }
+.house-cap { font-size: 11px; border: 1px solid var(--border, #333); background: transparent; color: var(--text-dim, #999); border-radius: 14px; padding: 4px 11px; cursor: pointer; }
+.house-cap.on { border-color: var(--accent, #e8b64c); color: var(--accent, #e8b64c); }
+.house-cap-danger { border-color: var(--danger, #e8756c); color: var(--danger, #e8756c); }
+.house-invite-btn { width: 100%; border: 1px dashed var(--accent, #e8b64c); background: transparent; color: var(--accent, #e8b64c); font-size: 13px; border-radius: 10px; padding: 10px; cursor: pointer; margin-top: 4px; }
+.house-range { display: flex; align-items: center; gap: 10px; flex: 1; max-width: 62%; }
+.house-range input[type=range] { flex: 1; accent-color: var(--accent, #e8b64c); }
+.house-range b { font-size: 12px; color: var(--text, #eee); min-width: 44px; text-align: right; }
+
+/* 消息流成员徽标（v3：绑定会话里成员回复的 author 展示；chat-lite 头像位旁边消费） */
+.house-msg-author { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; font-weight: 600; margin-bottom: 3px; }
+.house-msg-author .house-avatar { width: 18px; height: 18px; font-size: 9px; }

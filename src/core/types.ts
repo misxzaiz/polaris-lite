@@ -300,6 +300,12 @@ export interface ChatMessage {
   content: string;
   createdAt: number;
   streaming?: boolean;
+  /** 成员署名（2026-12-04 聊天室模式，house 插件）：assistant 消息可选带
+   *  author/authorId 标识小屋成员身份（如见夏/见晚/客人）——由 house 服务端经
+   *  chat-store mergeMessages 写入；渲染层（MessageStream）消费显示成员徽标，
+   *  忽略时零影响（旧快照无此字段，降级为普通 assistant 气泡）。 */
+  author?: string;
+  authorId?: string;
   /** 用户消息附件元数据（回显用，2026-11-29）：发送端随乐观回显写入、服务端落档透传。
    *  thumb 为压缩缩略图 data URL（~160px JPEG，几 KB）——异机/刷新后同样可见；
    *  旧消息无此字段时 UI 降级为文件名+大小胶囊标识。 */

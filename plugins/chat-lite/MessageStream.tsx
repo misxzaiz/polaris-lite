@@ -251,6 +251,17 @@ function MessageRow({ m, sid, isLastUser, isLast, isLong, sessionStreaming, edit
         {isUser ? <UserIcon /> : <PolarisMark size={19} />}
       </div>
       <div className="chat-bubble-col">
+        {/* 聊天室成员徽标（house 插件写入的 author 字段；旧消息无此字段零渲染） */}
+        {(() => {
+          const a = (m as { author?: string; authorId?: string }).author;
+          const cid = (m as { authorId?: string }).authorId;
+          return a ? (
+            <span className={`house-msg-author${cid ? ` cid-${cid}` : ''}`}>
+              <span className="house-avatar" aria-hidden="true">{a.slice(0, 1)}</span>
+              {a}
+            </span>
+          ) : null;
+        })()}
         {isEditing && editing ? (
           <EditBox editing={editing} setEditing={setEditing} onConfirm={onConfirm} />
         ) : (

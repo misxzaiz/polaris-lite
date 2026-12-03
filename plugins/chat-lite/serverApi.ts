@@ -37,4 +37,6 @@ export const SRV = {
   tool: '/api/tool',
   /** long-memory：长期记忆（开关/条数；会话设置分区读写，同款 HTTP 口径） */
   longMemory: '/api/long-memory',
+  /** house：小屋聊天室（v3 会话绑定/成员回复路由；插件禁用 → 端点 404 → 探测失败走原链路） */
+  house: '/api/house',
 } as const;

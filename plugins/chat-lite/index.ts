@@ -472,6 +472,47 @@ export async function sendToSession(sessionId: string, text: string, attachments
   // 首条用户消息自动命名会话（title 仍是「新会话」才生效），随同一轮防抖 PUT 落盘
   ensureAutoTitle(sid, text);
 
+  // ---- 聊天室模式路由（house 插件，2026-12-04）：绑定会话的用户消息交给小屋成员回复。
+  //  探测失败/未绑定/接口异常 → 一切照旧（原链路零变化——用户硬约束：不影响现有对话）。
+  //  成员回复由 house 服务端经 chat-store mergeMessages 写回本会话（带 author 徽标），
+  //  本端经同步拉到后渲染；这里只补一个「成员输入中」占位气泡，收敛后由同步替换。
+  try {
+    const houseProbe = await fetch(`${SRV.house}/state?sid=${encodeURIComponent(sid)}`, { credentials: 'include' });
+    if (houseProbe.ok) {
+      const hs = (await houseProbe.json().catch(() => null)) as { binding?: { enabled?: boolean } } | null;
+      if (hs?.binding?.enabled) {
+        const store2 = useSessionStore.getState();
+        // 乐观占位：成员「正在输入」气泡（流式标记；同步拉到成员消息后由拉取方收敛）
+        const housePhId = 'a-house-' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+        store2.appendMessage(sid, {
+          id: housePhId, role: 'assistant', content: '', streaming: true, createdAt: Date.now(),
+        } as never);
+        void (async () => {
+          try {
+            const r = await fetch(`${SRV.house}/relay`, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              credentials: 'include',
+              body: JSON.stringify({ sessionId: sid, text }),
+            });
+            const j = (await r.json().catch(() => null)) as { ok?: boolean; triggered?: { name?: string } | null; error?: string } | null;
+            const name = j?.triggered?.name ?? '小屋成员';
+            const failText = j?.ok === false ? `（${name}没能回复：${j?.error ?? '触发失败'}）` : null;
+            // 收敛占位：成功 → 清空占位（成员消息经同步到达）；失败 → 占位变错误提示
+            const store3 = useSessionStore.getState();
+            if (failText) store3.updateMessage(sid, housePhId, { content: failText, streaming: false, endedAt: Date.now() });
+            else store3.updateMessage(sid, housePhId, { content: `（${name}正在翻小屋的门…）`, streaming: false, endedAt: Date.now() });
+            void syncPullNow(); // 立即拉同步：成员消息（chat-store 权威）尽快上屏
+          } catch {
+            const store3 = useSessionStore.getState();
+            store3.updateMessage(sid, housePhId, { content: '（小屋服务暂时不可达）', streaming: false, endedAt: Date.now() });
+          }
+        })();
+        return; // 聊天室会话不走普通 AI 回复链
+      }
+    }
+  } catch { /* house 探测失败：普通链路照旧 */ }
+
   // /name 斜杠技能展开由引擎声明的 features.slashSkills 决定：宿主侧技能体系
   // （read_skill）不存在的引擎应显式关掉该能力，原文直发让引擎自己的技能机制处理。
   // 这里不认识任何具体引擎 id。
