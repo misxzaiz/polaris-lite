@@ -89,10 +89,21 @@ export function createServerPart(options = {}) {
   }
 
   /**
-   * 活动连接表：deviceId → { res(SSE), lastSeen, pending: Map<commandId, {resolve,reject,timer}> }
+   * 活动连接表：deviceId → { res(SSE), lastSeen }
    * 设备表（consent 名册）在 readStore().devices；连接表是运行时态。
+   *
+   * SSE 之外的兜底通道（2026-12-03）：内网穿透/部分代理会吞 SSE 事件流
+   * （连接看似建立、事件永远不到达且断开不通知），手机端改为轮询兜底：
+   * - outbox：deviceId → Map<commandId, cmd>，指令先进队列再由 SSE 或轮询投递；
+   * - pollers：deviceId → lastPollAt，最近轮询过的设备视为在线（可收指令）；
+   * - pendings：deviceId → Map<commandId, {resolve,reject,timer}>，与 SSE 连接解耦，
+   *   结果可经任意通道回传（/api/phone/result）。
    */
   const conns = new Map();
+  const outbox = new Map();
+  const pollers = new Map();
+  const pendings = new Map();
+  const POLL_FRESH_MS = 20_000;
 
   function collectBody(req, limit = 256 * 1024) {
     return new Promise((r) => {
@@ -114,8 +125,24 @@ export function createServerPart(options = {}) {
     } catch { /* 连接已断，由超时逻辑回收 */ }
   }
 
-  function isOnline(conn) {
-    return !!conn && Date.now() - conn.lastSeen < ONLINE_TIMEOUT_MS;
+  function isOnline(deviceId) {
+    const conn = conns.get(deviceId);
+    if (conn && Date.now() - conn.lastSeen < ONLINE_TIMEOUT_MS) return true;
+    const polled = pollers.get(deviceId);
+    return !!polled && Date.now() - polled < POLL_FRESH_MS;
+  }
+
+  /** 指令入队（SSE 即时投递 + 轮询兜底都能拿到） */
+  function enqueueCommand(deviceId, commandId, cmd) {
+    let box = outbox.get(deviceId);
+    if (!box) { box = new Map(); outbox.set(deviceId, box); }
+    box.set(commandId, cmd);
+    if (box.size > 16) { // 防泄漏：设备长期不来取则丢弃最老的
+      const first = box.keys().next().value;
+      box.delete(first);
+    }
+    const conn = conns.get(deviceId);
+    if (conn) sseSend(conn, 'command', cmd);
   }
 
   return async function phoneGatewayApi(req, res, next) {
@@ -165,31 +192,21 @@ export function createServerPart(options = {}) {
           'X-Accel-Buffering': 'no',
         });
         audit({ op: 'sse-connect', deviceId, ua: String(req.headers['user-agent'] ?? '').slice(0, 80) });
-        const conn = { res, lastSeen: Date.now(), pending: new Map() };
-        // 同一 deviceId 重连（旧 SSE 未及时 close）：旧连接上的挂起指令按离线拒绝，
-        // 连接对象由新连接接管，避免指令打进死流。
+        const conn = { res, lastSeen: Date.now() };
+        // 同一 deviceId 重连（旧 SSE 未及时 close）：旧连接直接废弃（pending 已与
+        // 连接解耦，挂在 pendings 表上，结果经任意通道回传）。
         const stale = conns.get(deviceId);
-        if (stale) {
-          for (const [, p] of stale.pending) {
-            clearTimeout(p.timer);
-            p.reject(new Error('device replaced by new connection'));
-          }
-          stale.pending.clear();
-        }
+        if (stale) { try { stale.res.end(); } catch { /* 已断 */ } }
         conns.set(deviceId, conn);
         sseSend(conn, 'registered', { deviceId, serverTime: Date.now() });
         const ping = setInterval(() => {
           if (conns.get(deviceId) !== conn) return;
-          conn.lastSeen = Date.now() - HEARTBEAT_SSE_MS > 0 ? conn.lastSeen : conn.lastSeen; // ping 不刷新 lastSeen（客户端心跳才刷）
           sseSend(conn, 'ping', { at: Date.now() });
-          // 超时回收：连接对象移除，挂起指令全部按「设备离线」拒绝
+          // 超时回收：连接对象移除（pending 挂在 pendings 表，由各自 timer 超时）
           if (Date.now() - conn.lastSeen > ONLINE_TIMEOUT_MS) {
             conns.delete(deviceId);
-            for (const [, p] of conn.pending) {
-              clearTimeout(p.timer);
-              p.reject(new Error('device offline'));
-            }
-            conn.pending.clear();
+            clearInterval(ping);
+            try { conn.res.end(); } catch { /* 已断 */ }
           }
         }, HEARTBEAT_SSE_MS);
         req.on('close', () => {
@@ -198,13 +215,26 @@ export function createServerPart(options = {}) {
           // 重连场景下旧连接的 close 可能晚于新连接建立——别把新连接删掉
           if (conns.get(deviceId) !== conn) return;
           conns.delete(deviceId);
-          for (const [, p] of conn.pending) {
-            clearTimeout(p.timer);
-            p.reject(new Error('device disconnected'));
-          }
-          conn.pending.clear();
         });
         return; // SSE 长连接由 res 持有
+      }
+
+      // ---- 手机端：轮询兜底通道（SSE 被内网穿透/代理吞掉时的可靠替代）----
+      // GET /api/phone/poll?deviceId=xx → { deviceId, registered:true, commands:[...] }
+      // 轮询到的设备视为在线（pollers 记录时间）；返回待投递指令并从 outbox 移除。
+      if (pathname === '/api/phone/poll' && req.method === 'GET') {
+        const deviceId = new URL(req.url ?? '/', 'http://localhost').searchParams.get('deviceId') ?? '';
+        if (!DEVICE_ID_RE.test(deviceId)) return sendJson(400, { error: 'bad deviceId', code: 'BAD_REQUEST' });
+        pollers.set(deviceId, Date.now());
+        const conn = conns.get(deviceId);
+        if (conn) conn.lastSeen = Date.now();
+        const store = readStore();
+        if (store.devices[deviceId]) { store.devices[deviceId].lastSeen = Date.now(); writeStore(store); }
+        const box = outbox.get(deviceId);
+        const commands = box ? [...box.values()] : [];
+        box?.clear();
+        audit({ op: 'poll', deviceId, n: commands.length });
+        return sendJson(200, { deviceId, registered: true, serverTime: Date.now(), commands });
       }
 
       // ---- 手机端：能力上报（SSE registered 后调用；consent 过的设备才接受） ----
@@ -218,8 +248,8 @@ export function createServerPart(options = {}) {
         // 桌面端是 AI 侧转发台，不是被访问端点——拒绝登记，防抢占手机指令
         if (kind === 'desktop') return sendJson(403, { error: '桌面端不是手机端点', code: 'DESKTOP_NOT_ENDPOINT' });
         const conn = conns.get(deviceId);
-        if (!conn) return sendJson(404, { error: 'device channel not found (connect /api/phone/events first)', code: 'NO_CHANNEL' });
-        conn.lastSeen = Date.now();
+        if (conn) conn.lastSeen = Date.now();
+        pollers.set(deviceId, Date.now()); // 轮询/上报都证明设备活着
         const store = readStore();
         const known = store.devices[deviceId];
         if (!known) {
@@ -266,8 +296,8 @@ export function createServerPart(options = {}) {
         const b = JSON.parse(body || '{}');
         const deviceId = String(b.deviceId ?? '');
         const conn = conns.get(deviceId);
-        if (!conn) return sendJson(404, { error: 'no channel', code: 'NO_CHANNEL' });
-        conn.lastSeen = Date.now();
+        if (conn) conn.lastSeen = Date.now();
+        pollers.set(deviceId, Date.now());
         const store = readStore();
         if (store.devices[deviceId]) { store.devices[deviceId].lastSeen = Date.now(); writeStore(store); }
         return sendJson(200, { ok: true });
@@ -278,12 +308,13 @@ export function createServerPart(options = {}) {
         const b = JSON.parse(body || '{}');
         const deviceId = String(b.deviceId ?? '');
         const commandId = String(b.commandId ?? '');
+        pollers.set(deviceId, Date.now());
         const conn = conns.get(deviceId);
-        if (!conn) return sendJson(404, { error: 'no channel', code: 'NO_CHANNEL' });
-        conn.lastSeen = Date.now();
-        const pending = conn.pending.get(commandId);
+        if (conn) conn.lastSeen = Date.now();
+        const pend = pendings.get(deviceId);
+        const pending = pend?.get(commandId);
         if (!pending) return sendJson(404, { error: 'unknown commandId', code: 'COMMAND_NOT_FOUND' });
-        conn.pending.delete(commandId);
+        pend.delete(commandId);
         clearTimeout(pending.timer);
         const clamped = clampResult(b.data);
         audit({ op: 'result', deviceId, commandId, ok: b.ok !== false, truncated: clamped.truncated });
@@ -310,12 +341,10 @@ export function createServerPart(options = {}) {
         let target = null;
         if (b.deviceId) {
           const id = String(b.deviceId);
-          const conn = conns.get(id);
-          target = isOnline(conn) && store.devices[id]?.kind !== 'desktop' ? { id, conn } : null;
+          target = isOnline(id) && store.devices[id]?.kind !== 'desktop' ? { id } : null;
         } else {
           for (const id of consentedIds) {
-            const conn = conns.get(id);
-            if (isOnline(conn)) { target = { id, conn }; break; }
+            if (isOnline(id)) { target = { id }; break; }
           }
         }
         if (!target) {
@@ -335,13 +364,17 @@ export function createServerPart(options = {}) {
         }
 
         const commandId = randomUUID();
+        const cmd = { commandId, action, payload };
         const result = await new Promise((resolveP, rejectP) => {
           const timer = setTimeout(() => {
-            target.conn.pending.delete(commandId);
+            const pend = pendings.get(target.id);
+            pend?.delete(commandId);
             rejectP(new Error(`command timeout after ${timeoutMs}ms`));
           }, timeoutMs);
-          target.conn.pending.set(commandId, { resolve: resolveP, reject: rejectP, timer });
-          sseSend(target.conn, 'command', { commandId, action, payload });
+          let pend = pendings.get(target.id);
+          if (!pend) { pend = new Map(); pendings.set(target.id, pend); }
+          pend.set(commandId, { resolve: resolveP, reject: rejectP, timer });
+          enqueueCommand(target.id, commandId, cmd); // SSE 即时投递 + outbox 供轮询兜底
         }).catch((e) => ({ ok: false, error: e instanceof Error ? e.message : String(e), code: 'COMMAND_FAILED' }));
 
         audit({ op: 'command', deviceId: target.id, action, commandId, ok: result.ok !== false });

@@ -181,8 +181,30 @@ function startChannel(): void {
   let deviceId = getDeviceId();
   let es: EventSource | null = null;
   let reconnectTimer = 0;
+  let pollTimer = 0;
   let lastConnectAt = 0;
   let attempt = 0;
+
+  /** 执行指令并回传结果（SSE 与轮询共用） */
+  const runCommand = async (commandId: string, action: string, payload: Record<string, unknown>) => {
+    const exec = EXECUTORS[action];
+    let result: unknown;
+    if (!exec) {
+      result = { ok: false, error: `本机不支持能力：${action}` };
+    } else {
+      try {
+        result = await exec(payload ?? {});
+      } catch (e) {
+        result = { ok: false, error: e instanceof Error ? e.message : String(e) };
+      }
+    }
+    await fetch('/api/phone/result', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      credentials: 'include',
+      body: JSON.stringify({ deviceId: channelState?.deviceId ?? deviceId, commandId, ...(result as object) }),
+    }).catch(() => undefined);
+  };
 
   const scheduleReconnect = (ms: number) => {
     if (reconnectTimer) return;
@@ -192,6 +214,9 @@ function startChannel(): void {
     lastConnectAt = Date.now();
     attempt += 1;
     channelError = attempt > 1 ? `第 ${attempt} 次重试连接中…` : '';
+    // 旧轮询定时器随连接重建而废弃（pollOnce 闭包引用旧 es，重连后由新循环接管）
+    window.clearTimeout(pollTimer);
+    pollTimer = 0;
     notifyChannel();
     // 探测真实拒绝原因（SSE onerror 不给 status 码；先发一个带 cookie 的 GET 探路）。
     // 必须 8s 超时：手机 WiFi↔流量切换时挂起的 fetch 永远不返回，面板会卡死在「建立中」。
@@ -226,26 +251,37 @@ function startChannel(): void {
         const { commandId, action, payload } = JSON.parse((ev as MessageEvent).data) as {
           commandId: string; action: string; payload: Record<string, unknown>;
         };
-        void (async () => {
-          const exec = EXECUTORS[action];
-          let result: unknown;
-          if (!exec) {
-            result = { ok: false, error: `本机不支持能力：${action}` };
-          } else {
-            try {
-              result = await exec(payload ?? {});
-            } catch (e) {
-              result = { ok: false, error: e instanceof Error ? e.message : String(e) };
-            }
-          }
-          await fetch('/api/phone/result', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            credentials: 'include',
-            body: JSON.stringify({ deviceId: channelState?.deviceId, commandId, ...(result as object) }),
-          }).catch(() => undefined);
-        })();
+        void runCommand(commandId, action, payload);
       });
+      // ---- 轮询兜底：SSE 事件被内网穿透/代理吞掉时，轮询是唯一可靠通道 ----
+      // 默认先轮询（保底可用）；SSE registered 到达（证明事件流通了）才停轮询，
+      // 之后若 SSE 15s 静默则恢复轮询。双通道并行，指令不丢（outbox 幂等投递）。
+      const stopPolling = () => { window.clearTimeout(pollTimer); pollTimer = 0; };
+      const restartPolling = () => {
+        if (pollTimer) return;
+        pollTimer = window.setTimeout(pollOnce, 200);
+      };
+      es.addEventListener('registered', () => { stopPolling(); window.clearTimeout(silenceTimer); });
+      const silenceTimer = window.setTimeout(restartPolling, 15_000);
+      const pollOnce = async () => {
+        try {
+          const r = await fetch(`/api/phone/poll?deviceId=${encodeURIComponent(deviceId)}`, {
+            credentials: 'include', cache: 'no-store', signal: AbortSignal.timeout(9_000),
+          });
+          if (r.ok) {
+            if (!channelState?.deviceId) {
+              channelState = { deviceId, consented: false, online: true };
+              notifyChannel();
+              void register(deviceId);
+            }
+            const j = (await r.json().catch(() => null)) as { commands?: { commandId: string; action: string; payload: Record<string, unknown> }[] } | null;
+            for (const c of j?.commands ?? []) void runCommand(c.commandId, c.action, c.payload);
+          }
+        } catch { /* 轮询失败：下轮再试 */ }
+        if (pollTimer !== 0) return; // SSE 恢复接管了
+        pollTimer = window.setTimeout(pollOnce, 5_000);
+      };
+      void restartPolling();
       es.addEventListener('ping', () => {
         // 服务端 ping 到达即通道活着；显式心跳让服务端记录 lastSeen
         if (!channelState?.deviceId) return;
