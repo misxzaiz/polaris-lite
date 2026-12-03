@@ -253,10 +253,13 @@ export function createServerPart(options = {}) {
     return { status: resp.status, ok: resp.ok, json };
   }
 
-  /** 挑选回复角色：@指定优先，否则活跃住户随机；静音时段/预算闸不通过返回 null */
-  function pickCharacter(mentionId) {
+  /** 挑选回复角色：@指定优先，否则活跃住户随机。source='user' 时（房东发言/@）跳过静音与手动安静判定，预算闸仍生效 */
+  function pickCharacter(mentionId, source) {
     const rules = loadRules();
-    if (inQuietHours(rules)) return { blocked: 'quiet-hours' };
+    const manualQuiet = Number(store.get('quietUntil', 0) || 0) > Date.now();
+    const fromUser = source === 'user';
+    if (inQuietHours(rules) && !fromUser) return { blocked: 'quiet-hours' };
+    if (manualQuiet && !fromUser) return { blocked: 'quiet' };
     const usage = dailyUsage();
     if (rules.dailyLimit > 0 && usage.count >= rules.dailyLimit) return { blocked: 'daily-limit' };
     const chars = loadCharacters().filter((c) => c.active !== false);
@@ -331,7 +334,6 @@ export function createServerPart(options = {}) {
           const text = String(args?.text ?? '').trim();
           if (!text || text.length > MAX_EVENT_TEXT) return { ok: false, stdout: '', stderr: `text 需 1-${MAX_EVENT_TEXT} 字` };
           const rules = loadRules();
-          if (inQuietHours(rules)) return { ok: false, stdout: '', stderr: '小屋静音时段，发言被拦截' };
           const usage = dailyUsage();
           if (rules.dailyLimit > 0 && usage.count >= rules.dailyLimit) return { ok: false, stdout: '', stderr: `已达每日发言上限 ${rules.dailyLimit} 条` };
           // 角色身份：sessionId 形如 house-<characterId>，host 里拿不到会话 id 时按「见夏」兜底（AI 侧 prompt 已声明身份）
@@ -413,7 +415,7 @@ export function createServerPart(options = {}) {
         const stream = loadStream();
         const cursor = Number(store.get(`${KEY_CURSOR}:${session.user ?? 'owner'}`, 0)) || 0;
         const rules = loadRules();
-        const quietUntil = Number(store.get('quietUntil', 0)) || 0;
+        const quietUntil = Number(store.get('quietUntil', 0) || 0);
         return send(200, {
           stream: since > 0 ? stream.filter((m) => m.at > since) : stream.slice(-100),
           characters: loadCharacters(),
@@ -448,15 +450,10 @@ export function createServerPart(options = {}) {
           trigger: 'user.say',
         });
 
-        const pick = pickCharacter(mention);
+        const pick = pickCharacter(mention, 'user');
         if (pick.blocked) {
           audit({ op: 'say', blocked: pick.blocked });
           return send(200, { ok: true, item, triggered: null, blocked: pick.blocked });
-        }
-
-        const quietUntil = Number(store.get('quietUntil', 0)) || 0;
-        if (quietUntil > Date.now()) {
-          return send(200, { ok: true, item, triggered: null, blocked: 'quiet' });
         }
 
         // 异步触发（不阻塞 HTTP 响应；面板轮询 state 拉新消息）
