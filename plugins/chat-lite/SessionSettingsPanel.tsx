@@ -1031,8 +1031,13 @@ export function SessionSettingsPanel(props: SessionSettingsPanelProps) {
                   <button
                     key={p.id}
                     className={`chat-model-row ${providerId === p.id ? 'sel' : ''}`}
-                    onClick={() => onSetSessionModel(p.id, undefined)}
-                    title="只切供应商：模型用该供应商的默认（activeModel）"
+                    onClick={() => {
+                      onSetSessionModel(p.id, undefined);
+                      // 2026-12-03 需求：选供应商后自动带出该供应商的模型列表，
+                      // 不用再手动点「模型」chip 做第二次选择。
+                      setModelPop('model');
+                    }}
+                    title="选供应商后自动列出该供应商的模型（模型用供应商默认 activeModel 打底）"
                   >
                     <span className="chat-model-name">{p.name || p.id}</span>
                     <span className="chat-model-meta">{p.activeModel || p.models[0]?.id || ''}</span>

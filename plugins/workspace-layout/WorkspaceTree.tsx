@@ -55,6 +55,21 @@ function useNarrow(): boolean {
   return useSyncExternalStore(subscribeNarrow, getIsNarrow, () => false);
 }
 
+// ---- 面板全屏偏好（2026-12-03 需求：小屏展开右栏时记录全屏状态）----
+// 存 localStorage：用户主动全屏后，下次小屏展开抽屉自动回到全屏。
+// 关闭抽屉不写盘（只视觉退出），保留记录；再展开恢复。
+const PANEL_FS_KEY = 'plite.workspace.panelFs';
+function readPanelFs(): boolean {
+  if (typeof window === 'undefined') return false;
+  return window.localStorage.getItem(PANEL_FS_KEY) === '1';
+}
+function writePanelFs(v: boolean): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(PANEL_FS_KEY, v ? '1' : '0');
+  } catch { /* 隐私模式等写入失败：静默，不影响会话内状态 */ }
+}
+
 // ============================================================================
 // 尺寸 → 样式
 // ============================================================================
@@ -190,7 +205,20 @@ function AnchorView({ node }: { node: AnchorNode }) {
   const isPanel = node.anchor === 'panel';
   // 整栏全屏（2026-12-01）：仅 panel 分支可用。全屏时 .shell-panel 加 .fs 类，
   // 由 layout.css 让它覆盖整个视口（fixed/inset:0），Esc 或工具条还原按钮退出。
+  // 2026-12-03 需求：小屏下右侧边栏展开时「记录是否是全屏状态」——把用户主动
+  // 设置的全屏偏好持久化到 localStorage，下次展开抽屉自动恢复；关闭抽屉只做
+  // 视觉退出（否则 .fs 的 fixed/inset:0 会让面板在抽屉已收起时仍盖满全屏），
+  // 记录保留，重新展开即回到上次全屏态。
   const [fs, setFs] = useState(false);
+
+  const open = (isSidebar && drawer === 'sidebar') || (isPanel && drawer === 'panel');
+
+  // 展开时恢复记录的全屏偏好；收起时视觉退出全屏（保留记录）
+  useEffect(() => {
+    if (!isPanel) return;
+    if (open) setFs(readPanelFs());
+    else setFs(false);
+  }, [open, isPanel]);
 
   // 全屏态：Esc 退出（与宿主抽屉 Esc 关闭、插件浮层 Esc 同范式）
   useEffect(() => {
@@ -202,7 +230,6 @@ function AnchorView({ node }: { node: AnchorNode }) {
     return () => window.removeEventListener('keydown', onKey);
   }, [fs]);
 
-  const open = (isSidebar && drawer === 'sidebar') || (isPanel && drawer === 'panel');
   const className = isSidebar
     ? `shell-sidebar ${open ? 'open' : ''}`
     : isPanel
@@ -300,7 +327,7 @@ function AnchorView({ node }: { node: AnchorNode }) {
                 className="shell-drawer-close"
                 aria-label="全屏能力面板"
                 title="全屏"
-                onClick={() => setFs(true)}
+                onClick={() => { setFs(true); writePanelFs(true); }}
               >
                 <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
                   <path d="M4 9V5a1 1 0 0 1 1-1h4M20 9V5a1 1 0 0 0-1-1h-4M4 15v4a1 1 0 0 0 1 1h4M20 15v4a1 1 0 0 1-1 1h-4"
@@ -313,7 +340,7 @@ function AnchorView({ node }: { node: AnchorNode }) {
                 className="shell-drawer-close"
                 aria-label="退出全屏能力面板"
                 title="还原"
-                onClick={() => setFs(false)}
+                onClick={() => { setFs(false); writePanelFs(false); }}
               >
                 <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
                   <path d="M9 4v4a1 1 0 0 1-1 1H4M15 4v4a1 1 0 0 0 1 1h4M9 20v-4a1 1 0 0 0-1-1H4M15 20v-4a1 1 0 0 1 1-1h4"
