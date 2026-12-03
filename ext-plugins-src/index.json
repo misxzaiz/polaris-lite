@@ -11,9 +11,9 @@
     {
       "id": "plite-guide",
       "name": "使用说明",
-      "version": "0.1.3",
-      "description": "polaris-lite 规范与使用说明：面板分节浏览 + AI 技能 + MCP 检索工具",
-      "sha256": "180151200f861efbde6ac5974cfcc6c0e05c93008b81e1cedb7d5e49daa981c8"
+      "version": "0.2.0",
+      "description": "polaris-lite 规范与使用说明：面板分节浏览 + AI 技能 + MCP 检索工具。v0.2.0：新增插件开发实战三篇（快速上手/打包上架/调试日志），修正 9825 下线/9826 唯一发布实例/上游策略/测试纪律",
+      "sha256": "6c391709e93a6122a173955a13b32b09cbc4cf66db48a494412439792fe568e7"
     },
     {
       "id": "article-sources",

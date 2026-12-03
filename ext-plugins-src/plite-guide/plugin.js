@@ -1,4 +1,4 @@
-import x, { useState as d, useMemo as w } from "react";
+import k, { useState as d, useMemo as S } from "react";
 var b = { exports: {} }, c = {};
 /**
  * @license React
@@ -9,20 +9,20 @@ var b = { exports: {} }, c = {};
  * This source code is licensed under the MIT license found in the
  * LICENSE file in the root directory of this source tree.
  */
-var I = x, S = Symbol.for("react.element"), P = Symbol.for("react.fragment"), C = Object.prototype.hasOwnProperty, _ = I.__SECRET_INTERNALS_DO_NOT_USE_OR_YOU_WILL_BE_FIRED.ReactCurrentOwner, N = { key: !0, ref: !0, __self: !0, __source: !0 };
-function j(n, i, a) {
-  var r, l = {}, o = null, p = null;
+var w = k, I = Symbol.for("react.element"), P = Symbol.for("react.fragment"), C = Object.prototype.hasOwnProperty, _ = w.__SECRET_INTERNALS_DO_NOT_USE_OR_YOU_WILL_BE_FIRED.ReactCurrentOwner, N = { key: !0, ref: !0, __self: !0, __source: !0 };
+function f(r, i, a) {
+  var n, l = {}, o = null, p = null;
   a !== void 0 && (o = "" + a), i.key !== void 0 && (o = "" + i.key), i.ref !== void 0 && (p = i.ref);
-  for (r in i) C.call(i, r) && !N.hasOwnProperty(r) && (l[r] = i[r]);
-  if (n && n.defaultProps) for (r in i = n.defaultProps, i) l[r] === void 0 && (l[r] = i[r]);
-  return { $$typeof: S, type: n, key: o, ref: p, props: l, _owner: _.current };
+  for (n in i) C.call(i, n) && !N.hasOwnProperty(n) && (l[n] = i[n]);
+  if (r && r.defaultProps) for (n in i = r.defaultProps, i) l[n] === void 0 && (l[n] = i[n]);
+  return { $$typeof: I, type: r, key: o, ref: p, props: l, _owner: _.current };
 }
 c.Fragment = P;
-c.jsx = j;
-c.jsxs = j;
+c.jsx = f;
+c.jsxs = f;
 b.exports = c;
 var e = b.exports;
-const f = "0.1.3", u = [
+const j = "0.2.0", u = [
   {
     id: "overview-what",
     section: "overview",
@@ -45,12 +45,16 @@ const f = "0.1.3", u = [
     id: "overview-instances",
     section: "ops",
     title: "实例与发版纪律",
-    summary: "5000=开发，9825=生产，9826=钉住分析实例；判断环境只看端口。",
+    summary: "5000=开发，9826=唯一发布实例（9825 已下线）；判断环境只看端口。",
     body: [
       "· 5000 开发环境：npm run dev:standalone 启动；数据目录 .polaris-lite-dev/。开发调试一律用它。",
-      "· 9825 生产环境：npm run build && npm start；数据目录 .polaris-lite/。生产只读观察，禁止把测试数据写进去。",
-      "· 9826 分析实例：代码在独立 clone polaris-lite-9826，数据目录 .polaris-lite-pm2/，PM2 托管；升级走 npm run deploy:9826。",
-      "· 发版：一律 npm run release（自动 commit→push→deploy:9826→build+restart 9825→三处一致性终检）。禁止手工拼 deploy/build/restart 组合，会出现版本漂移。",
+      "· 9826 唯一发布实例：代码在独立 clone polaris-lite-9826，数据目录 .polaris-lite-pm2/，PM2 托管；升级走 npm run deploy:9826。",
+      "· 9825 已于 2026-11-30 正式下线：pm2 进程已删、dump 已存，永不发布永不重启。若发现 polaris-lite-9825 进程",
+      "  存在属异常拉起，处置：pm2 delete polaris-lite-9825 && pm2 save。",
+      "· 发版：一律 npm run release（自动 commit→push→deploy:9826→三处一致性终检）。禁止手工拼 deploy/build/restart 组合，",
+      "  会出现版本漂移。发版前先 npm run release -- --dry 看状态。",
+      "· 上游策略（2026-11-22 起）：默认不限制——dev/生产均允许任意 http/https 主机（含 localhost/局域网/私网）。",
+      "  要恢复旧防线（https-only + 白名单 + 私网拦截）设 PLITE_UPSTREAM_STRICT=1 重启对应进程。",
       "· 运行态数据目录（.polaris-lite*）不入库；其中的敏感配置不属于插件说明范畴。"
     ].join(`
 `)
@@ -262,12 +266,17 @@ const f = "0.1.3", u = [
       "常用命令：",
       "  npm run dev:standalone        # 开发环境（5000，.polaris-lite-dev/）",
       "  npm run typecheck             # tsc 主工程 + 插件工程",
-      "  npm test                      # 全量 node:test（含 server-boundary/arch 等边界守卫）",
+      "  npm run test:file -- tests/<f>.mjs   # 定向单文件（秒级）",
+      "  npm run test:fast             # 快子集（≈20 秒）",
+      "  npm test                      # 全量 node:test（≈3 分钟，只在收尾/发版前跑一次）",
       "  npm run build:plugins         # 构建全部内置插件 + registry.json",
       "  npm run check:plugins         # 只跑静态一致性校验（CI 快速门禁）",
       "  npm run build                 # typecheck + check:plugins + vite build + sw manifest + sync-dist",
-      "  npm run release               # 一键发版（commit→push→deploy:9826→build+restart 9825→终检）",
-      "  npm run deploy:9826 / status:9826   # 分析实例发布/查看落后",
+      "  npm run release [-- --dry]    # 一键发版（commit→push→deploy:9826→终检）；--dry 先看状态",
+      "  npm run deploy:9826 / status:9826   # 发布实例升级/查看落后",
+      "",
+      "测试纪律（2026-11-30 定）：日常验证先定向子集（test:file / test:fast），全量 npm test 只在收尾/",
+      "发版前跑一次；命令执行过久时先找更快替代方案，不干等或原样重试。",
       "",
       "插件约束的门禁落点：manifest-views.mjs（viewType/槽位校验）、build-plugins.mjs（fail-fast 清单校验）、",
       "lintPluginCss（样式越界）、server-boundary.test.mjs（核心零业务）、arch.test.mjs（依赖方向）。",
@@ -293,8 +302,115 @@ const f = "0.1.3", u = [
       "验证点：技能出现在 /api/skills/list；mcp servers 状态 connected 且 1 个工具；hooks-audit.log 有执行记录且 exit 0。"
     ].join(`
 `)
+  },
+  {
+    id: "dev-quickstart",
+    section: "dev",
+    title: "开发实战：从零写一个插件",
+    summary: "五步走：建目录→写组件+manifest→登记→构建→验证；含最小可跑模板。",
+    body: [
+      "目标：写一个带面板的插件。五步：",
+      "",
+      "① 建目录 plugins/<id>/，写 index.tsx（组件 + manifest + setup）最小模板：",
+      "  import { useState } from 'react';",
+      "  import type { LitePlugin, SlotHostApi } from '@sdk';",
+      "  import './style.css';   // 可选；选择器以插件前缀为根",
+      "  function MyPanel() { return <div className='my-plugin-panel'>hello</div>; }",
+      "  export default {",
+      "    manifest: {",
+      "      id: 'my-plugin', name: '我的插件', version: '0.1.0',",
+      "      capabilities: [],               // 用到什么能力声明什么",
+      "      contributes: { slots: [{ slot: 'panel', component: 'MyPanel', order: 50, title: '我的' }] },",
+      "    },",
+      "    setup(hostApi) { /* 装配钩子：注册能力在这里，仅 setup 内可用 api.registerCapability */ },",
+      "  } as LitePlugin;",
+      "",
+      "② 登记：plugins/plugin-list.mjs 加一行 { id, config, dist, order }（order 只决定书写顺序）；",
+      "   有 server 半边再在 plugins/server-registry.mjs 加一行。",
+      "",
+      "③ 构建：npm run build:plugins。改 TS/CSS 后都要重跑（dev 模式不自动构建插件）。",
+      "",
+      "④ 验证：npm run dev:standalone 起开发环境（127.0.0.1:5000，账号 root/1234），",
+      "   刷新页面 → 侧栏 tab 里出现「我的」面板。改组件 → 重跑 build:plugins → 刷新即生效。",
+      "",
+      "⑤ 门禁：npm run typecheck && npm run check:plugins 过了才算完。",
+      "",
+      "常见报错对照：",
+      "  构建 fail-fast → 清单没登记 / dist 缺产物；先查 build-plugins.mjs 是否加了你的 id。",
+      "  面板空白 → 组件没在入口真实导出（default 导出的是 plugin 对象，slots.component 名要在",
+      "  bundle 里能找到）；CSS 被 lintPluginCss 拒 → 看样式规则（禁 :root/position:fixed 等）。",
+      "  运行时 dispatch 被拒 → manifest 没声明该 capability，或 grants.json 未登记。",
+      "  暗色主题炸 → 颜色写死了；一律消费宿主令牌（--bg/--text/--accent/--border-rgb）。",
+      "  手机端布局错 → 核心是移动端优先，面板须窄屏可用（媒体查询适配，别只做桌面布局）。"
+    ].join(`
+`)
+  },
+  {
+    id: "dev-package",
+    section: "dev",
+    title: "打包上架：发布到商城",
+    summary: "vite lib 构建 plugin.js → sha256 → index.json 登记 → dir/http 源可装。",
+    body: [
+      "外部插件发布链（参考 ext-plugins-src/extquad 与 plite-guide）：",
+      "",
+      "① 源码目录（建议放 ext-plugins-src/<id>/）：index.tsx（组件+manifest）、",
+      "   knowledge.ts 等源码、vite.config.ts（lib 模式：entry=index.tsx、fileName=plugin.js、",
+      "   external: [react, react-dom, react-dom/client]、alias @sdk → 仓库 plugins/sdk）。",
+      "",
+      "② 构建：npx vite build --config ext-plugins-src/<id>/vite.config.ts，",
+      "   把 dist/plugin.js 复制到包根（安装器只认包根三件：plugin.js / plugin.json / style.css）。",
+      "",
+      "③ plugin.json（manifest 子集）：{ id, name, version, description?, contributes: { slots } }。",
+      "   id 规则 ^[a-z0-9][a-z0-9._-]*$，不得与内置插件撞名。",
+      "",
+      "④ 清单登记：ext-plugins-src/index.json 的 plugins[] 加 { id, name, version, description,",
+      "   sha256 }。sha256 = plugin.js 的 64 位十六进制指纹（sha256sum 或 node:crypto 算）。",
+      "",
+      "⑤ 可选三通道：随包 SKILL.md（面板按钮经 /api/files-write/exec 写入工作区）、",
+      "   mcp-server.mjs（面板调 POST /api/mcp/servers 登记）、hooks 片段（写 .claude/settings.json）。",
+      "   注意：安装器只复制三件套，附属脚本走 dir 源全目录或 http 可访问路径。",
+      "",
+      "⑥ 安装端：商城 dir 源（ref=本地 ext-plugins-src）或 http 源（ref=index.json 的 URL）。",
+      "   装到别的电脑 = http 源（jsdelivr/raw.githubusercontent 直链）。安装 = 校验 sha256 →",
+      "   落 <dataDir>/plugins/<id>/ → registry 双写 → 刷新页面。",
+      "",
+      "已知边界：npm run build 重新生成 registry.json 后外部插件条目会丢（发版后需重装）；",
+      "外部插件无 server 半边（动态挂载列 P3）。"
+    ].join(`
+`)
+  },
+  {
+    id: "dev-debug",
+    section: "dev",
+    title: "调试方法与日志",
+    summary: "dev 定向验证优先；审计日志在数据目录；面板/CSS/权限三类问题排查路径。",
+    body: [
+      "环境：一律用开发环境 127.0.0.1:5000（npm run dev:standalone，数据目录 .polaris-lite-dev/，",
+      "root/1234）。造数据/试脚本都指向 5000，别碰发布实例。",
+      "",
+      "改代码循环：改 TS/CSS → npm run build:plugins（插件不热更，dev 也要重构建）→ 刷新页面。",
+      "改 server 半边（server.mjs）→ 需重启 dev 实例才生效。",
+      "",
+      "测试：先定向——npm run test:file -- tests/<文件>.mjs（秒级）；npm run test:fast（≈20 秒）；",
+      "全量 npm test（≈3 分钟）只在收尾/发版前跑。",
+      "",
+      "日志（.polaris-lite-dev/ 下）：",
+      "  agent-runner-audit.log   # AI 工具执行审计（谁调了什么/结果）",
+      "  mcp-servers.json         # MCP 登记表（enabled/命令）",
+      "  hooks-audit.log          # 钩子执行记录（exit code）",
+      "  tool-exec-audit.log     # 工具面执行审计",
+      "  fs-audit.log / files-write-audit.log   # 文件读写审计",
+      "",
+      "浏览器侧：F12 Console 看 cap 总线拒绝原因（权限拒绝会带 denied 明细）；",
+      "fetch /api/cap 的响应体里有网关裁决详情（鉴权/限制级）。",
+      "",
+      "面板排查三板斧：① registry.json 里有没有你的条目（module=/plugins/<id>/dist）；",
+      "② F12 Network 看 plugin.js 是否 200（404=没构建/没登记）；③ Console 报错是否在 setup 内",
+      "（registerCapability 只能在 setup 里调）。"
+    ].join(`
+`)
   }
-], A = [
+], T = [
   { key: "all", label: "全部" },
   { key: "overview", label: "概览" },
   { key: "architecture", label: "架构" },
@@ -303,11 +419,12 @@ const f = "0.1.3", u = [
   { key: "server", label: "服务端" },
   { key: "ai", label: "AI" },
   { key: "market", label: "商城" },
-  { key: "ops", label: "运维" }
-], O = ".claude/skills/plite-guide/SKILL.md", L = [
+  { key: "ops", label: "运维" },
+  { key: "dev", label: "开发" }
+], L = ".claude/skills/plite-guide/SKILL.md", A = [
   "---",
   "name: plite-guide",
-  "description: polaris-lite 规范与使用说明知识库：架构/插件契约/UI 布局/服务端网关/AI 引擎/商城与外部插件/运维命令。回答 polaris-lite 本项目相关问题前先查这里。",
+  "description: polaris-lite 规范与使用说明知识库：架构/插件契约/UI 布局/服务端网关/AI 引擎/商城与外部插件/运维命令/插件开发实战。回答 polaris-lite 本项目相关问题前先查这里。",
   "---",
   "",
   "# plite-guide：polaris-lite 项目知识库",
@@ -318,7 +435,8 @@ const f = "0.1.3", u = [
   "2. 面板里也能人工浏览同一份知识库（plite-guide 面板）；",
   "3. 覆盖主题：核心零业务边界、插件双入口、cap 总线与信任模型、槽位/视图/容器、",
   "   工作区布局树、服务端网关 /api/cap、AI 引擎契约、商城三类源与四通道（面板/Skill/MCP/Hook）、",
-  "   端口与环境纪律（5000 dev / 9825 生产 / 9826 分析）、构建与发版命令。",
+  "   端口与环境纪律（5000 dev / 9826 唯一发布 / 9825 已下线）、构建与发版命令、",
+  "   插件开发实战（dev-quickstart 最小模板 / dev-package 打包上架 / dev-debug 调试日志）。",
   "",
   "权威源文件：docs/plugin-contract.md、docs/server-gateway-contract.md、docs/ai-engine-contract.md、",
   "docs/baseline.md、docs/brief.md、README.md。知识库与其冲突时以源文件与代码门禁为准。",
@@ -326,18 +444,18 @@ const f = "0.1.3", u = [
 ].join(`
 `);
 function E() {
-  var v;
-  const [n, i] = d("all"), [a, r] = d(""), [l, o] = d(((v = u[0]) == null ? void 0 : v.id) ?? null), [p, m] = d("idle"), [g, y] = d(!1), h = w(() => {
+  var h;
+  const [r, i] = d("all"), [a, n] = d(""), [l, o] = d(((h = u[0]) == null ? void 0 : h.id) ?? null), [p, m] = d("idle"), [g, y] = d(!1), v = S(() => {
     const s = a.trim().toLowerCase();
-    return u.filter((t) => n === "all" || t.section === n ? s ? `${t.id} ${t.title} ${t.summary} ${t.body}`.toLowerCase().includes(s) : !0 : !1);
-  }, [n, a]), k = async () => {
+    return u.filter((t) => r === "all" || t.section === r ? s ? `${t.id} ${t.title} ${t.summary} ${t.body}`.toLowerCase().includes(s) : !0 : !1);
+  }, [r, a]), x = async () => {
     y(!0);
     try {
       const s = await fetch("/api/files-write/exec", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         credentials: "include",
-        body: JSON.stringify({ action: "write", path: O, content: L, sessionId: "plite-guide-panel" })
+        body: JSON.stringify({ action: "write", path: L, content: A, sessionId: "plite-guide-panel" })
       }), t = await s.json().catch(() => null);
       m(s.ok && (t != null && t.ok) ? "ok" : "fail");
     } catch {
@@ -350,18 +468,18 @@ function E() {
       /* @__PURE__ */ e.jsx("h3", { children: "polaris-lite 使用说明" }),
       /* @__PURE__ */ e.jsxs("p", { children: [
         "规范知识库 v",
-        f,
+        j,
         " · ",
         u.length,
         " 篇 · 面板/AI 双通道"
       ] })
     ] }),
     /* @__PURE__ */ e.jsxs("div", { className: "pg-toolbar", children: [
-      /* @__PURE__ */ e.jsx("div", { className: "pg-tabs", children: A.map((s) => /* @__PURE__ */ e.jsx(
+      /* @__PURE__ */ e.jsx("div", { className: "pg-tabs", children: T.map((s) => /* @__PURE__ */ e.jsx(
         "button",
         {
           type: "button",
-          className: `pg-tab ${n === s.key ? "active" : ""}`,
+          className: `pg-tab ${r === s.key ? "active" : ""}`,
           onClick: () => i(s.key),
           children: s.label
         },
@@ -373,13 +491,13 @@ function E() {
           className: "pg-search",
           placeholder: "搜索规范…（如 sha256、槽位、http 源）",
           value: a,
-          onChange: (s) => r(s.target.value)
+          onChange: (s) => n(s.target.value)
         }
       )
     ] }),
     /* @__PURE__ */ e.jsxs("div", { className: "pg-list", children: [
-      h.length === 0 && /* @__PURE__ */ e.jsx("div", { className: "pg-empty", children: "没有匹配的条目" }),
-      h.map((s) => {
+      v.length === 0 && /* @__PURE__ */ e.jsx("div", { className: "pg-empty", children: "没有匹配的条目" }),
+      v.map((s) => {
         const t = l === s.id;
         return /* @__PURE__ */ e.jsxs("div", { className: `pg-item ${t ? "open" : ""}`, children: [
           /* @__PURE__ */ e.jsxs("button", { type: "button", className: "pg-item-head", onClick: () => o(t ? null : s.id), children: [
@@ -394,7 +512,7 @@ function E() {
     /* @__PURE__ */ e.jsxs("div", { className: "pg-foot", children: [
       /* @__PURE__ */ e.jsxs("div", { className: "pg-skill", children: [
         /* @__PURE__ */ e.jsx("span", { children: "AI 通道：把本知识库写成工作区技能（.claude/skills/plite-guide/SKILL.md）， 下轮对话 AI 即可引用；也可用随包 MCP 工具 guide_search / guide_get 直接检索。" }),
-        /* @__PURE__ */ e.jsx("button", { type: "button", disabled: g, onClick: k, children: g ? "写入中…" : p === "ok" ? "已写入 ✓" : "写入 AI 技能" })
+        /* @__PURE__ */ e.jsx("button", { type: "button", disabled: g, onClick: x, children: g ? "写入中…" : p === "ok" ? "已写入 ✓" : "写入 AI 技能" })
       ] }),
       p === "fail" && /* @__PURE__ */ e.jsx("div", { className: "pg-error", children: "技能写入失败：检查 files-write 写面是否可用。" })
     ] })
@@ -404,13 +522,13 @@ const q = {
   manifest: {
     id: "plite-guide",
     name: "使用说明",
-    version: f,
+    version: j,
     capabilities: [],
     contributes: {
       slots: [{ slot: "panel", component: "GuidePanel", order: 41, title: "使用说明" }]
     }
   },
-  setup(n) {
+  setup(r) {
   }
 };
 export {

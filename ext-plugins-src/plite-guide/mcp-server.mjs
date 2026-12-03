@@ -22,8 +22,8 @@ const DOCS = [
     "id": "overview-instances",
     "section": "ops",
     "title": "实例与发版纪律",
-    "summary": "5000=开发，9825=生产，9826=钉住分析实例；判断环境只看端口。",
-    "body": "· 5000 开发环境：npm run dev:standalone 启动；数据目录 .polaris-lite-dev/。开发调试一律用它。\n· 9825 生产环境：npm run build && npm start；数据目录 .polaris-lite/。生产只读观察，禁止把测试数据写进去。\n· 9826 分析实例：代码在独立 clone polaris-lite-9826，数据目录 .polaris-lite-pm2/，PM2 托管；升级走 npm run deploy:9826。\n· 发版：一律 npm run release（自动 commit→push→deploy:9826→build+restart 9825→三处一致性终检）。禁止手工拼 deploy/build/restart 组合，会出现版本漂移。\n· 运行态数据目录（.polaris-lite*）不入库；其中的敏感配置不属于插件说明范畴。"
+    "summary": "5000=开发，9826=唯一发布实例（9825 已下线）；判断环境只看端口。",
+    "body": "· 5000 开发环境：npm run dev:standalone 启动；数据目录 .polaris-lite-dev/。开发调试一律用它。\n· 9826 唯一发布实例：代码在独立 clone polaris-lite-9826，数据目录 .polaris-lite-pm2/，PM2 托管；升级走 npm run deploy:9826。\n· 9825 已于 2026-11-30 正式下线：pm2 进程已删、dump 已存，永不发布永不重启。若发现 polaris-lite-9825 进程存在属异常拉起，处置：pm2 delete polaris-lite-9825 && pm2 save。\n· 发版：一律 npm run release（自动 commit→push→deploy:9826→三处一致性终检）。禁止手工拼 deploy/build/restart 组合，会出现版本漂移。发版前先 npm run release -- --dry 看状态。\n· 上游策略（2026-11-22 起）：默认不限制——dev/生产均允许任意 http/https 主机（含 localhost/局域网/私网）。要恢复旧防线（https-only + 白名单 + 私网拦截）设 PLITE_UPSTREAM_STRICT=1 重启对应进程。\n· 运行态数据目录（.polaris-lite*）不入库；其中的敏感配置不属于插件说明范畴。"
   },
   {
     "id": "arch-dual-entry",
@@ -93,7 +93,7 @@ const DOCS = [
     "section": "ops",
     "title": "构建 / 测试 / 常用命令",
     "summary": "typecheck → test → build:plugins；dev:standalone 起开发环境。",
-    "body": "常用命令：\n  npm run dev:standalone        # 开发环境（5000，.polaris-lite-dev/）\n  npm run typecheck             # tsc 主工程 + 插件工程\n  npm test                      # 全量 node:test（含 server-boundary/arch 等边界守卫）\n  npm run build:plugins         # 构建全部内置插件 + registry.json\n  npm run check:plugins         # 只跑静态一致性校验（CI 快速门禁）\n  npm run build                 # typecheck + check:plugins + vite build + sw manifest + sync-dist\n  npm run release               # 一键发版（commit→push→deploy:9826→build+restart 9825→终检）\n  npm run deploy:9826 / status:9826   # 分析实例发布/查看落后\n\n插件约束的门禁落点：manifest-views.mjs（viewType/槽位校验）、build-plugins.mjs（fail-fast 清单校验）、\nlintPluginCss（样式越界）、server-boundary.test.mjs（核心零业务）、arch.test.mjs（依赖方向）。\n改契约 = 同步改门禁 + 守卫测试 + docs/plugin-contract.md 三处；不一致时以代码门禁为准。"
+    "body": "常用命令：\n  npm run dev:standalone        # 开发环境（5000，.polaris-lite-dev/）\n  npm run typecheck             # tsc 主工程 + 插件工程\n  npm run test:file -- tests/<f>.mjs   # 定向单文件（秒级）\n  npm run test:fast             # 快子集（≈20 秒）\n  npm test                      # 全量 node:test（≈3 分钟，只在收尾/发版前跑一次）\n  npm run build:plugins         # 构建全部内置插件 + registry.json\n  npm run check:plugins         # 只跑静态一致性校验（CI 快速门禁）\n  npm run build                 # typecheck + check:plugins + vite build + sw manifest + sync-dist\n  npm run release [-- --dry]    # 一键发版（commit→push→deploy:9826→终检）；--dry 先看状态\n  npm run deploy:9826 / status:9826   # 发布实例升级/查看落后\n\n测试纪律（2026-11-30 定）：日常验证先定向子集（test:file / test:fast），全量 npm test 只在收尾/发版前跑一次；命令执行过久时先找更快替代方案，不干等或原样重试。\n\n插件约束的门禁落点：manifest-views.mjs（viewType/槽位校验）、build-plugins.mjs（fail-fast 清单校验）、\nlintPluginCss（样式越界）、server-boundary.test.mjs（核心零业务）、arch.test.mjs（依赖方向）。\n改契约 = 同步改门禁 + 守卫测试 + docs/plugin-contract.md 三处；不一致时以代码门禁为准。"
   },
   {
     "id": "ops-extquad",
@@ -101,6 +101,27 @@ const DOCS = [
     "title": "extquad 示例：外部插件全链路",
     "summary": "ext-plugins-src/extquad 是面板+Skill+MCP+Hook 四合一的最小可跑样例。",
     "body": "目录：ext-plugins-src/index.json（清单，含 sha256）+ ext-plugins-src/extquad/（plugin.json/plugin.js/style.css/index.tsx/mcp-server.mjs/vite.config.ts）。\n\n构建：npx vite build --config ext-plugins-src/extquad/vite.config.ts，把 dist 产物复制到包根，更新 index.json 的 sha256。\n\n安装：商城添加 dir 源（ref=…/ext-plugins-src）或 http 源（ref=raw index.json URL）→ install → 刷新页面。\n\n面板四个动作：kv 探活（/api/kv）、Skill 写入（/api/files-write/exec → .claude/skills/extquad-note/）、\nMCP 登记（POST /api/mcp/servers → extquad-echo，stdio echo 工具）、Hook 写入（.claude/settings.json PostToolUse）。\n\n验证点：技能出现在 /api/skills/list；mcp servers 状态 connected 且 1 个工具；hooks-audit.log 有执行记录且 exit 0。"
+  },
+  {
+    "id": "dev-quickstart",
+    "section": "dev",
+    "title": "开发实战：从零写一个插件",
+    "summary": "五步走：建目录→写组件+manifest→登记→构建→验证；含最小可跑模板。",
+    "body": "目标：写一个带面板的插件。五步：\n\n① 建目录 plugins/<id>/，写 index.tsx（组件 + manifest + setup）最小模板：\n  import { useState } from 'react';\n  import type { LitePlugin, SlotHostApi } from '@sdk';\n  import './style.css';   // 可选；选择器以插件前缀为根\n  function MyPanel() { return <div className='my-plugin-panel'>hello</div>; }\n  export default {\n    manifest: {\n      id: 'my-plugin', name: '我的插件', version: '0.1.0',\n      capabilities: [],               // 用到什么能力声明什么\n      contributes: { slots: [{ slot: 'panel', component: 'MyPanel', order: 50, title: '我的' }] },\n    },\n    setup(hostApi) { /* 装配钩子：注册能力在这里，仅 setup 内可用 api.registerCapability */ },\n  } as LitePlugin;\n\n② 登记：plugins/plugin-list.mjs 加一行 { id, config, dist, order }（order 只决定书写顺序）；\n   有 server 半边再在 plugins/server-registry.mjs 加一行。\n\n③ 构建：npm run build:plugins。改 TS/CSS 后都要重跑（dev 模式不自动构建插件）。\n\n④ 验证：npm run dev:standalone 起开发环境（127.0.0.1:5000，账号 root/1234），\n   刷新页面 → 侧栏 tab 里出现「我的」面板。改组件 → 重跑 build:plugins → 刷新即生效。\n\n⑤ 门禁：npm run typecheck && npm run check:plugins 过了才算完。\n\n常见报错对照：\n  构建 fail-fast → 清单没登记 / dist 缺产物；先查 build-plugins.mjs 是否加了你的 id。\n  面板空白 → 组件没在入口真实导出（default 导出的是 plugin 对象，slots.component 名要在 bundle 里能找到）；CSS 被 lintPluginCss 拒 → 看样式规则（禁 :root/position:fixed 等）。\n  运行时 dispatch 被拒 → manifest 没声明该 capability，或 grants.json 未登记。\n  暗色主题炸 → 颜色写死了；一律消费宿主令牌（--bg/--text/--accent/--border-rgb）。\n  手机端布局错 → 核心是移动端优先，面板须窄屏可用（媒体查询适配，别只做桌面布局）。"
+  },
+  {
+    "id": "dev-package",
+    "section": "dev",
+    "title": "打包上架：发布到商城",
+    "summary": "vite lib 构建 plugin.js → sha256 → index.json 登记 → dir/http 源可装。",
+    "body": "外部插件发布链（参考 ext-plugins-src/extquad 与 plite-guide）：\n\n① 源码目录（建议放 ext-plugins-src/<id>/）：index.tsx（组件+manifest）、\n   knowledge.ts 等源码、vite.config.ts（lib 模式：entry=index.tsx、fileName=plugin.js、\n   external: [react, react-dom, react-dom/client]、alias @sdk → 仓库 plugins/sdk）。\n\n② 构建：npx vite build --config ext-plugins-src/<id>/vite.config.ts，\n   把 dist/plugin.js 复制到包根（安装器只认包根三件：plugin.js / plugin.json / style.css）。\n\n③ plugin.json（manifest 子集）：{ id, name, version, description?, contributes: { slots } }。\n   id 规则 ^[a-z0-9][a-z0-9._-]*$，不得与内置插件撞名。\n\n④ 清单登记：ext-plugins-src/index.json 的 plugins[] 加 { id, name, version, description,\n   sha256 }。sha256 = plugin.js 的 64 位十六进制指纹（sha256sum 或 node:crypto 算）。\n\n⑤ 可选三通道：随包 SKILL.md（面板按钮经 /api/files-write/exec 写入工作区）、\n   mcp-server.mjs（面板调 POST /api/mcp/servers 登记）、hooks 片段（写 .claude/settings.json）。\n   注意：安装器只复制三件套，附属脚本走 dir 源全目录或 http 可访问路径。\n\n⑥ 安装端：商城 dir 源（ref=本地 ext-plugins-src）或 http 源（ref=index.json 的 URL）。\n   装到别的电脑 = http 源（jsdelivr/raw.githubusercontent 直链）。安装 = 校验 sha256 →\n   落 <dataDir>/plugins/<id>/ → registry 双写 → 刷新页面。\n\n已知边界：npm run build 重新生成 registry.json 后外部插件条目会丢（发版后需重装）；\n外部插件无 server 半边（动态挂载列 P3）。"
+  },
+  {
+    "id": "dev-debug",
+    "section": "dev",
+    "title": "调试方法与日志",
+    "summary": "dev 定向验证优先；审计日志在数据目录；面板/CSS/权限三类问题排查路径。",
+    "body": "环境：一律用开发环境 127.0.0.1:5000（npm run dev:standalone，数据目录 .polaris-lite-dev/，\nroot/1234）。造数据/试脚本都指向 5000，别碰发布实例。\n\n改代码循环：改 TS/CSS → npm run build:plugins（插件不热更，dev 也要重构建）→ 刷新页面。\n改 server 半边（server.mjs）→ 需重启 dev 实例才生效。\n\n测试：先定向——npm run test:file -- tests/<文件>.mjs（秒级）；npm run test:fast（≈20 秒）；\n全量 npm test（≈3 分钟）只在收尾/发版前跑。\n\n日志（.polaris-lite-dev/ 下）：\n  agent-runner-audit.log   # AI 工具执行审计（谁调了什么/结果）\n  mcp-servers.json         # MCP 登记表（enabled/命令）\n  hooks-audit.log          # 钩子执行记录（exit code）\n  tool-exec-audit.log     # 工具面执行审计\n  fs-audit.log / files-write-audit.log   # 文件读写审计\n\n浏览器侧：F12 Console 看 cap 总线拒绝原因（权限拒绝会带 denied 明细）；\nfetch /api/cap 的响应体里有网关裁决详情（鉴权/限制级）。\n\n面板排查三板斧：① registry.json 里有没有你的条目（module=/plugins/<id>/dist）；\n② F12 Network 看 plugin.js 是否 200（404=没构建/没登记）；③ Console 报错是否在 setup 内\n（registerCapability 只能在 setup 里调）。"
   }
 ];
 
@@ -174,7 +195,7 @@ function textResult(text) {
 function handle(msg) {
   const { id, method, params } = msg;
   if (method === 'initialize') {
-    send({ jsonrpc: '2.0', id, result: { protocolVersion: '2024-11-05', capabilities: { tools: {} }, serverInfo: { name: 'plite-guide', version: '0.1.0' } } });
+    send({ jsonrpc: '2.0', id, result: { protocolVersion: '2024-11-05', capabilities: { tools: {} }, serverInfo: { name: 'plite-guide', version: '0.2.0' } } });
     return;
   }
   if (method === 'notifications/initialized' || method === 'notifications/cancelled') return;

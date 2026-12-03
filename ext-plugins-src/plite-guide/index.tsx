@@ -1,7 +1,7 @@
 /**
  * plite-guide — polaris-lite 使用说明插件（外部插件示例第二弹）。
  *
- * 面板：分节展示规范知识库（概览/架构/插件/UI/服务端/AI/商城/运维），
+ * 面板：分节展示规范知识库（概览/架构/插件/UI/服务端/AI/商城/运维/开发），
  *       支持关键词过滤；面板本身即「可交互的说明书」。
  * Skill：随包 SKILL.md（安装后由面板一键写入工作区，AI 下轮对话可见）。
  * MCP：随包 stdio server，提供 guide_sections / guide_get / guide_search 三个工具，
@@ -26,13 +26,14 @@ const SECTIONS: { key: GuideDoc['section'] | 'all'; label: string }[] = [
   { key: 'ai', label: 'AI' },
   { key: 'market', label: '商城' },
   { key: 'ops', label: '运维' },
+  { key: 'dev', label: '开发' },
 ];
 
 const SKILL_PATH = '.claude/skills/plite-guide/SKILL.md';
 const SKILL_CONTENT = [
   '---',
   'name: plite-guide',
-  'description: polaris-lite 规范与使用说明知识库：架构/插件契约/UI 布局/服务端网关/AI 引擎/商城与外部插件/运维命令。回答 polaris-lite 本项目相关问题前先查这里。',
+  'description: polaris-lite 规范与使用说明知识库：架构/插件契约/UI 布局/服务端网关/AI 引擎/商城与外部插件/运维命令/插件开发实战。回答 polaris-lite 本项目相关问题前先查这里。',
   '---',
   '',
   '# plite-guide：polaris-lite 项目知识库',
@@ -43,7 +44,8 @@ const SKILL_CONTENT = [
   '2. 面板里也能人工浏览同一份知识库（plite-guide 面板）；',
   '3. 覆盖主题：核心零业务边界、插件双入口、cap 总线与信任模型、槽位/视图/容器、',
   '   工作区布局树、服务端网关 /api/cap、AI 引擎契约、商城三类源与四通道（面板/Skill/MCP/Hook）、',
-  '   端口与环境纪律（5000 dev / 9825 生产 / 9826 分析）、构建与发版命令。',
+  '   端口与环境纪律（5000 dev / 9826 唯一发布 / 9825 已下线）、构建与发版命令、',
+  '   插件开发实战（dev-quickstart 最小模板 / dev-package 打包上架 / dev-debug 调试日志）。',
   '',
   '权威源文件：docs/plugin-contract.md、docs/server-gateway-contract.md、docs/ai-engine-contract.md、',
   'docs/baseline.md、docs/brief.md、README.md。知识库与其冲突时以源文件与代码门禁为准。',
