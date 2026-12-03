@@ -129,6 +129,14 @@ export function createServerPart(options = {}) {
     const bearerOk = bearer.startsWith('Bearer ') && verifyTempToken(bearer.slice(7));
     const session = getSession?.(req);
     if (!session && !bearerOk) {
+      // 观测：被拒的请求记审计（含 UA 与路径）——手机端卡「建立中」时可从日志判断
+      // 「请求根本没到」还是「到了被鉴权拒绝」。只对 phone 域记录，避免噪音。
+      try {
+        appendFileSync(auditFile, JSON.stringify({
+          at: Date.now(), op: 'auth-rejected', path: pathname,
+          ua: String(req.headers['user-agent'] ?? '').slice(0, 80),
+        }) + '\n');
+      } catch { /* 审计失败不阻断主链路 */ }
       res.writeHead(401, { 'Content-Type': 'application/json' });
       return res.end(JSON.stringify({ error: 'unauthorized', code: 'SESSION_REQUIRED' }));
     }
@@ -156,6 +164,7 @@ export function createServerPart(options = {}) {
           Connection: 'keep-alive',
           'X-Accel-Buffering': 'no',
         });
+        audit({ op: 'sse-connect', deviceId, ua: String(req.headers['user-agent'] ?? '').slice(0, 80) });
         const conn = { res, lastSeen: Date.now(), pending: new Map() };
         // 同一 deviceId 重连（旧 SSE 未及时 close）：旧连接上的挂起指令按离线拒绝，
         // 连接对象由新连接接管，避免指令打进死流。
@@ -185,6 +194,7 @@ export function createServerPart(options = {}) {
         }, HEARTBEAT_SSE_MS);
         req.on('close', () => {
           clearInterval(ping);
+          audit({ op: 'sse-close', deviceId, aliveMs: Date.now() - (conn.lastSeen || Date.now()) });
           // 重连场景下旧连接的 close 可能晚于新连接建立——别把新连接删掉
           if (conns.get(deviceId) !== conn) return;
           conns.delete(deviceId);

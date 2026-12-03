@@ -70,6 +70,40 @@ const EXECUTORS: Record<string, Executor> = {
     const clipped = text.length > 8000 ? text.slice(0, 8000) + '…[truncated]' : text;
     return { ok: true, data: clipped, meta: { url: window.location.href } };
   },
+  location: async () => {
+    // 浏览器 Geolocation API（需安全上下文：HTTPS 或 localhost；HTTP 局域网源会被浏览器直接拒绝）
+    if (!('geolocation' in navigator)) {
+      return { ok: false, error: '此环境不支持定位（无 geolocation API）' };
+    }
+    if (!window.isSecureContext) {
+      return {
+        ok: false,
+        error: `定位需要安全上下文（HTTPS/localhost），当前源 ${window.location.origin} 不满足。APK 壳源可用；浏览器访问需走 https 或 localhost。`,
+      };
+    }
+    const pos = await new Promise<GeolocationPosition | null>((resolve) => {
+      navigator.geolocation.getCurrentPosition(
+        (p) => resolve(p),
+        () => resolve(null),
+        { enableHighAccuracy: true, timeout: 15_000, maximumAge: 30_000 },
+      );
+    });
+    if (!pos) return { ok: false, error: '定位失败：被拒绝或超时（需在手机上允许定位权限）' };
+    const c = pos.coords;
+    return {
+      ok: true,
+      data: {
+        latitude: c.latitude,
+        longitude: c.longitude,
+        accuracy: c.accuracy,
+        altitude: c.altitude,
+        speed: c.speed,
+        heading: c.heading,
+        at: pos.timestamp,
+      },
+      meta: { url: window.location.href },
+    };
+  },
 };
 
 const DECLARED_CAPS = Object.keys(EXECUTORS);
@@ -79,16 +113,18 @@ const DESCRIPTOR = {
   cap: 'cap.tool.phone',
   name: 'phone',
   description:
-    '访问用户的手机端点：读/写手机剪贴板、发手机通知、抓取手机当前页面文本。' +
+    '访问用户的手机端点：读/写手机剪贴板、发手机通知、抓取手机当前页面文本、获取手机GPS定位。' +
     '手机必须在线（App 处于打开状态）且用户已在手机上确认允许访问；离线或未确认会返回明确错误，' +
-    '请把错误转述给用户而不是重试。系统截屏/读相册受平台限制暂不可用。',
+    '请把错误转述给用户而不是重试。系统截屏/读相册受平台限制暂不可用。定位（location）返回经纬度：' +
+    '需手机上弹窗允许定位权限；若返回「需安全上下文」错误，说明手机是用浏览器走 http 访问的，' +
+    '建议用户改用 App（https 壳源）即可定位。',
   parameters: {
     type: 'object',
     properties: {
       action: {
         type: 'string',
         enum: DECLARED_CAPS,
-        description: '能力动作：clipboard.read（读手机剪贴板）/ clipboard.write（写手机剪贴板，参数 text）/ notify（发手机通知，参数 title/body）/ page.snap（手机当前页面文本）',
+        description: '能力动作：clipboard.read（读手机剪贴板）/ clipboard.write（写手机剪贴板，参数 text）/ notify（发手机通知，参数 title/body）/ page.snap（手机当前页面文本）/ location（手机GPS定位，返回经纬度）',
       },
       text: { type: 'string', description: 'clipboard.write 要写入的文本' },
       title: { type: 'string', description: 'notify 通知标题' },
@@ -135,6 +171,7 @@ function getDeviceId(): string {
 }
 
 let started = false;
+let channelError = ''; // 透出给面板：SSE 建连失败的真实原因（替代永远「建立中」的盲区）
 function startChannel(): void {
   if (started || typeof window === 'undefined' || !IS_PHONE) return;
   started = true;
@@ -142,6 +179,7 @@ function startChannel(): void {
   let es: EventSource | null = null;
   let reconnectTimer = 0;
   let lastConnectAt = 0;
+  let attempt = 0;
 
   const scheduleReconnect = (ms: number) => {
     if (reconnectTimer) return;
@@ -149,53 +187,83 @@ function startChannel(): void {
   };
   const connect = () => {
     lastConnectAt = Date.now();
-    es = new EventSource(`/api/phone/events?deviceId=${encodeURIComponent(deviceId)}`);
-    es.addEventListener('registered', (ev) => {
-      const { deviceId: id } = JSON.parse((ev as MessageEvent).data) as { deviceId: string };
-      channelState = { deviceId: id, consented: false, online: true };
-      notifyChannel();
-      void register(id);
-    });
-    es.addEventListener('command', (ev) => {
-      const { commandId, action, payload } = JSON.parse((ev as MessageEvent).data) as {
-        commandId: string; action: string; payload: Record<string, unknown>;
-      };
-      void (async () => {
-        const exec = EXECUTORS[action];
-        let result: unknown;
-        if (!exec) {
-          result = { ok: false, error: `本机不支持能力：${action}` };
-        } else {
-          try {
-            result = await exec(payload ?? {});
-          } catch (e) {
-            result = { ok: false, error: e instanceof Error ? e.message : String(e) };
+    attempt += 1;
+    channelError = attempt > 1 ? `第 ${attempt} 次重试连接中…` : '';
+    notifyChannel();
+    // 探测真实拒绝原因（SSE onerror 不给 status 码；先发一个带 cookie 的 GET 探路）
+    void fetch('/api/phone/hello', { credentials: 'include', cache: 'no-store' }).then((r) => {
+      if (r.status === 401) {
+        channelError = '登录会话无效（401），请重新登录后再试';
+        notifyChannel();
+        scheduleReconnect(15_000);
+        return false;
+      }
+      return true;
+    }).then((go) => {
+      if (!go) return;
+      es = new EventSource(`/api/phone/events?deviceId=${encodeURIComponent(deviceId)}`);
+      es.addEventListener('registered', (ev) => {
+        attempt = 0;
+        channelError = '';
+        const { deviceId: id } = JSON.parse((ev as MessageEvent).data) as { deviceId: string };
+        channelState = { deviceId: id, consented: false, online: true };
+        notifyChannel();
+        void register(id);
+      });
+      es.addEventListener('command', (ev) => {
+        const { commandId, action, payload } = JSON.parse((ev as MessageEvent).data) as {
+          commandId: string; action: string; payload: Record<string, unknown>;
+        };
+        void (async () => {
+          const exec = EXECUTORS[action];
+          let result: unknown;
+          if (!exec) {
+            result = { ok: false, error: `本机不支持能力：${action}` };
+          } else {
+            try {
+              result = await exec(payload ?? {});
+            } catch (e) {
+              result = { ok: false, error: e instanceof Error ? e.message : String(e) };
+            }
           }
-        }
-        await fetch('/api/phone/result', {
+          await fetch('/api/phone/result', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            credentials: 'include',
+            body: JSON.stringify({ deviceId: channelState?.deviceId, commandId, ...(result as object) }),
+          }).catch(() => undefined);
+        })();
+      });
+      es.addEventListener('ping', () => {
+        // 服务端 ping 到达即通道活着；显式心跳让服务端记录 lastSeen
+        if (!channelState?.deviceId) return;
+        void fetch('/api/phone/heartbeat', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           credentials: 'include',
-          body: JSON.stringify({ deviceId: channelState?.deviceId, commandId, ...(result as object) }),
+          body: JSON.stringify({ deviceId: channelState.deviceId }),
         }).catch(() => undefined);
-      })();
+      });
+      es.onerror = () => {
+        es?.close();
+        if (channelState) { channelState = { ...channelState, online: false }; notifyChannel(); }
+        // 真实原因诊断：SSE 失败但 hello 又通（cookie 在）→ 多半是 SSE 流本身被断
+        // （代理缓冲/超时）；两者都挂 → 会话/网络问题。写进 channelError 供面板透出。
+        void fetch('/api/phone/hello', { credentials: 'include', cache: 'no-store' })
+          .then((r) => {
+            channelError = r.ok
+              ? 'SSE 流连接中断（服务端可达，通道流被断开），10 秒后重试'
+              : `连接被拒（HTTP ${r.status}），10 秒后重试`;
+            notifyChannel();
+          })
+          .catch(() => {
+            channelError = '网络不可达（服务器无响应），10 秒后重试';
+            notifyChannel();
+          });
+        // 断线重连（宿主重启/休眠恢复）：10s 退避，不爆炸
+        scheduleReconnect(10_000);
+      };
     });
-    es.addEventListener('ping', () => {
-      // 服务端 ping 到达即通道活着；显式心跳让服务端记录 lastSeen
-      if (!channelState?.deviceId) return;
-      void fetch('/api/phone/heartbeat', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        credentials: 'include',
-        body: JSON.stringify({ deviceId: channelState.deviceId }),
-      }).catch(() => undefined);
-    });
-    es.onerror = () => {
-      es?.close();
-      if (channelState) { channelState = { ...channelState, online: false }; notifyChannel(); }
-      // 断线重连（宿主重启/休眠恢复）：10s 退避，不爆炸
-      scheduleReconnect(10_000);
-    };
   };
   connect();
 
@@ -294,7 +362,7 @@ export function PhoneAgentPanel() {
     <div className="pa-panel" data-testid="pa-panel">
       <h3>AI 访问本机</h3>
       <div className="pa-hint">
-        允许后，电脑上的 AI 可以读写本机剪贴板、发送通知、读取当前页面文本（工具 cap.tool.phone）。
+        允许后，电脑上的 AI 可以读写本机剪贴板、发送通知、读取当前页面文本、获取定位（工具 cap.tool.phone）。
         手机需保持应用打开才在线；撤销后 AI 立即失去访问。
       </div>
       {!IS_PHONE ? (
@@ -311,7 +379,7 @@ export function PhoneAgentPanel() {
           <button className="pa-btn pa-ghost" onClick={() => void consent(false)}>拒绝</button>
         </div>
       ) : (
-        <div className="pa-hint">连接通道建立中…</div>
+        <div className="pa-hint">{channelError || '连接通道建立中…'}</div>
       )}
       {hostApiRef === null && null /* hostApi 引用只用于事件，不渲染 */}
     </div>
