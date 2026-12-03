@@ -6,7 +6,7 @@
  * 提炼，供面板分页展示与 MCP 工具检索。新增条目按 schema 补 id/section/title。
  */
 
-export const GUIDE_VERSION = '0.2.0';
+export const GUIDE_VERSION = '0.2.1';
 
 export interface GuideDoc {
   id: string;
@@ -354,6 +354,17 @@ export const GUIDE_DOCS: GuideDoc[] = [
       '   装到别的电脑 = http 源（jsdelivr/raw.githubusercontent 直链）。安装 = 校验 sha256 →',
       '   落 <dataDir>/plugins/<id>/ → registry 双写 → 刷新页面。',
       '',
+      '⑦ 发布步骤（容易翻车，按序走）：',
+      '   a. 改四载体（knowledge.ts / index.tsx 内联 SKILL_CONTENT / SKILL.md / mcp-server.mjs 内联 DOCS，',
+      '      两处内联数据需与 knowledge.ts 同步）；',
+      '   b. npx vite build --config ext-plugins-src/<id>/vite.config.ts → dist/plugin.js 复制到包根；',
+      '   c. 算 sha256（node:crypto）更新 ext-plugins-src/index.json 的版本号+sha256；',
+      '   d. commit + push；',
+      '   e. 更新各实例商城源 ref——<dataDir>/market-sources.json 里 http 源若钉了旧 commit 号',
+      '      （如 jsdelivr @<hash>），必须改成新 commit 或用 @master 固定链接（jsdelivr 支持，免每次钉）；',
+      '      用 @master 就没有这一步，push 完点更新即拉新版；',
+      '   f. 商城面板点更新 → 验证 plugin.json 版本号 + sha256 匹配 + 新内容关键词在 bundle 里。',
+      '',
       '已知边界：npm run build 重新生成 registry.json 后外部插件条目会丢（发版后需重装）；',
       '外部插件无 server 半边（动态挂载列 P3）。',
     ].join('\n'),
@@ -382,6 +393,11 @@ export const GUIDE_DOCS: GuideDoc[] = [
       '',
       '浏览器侧：F12 Console 看 cap 总线拒绝原因（权限拒绝会带 denied 明细）；',
       'fetch /api/cap 的响应体里有网关裁决详情（鉴权/限制级）。',
+      '',
+      '常见坑：',
+      '  商城点更新装到旧版 → 源 ref 还钉在旧 commit（jsdelivr 按提交缓存）。检查',
+      '  <dataDir>/market-sources.json 的 http 源 ref，改成新 commit 或用 @master 固定链接。',
+      '  sha256 校验失败 → index.json 里的指纹没随 plugin.js 重算更新。',
       '',
       '面板排查三板斧：① registry.json 里有没有你的条目（module=/plugins/<id>/dist）；',
       '② F12 Network 看 plugin.js 是否 200（404=没构建/没登记）；③ Console 报错是否在 setup 内',

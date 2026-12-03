@@ -9,20 +9,20 @@ var b = { exports: {} }, c = {};
  * This source code is licensed under the MIT license found in the
  * LICENSE file in the root directory of this source tree.
  */
-var w = k, I = Symbol.for("react.element"), P = Symbol.for("react.fragment"), C = Object.prototype.hasOwnProperty, _ = w.__SECRET_INTERNALS_DO_NOT_USE_OR_YOU_WILL_BE_FIRED.ReactCurrentOwner, N = { key: !0, ref: !0, __self: !0, __source: !0 };
-function f(r, i, a) {
+var w = k, I = Symbol.for("react.element"), C = Symbol.for("react.fragment"), P = Object.prototype.hasOwnProperty, _ = w.__SECRET_INTERNALS_DO_NOT_USE_OR_YOU_WILL_BE_FIRED.ReactCurrentOwner, N = { key: !0, ref: !0, __self: !0, __source: !0 };
+function j(r, i, a) {
   var n, l = {}, o = null, p = null;
   a !== void 0 && (o = "" + a), i.key !== void 0 && (o = "" + i.key), i.ref !== void 0 && (p = i.ref);
-  for (n in i) C.call(i, n) && !N.hasOwnProperty(n) && (l[n] = i[n]);
+  for (n in i) P.call(i, n) && !N.hasOwnProperty(n) && (l[n] = i[n]);
   if (r && r.defaultProps) for (n in i = r.defaultProps, i) l[n] === void 0 && (l[n] = i[n]);
   return { $$typeof: I, type: r, key: o, ref: p, props: l, _owner: _.current };
 }
-c.Fragment = P;
-c.jsx = f;
-c.jsxs = f;
+c.Fragment = C;
+c.jsx = j;
+c.jsxs = j;
 b.exports = c;
 var e = b.exports;
-const j = "0.2.0", u = [
+const f = "0.2.1", u = [
   {
     id: "overview-what",
     section: "overview",
@@ -374,6 +374,17 @@ const j = "0.2.0", u = [
       "   装到别的电脑 = http 源（jsdelivr/raw.githubusercontent 直链）。安装 = 校验 sha256 →",
       "   落 <dataDir>/plugins/<id>/ → registry 双写 → 刷新页面。",
       "",
+      "⑦ 发布步骤（容易翻车，按序走）：",
+      "   a. 改四载体（knowledge.ts / index.tsx 内联 SKILL_CONTENT / SKILL.md / mcp-server.mjs 内联 DOCS，",
+      "      两处内联数据需与 knowledge.ts 同步）；",
+      "   b. npx vite build --config ext-plugins-src/<id>/vite.config.ts → dist/plugin.js 复制到包根；",
+      "   c. 算 sha256（node:crypto）更新 ext-plugins-src/index.json 的版本号+sha256；",
+      "   d. commit + push；",
+      "   e. 更新各实例商城源 ref——<dataDir>/market-sources.json 里 http 源若钉了旧 commit 号",
+      "      （如 jsdelivr @<hash>），必须改成新 commit 或用 @master 固定链接（jsdelivr 支持，免每次钉）；",
+      "      用 @master 就没有这一步，push 完点更新即拉新版；",
+      "   f. 商城面板点更新 → 验证 plugin.json 版本号 + sha256 匹配 + 新内容关键词在 bundle 里。",
+      "",
       "已知边界：npm run build 重新生成 registry.json 后外部插件条目会丢（发版后需重装）；",
       "外部插件无 server 半边（动态挂载列 P3）。"
     ].join(`
@@ -404,13 +415,18 @@ const j = "0.2.0", u = [
       "浏览器侧：F12 Console 看 cap 总线拒绝原因（权限拒绝会带 denied 明细）；",
       "fetch /api/cap 的响应体里有网关裁决详情（鉴权/限制级）。",
       "",
+      "常见坑：",
+      "  商城点更新装到旧版 → 源 ref 还钉在旧 commit（jsdelivr 按提交缓存）。检查",
+      "  <dataDir>/market-sources.json 的 http 源 ref，改成新 commit 或用 @master 固定链接。",
+      "  sha256 校验失败 → index.json 里的指纹没随 plugin.js 重算更新。",
+      "",
       "面板排查三板斧：① registry.json 里有没有你的条目（module=/plugins/<id>/dist）；",
       "② F12 Network 看 plugin.js 是否 200（404=没构建/没登记）；③ Console 报错是否在 setup 内",
       "（registerCapability 只能在 setup 里调）。"
     ].join(`
 `)
   }
-], T = [
+], L = [
   { key: "all", label: "全部" },
   { key: "overview", label: "概览" },
   { key: "architecture", label: "架构" },
@@ -421,7 +437,7 @@ const j = "0.2.0", u = [
   { key: "market", label: "商城" },
   { key: "ops", label: "运维" },
   { key: "dev", label: "开发" }
-], L = ".claude/skills/plite-guide/SKILL.md", A = [
+], T = ".claude/skills/plite-guide/SKILL.md", A = [
   "---",
   "name: plite-guide",
   "description: polaris-lite 规范与使用说明知识库：架构/插件契约/UI 布局/服务端网关/AI 引擎/商城与外部插件/运维命令/插件开发实战。回答 polaris-lite 本项目相关问题前先查这里。",
@@ -443,7 +459,7 @@ const j = "0.2.0", u = [
   ""
 ].join(`
 `);
-function E() {
+function U() {
   var h;
   const [r, i] = d("all"), [a, n] = d(""), [l, o] = d(((h = u[0]) == null ? void 0 : h.id) ?? null), [p, m] = d("idle"), [g, y] = d(!1), v = S(() => {
     const s = a.trim().toLowerCase();
@@ -455,7 +471,7 @@ function E() {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         credentials: "include",
-        body: JSON.stringify({ action: "write", path: L, content: A, sessionId: "plite-guide-panel" })
+        body: JSON.stringify({ action: "write", path: T, content: A, sessionId: "plite-guide-panel" })
       }), t = await s.json().catch(() => null);
       m(s.ok && (t != null && t.ok) ? "ok" : "fail");
     } catch {
@@ -468,14 +484,14 @@ function E() {
       /* @__PURE__ */ e.jsx("h3", { children: "polaris-lite 使用说明" }),
       /* @__PURE__ */ e.jsxs("p", { children: [
         "规范知识库 v",
-        j,
+        f,
         " · ",
         u.length,
         " 篇 · 面板/AI 双通道"
       ] })
     ] }),
     /* @__PURE__ */ e.jsxs("div", { className: "pg-toolbar", children: [
-      /* @__PURE__ */ e.jsx("div", { className: "pg-tabs", children: T.map((s) => /* @__PURE__ */ e.jsx(
+      /* @__PURE__ */ e.jsx("div", { className: "pg-tabs", children: L.map((s) => /* @__PURE__ */ e.jsx(
         "button",
         {
           type: "button",
@@ -522,7 +538,7 @@ const q = {
   manifest: {
     id: "plite-guide",
     name: "使用说明",
-    version: j,
+    version: f,
     capabilities: [],
     contributes: {
       slots: [{ slot: "panel", component: "GuidePanel", order: 41, title: "使用说明" }]
@@ -532,7 +548,7 @@ const q = {
   }
 };
 export {
-  E as GuidePanel,
+  U as GuidePanel,
   q as default,
   q as pliteGuidePlugin
 };
