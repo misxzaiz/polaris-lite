@@ -534,10 +534,12 @@ export function createServerPart(options = {}) {
         return send(200, { ok: true, binding });
       }
 
-      // POST /api/house/relay → 聊天室会话的用户消息路由：
-      //   绑定会话的用户消息由前端照常落本会话后调用此端点触发成员回复。
-      //   body { sessionId, text }；成员选取（@优先，否则随机）；回复写回本会话。
-      if (pathname === '/api/house/relay' && req.method === 'POST') {
+      // POST /api/house/prepare → 聊天室会话的用户消息路由（v4：前端直连正常编排管线）。
+      //   前端把用户消息照常落本会话后调用本端点：服务端只做「选角色 + 组 prompt + 取角色历史」，
+      //   返回 { character, prompt, history } 由前端以 house-<characterId> 为 sessionId 走
+      //   /api/agent/start + SSE——思考块/工具卡/流式/记忆持久化全部继承正常编排管线。
+      //   兼容：旧 POST /relay 仍可用（loopback 旁路，已废弃，仅过渡保留）。
+      if (pathname === '/api/house/prepare' && req.method === 'POST') {
         const body = await readBody();
         const sid = String(body?.sessionId ?? '');
         if (!SESSION_ID_RE.test(sid)) return send(400, { error: 'sessionId invalid' });
@@ -552,11 +554,89 @@ export function createServerPart(options = {}) {
         const mention = parseMention(text, chars);
         const pick = pickCharacter(mention ? mention.id : '', 'user');
         if (pick.blocked) return send(200, { ok: true, triggered: null, blocked: pick.blocked });
+        const c = pick.picked;
 
-        const r = await relayToSession(sid, pick.picked, text);
-        audit({ op: 'relay', sessionId: sid, character: pick.picked.id, ok: r.ok, error: r.error ?? null });
-        if (!r.ok) return send(200, { ok: false, triggered: { id: pick.picked.id, name: pick.picked.name }, error: r.error ?? 'relay failed' });
-        return send(200, { ok: true, triggered: { id: pick.picked.id, name: pick.picked.name }, reply: r.reply ?? null });
+        // 角色上下文冷启动回填：角色会话档（house-<id>）里的历史消息进 prompt 前段，
+        // 保证 runner 内存 shadow 丢失（进程重启）后角色仍记得自己说过什么。
+        let history = [];
+        try {
+          const svc = registry?.getService?.('chat-store');
+          const rec = svc?.readRecord?.(`house-${c.id}`);
+          const msgs = Array.isArray(rec?.session?.messages) ? rec.session.messages : [];
+          history = msgs
+            .filter((m) => (m.role === 'user' || m.role === 'assistant') && typeof m.content === 'string' && m.content.trim() && !m.streaming)
+            .slice(-12) // 近 12 轮封顶（角色长记忆后续走 runner shadow，不无限膨胀）
+            .map((m) => ({ role: m.role, content: m.content.slice(0, 2000) }));
+        } catch { /* 读取失败：空历史继续（shadow 仍在则不丢） */ }
+
+        const prompt = buildPrompt(c, `房东（哥）在聊天室说：「${text}」`, loadStream().slice(-20).reverse());
+        const usage = bumpDaily();
+        const rules = loadRules();
+        appendStream({
+          id: `h-${Date.now().toString(36)}-${randomBytes(3).toString('hex')}`,
+          author: c.name, characterId: c.id, text: `（收到消息，正在回应）`, at: Date.now(), trigger: 'relay',
+        });
+        audit({ op: 'prepare', sessionId: sid, character: c.id, mention: mention?.id ?? null, usage });
+        return send(200, {
+          ok: true,
+          triggered: { id: c.id, name: c.name },
+          character: {
+            id: c.id, name: c.name, role: c.role, persona: c.persona,
+            modelRef: normalizeModelRef(c.modelRef),
+          },
+          prompt,
+          history,
+          usage: { count: usage, limit: rules.dailyLimit },
+        });
+      }
+
+      // POST /api/house/commit → 成员回复收敛：把最终回复（带 blocks 镜像）从角色会话档
+      //   拷贝回用户会话（带 author 徽标）+ 更新公共流。前端在 run 收敛后调用。
+      if (pathname === '/api/house/commit' && req.method === 'POST') {
+        const body = await readBody();
+        const sid = String(body?.sessionId ?? '');
+        const characterId = String(body?.characterId ?? '');
+        if (!SESSION_ID_RE.test(sid) || sid.startsWith('house-')) return send(400, { error: 'sessionId invalid' });
+        if (!characterId) return send(400, { error: 'characterId required' });
+        const c = loadCharacters().find((x) => x.id === characterId);
+        if (!c) return send(404, { error: '角色不存在' });
+
+        // 从角色会话档收割本轮 assistant 消息（blocks 完整：思考/工具卡镜像全带）
+        const svc = registry?.getService?.('chat-store');
+        const rec = svc?.readRecord?.(`house-${characterId}`);
+        const msgs = Array.isArray(rec?.session?.messages) ? rec.session.messages : [];
+        const last = [...msgs].reverse().find((m) => m.role === 'assistant' && (m.content ?? '').trim() && !m.streaming);
+        if (!last) return send(404, { error: 'no reply captured' });
+
+        // 写回用户会话（author 徽标；blocks/附件元数据原样保留）
+        const ok = svc?.mergeMessages?.(sid, null, [{
+          id: last.id, role: 'assistant', content: last.content,
+          ...(Array.isArray(last.blocks) && last.blocks.length ? { blocks: last.blocks } : {}),
+          author: c.name, authorId: c.id,
+          createdAt: last.createdAt ?? Date.now(), endedAt: last.endedAt ?? Date.now(),
+        }]);
+        // 公共流同步（供小屋面板/其他成员消费）
+        appendStream({
+          id: `h-${Date.now().toString(36)}-${randomBytes(3).toString('hex')}`,
+          author: c.name, characterId: c.id, text: String(last.content).slice(0, MAX_EVENT_TEXT),
+          at: Date.now(), trigger: 'relay',
+        });
+        audit({ op: 'commit', sessionId: sid, character: characterId, ok: !!ok });
+        return send(200, { ok: !!ok, reply: last.content });
+      }
+
+      // ---- 兼容旧端点（loopback 旁路，v4 已废弃；保留一个版本过渡期）----
+      if (pathname === '/api/house/relay' && req.method === 'POST') {
+        const body = await readBody();
+        const sid = String(body?.sessionId ?? '');
+        if (!SESSION_ID_RE.test(sid)) return send(400, { error: 'sessionId invalid' });
+        if (sid.startsWith('house-')) return send(400, { error: '不能绑定小屋角色会话（house-*）', code: 'ROLE_SESSION' });
+        const text = String(body?.text ?? '').trim();
+        if (!text) return send(400, { error: 'text required' });
+        if (text.length > MAX_EVENT_TEXT) return send(400, { error: `text 过长（>${MAX_EVENT_TEXT} 字）` });
+        if (!getBinding(sid)?.enabled) return send(400, { error: 'session not bound', code: 'NOT_BOUND' });
+        // v4：redirect 客户端到新协议（旧 loopback 已废弃；前端一律先探测 prepare）
+        return send(410, { error: 'relay deprecated: use POST /api/house/prepare + /api/agent/start', code: 'RELAY_DEPRECATED' });
       }
 
       // POST /api/house/read → 未读游标推进

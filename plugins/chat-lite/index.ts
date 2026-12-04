@@ -397,6 +397,142 @@ export async function sendUserMessage(text: string, attachments?: Attachment[]):
   return sendToSession(sessionId, text, attachments);
 }
 
+/* ---------------- 聊天室模式（house v4：成员回复走正常编排管线） ---------------- */
+
+/**
+ * 聊天室发送：用户消息已照常落本会话（sendToSession 前半段），成员回复从这里接手。
+ *
+ * 链路（v4，替代 v3 服务端旁路收割）：
+ * 1. POST /api/house/prepare —— house 选角色（@优先/随机）+ 组 prompt + 取角色历史
+ *    （角色会话档冷启动回填：进程重启后角色仍记得自己说过什么）
+ * 2. POST /api/agent/start —— 以 house-<角色id> 为 sessionId 发起正常编排 run
+ *    （角色上下文自然归档角色会话档 = 记忆持久化；runner 内存 shadow 续用）
+ * 3. SSE 订阅 run 事件流 —— 事件 sessionId 是角色会话，改写回用户会话后喂给
+ *    本会话的 liveTurn 渲染器 → 思考块/工具卡/流式逐字全部原生渲染
+ * 4. run 收敛后 POST /api/house/commit —— 把带 blocks 的回复从角色会话档拷回
+ *    用户会话（author 徽标），跨设备/刷新一致
+ *
+ * 事件改写 sessionId 的桥：liveTurns 按用户会话挂渲染器；这里给成员 run 单开一个
+ * EventSource，把每帧 payload.sessionId 替换成用户会话 id 再手动 dispatch。
+ */
+async function sendViaHouse(sid: string, text: string): Promise<void> {
+  const store = useSessionStore.getState();
+  // 成员回复气泡：先建占位（带成员徽标的 author 待 prepare 返回后补写）
+  const assistantId = 'a-house-' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+  store.appendMessage(sid, {
+    id: assistantId, role: 'assistant', content: '', blocks: [],
+    createdAt: Date.now(), streaming: true,
+  } as unknown as ChatMessage);
+
+  // 渲染器（复用 createLiveTurn：delta 合帧/工具卡/看门狗/收敛一套全来）
+  const turn = createLiveTurn({
+    sessionId: sid, assistantId,
+    hooks: {
+      onRetry: notifyStreamRetry,
+      onSettle: () => { sendNextPending(); },
+      onAuthExpired: () => {
+        void hostApi?.dispatch({ target: 'cap.auth', action: 'logout' }).finally(() => window.location.reload());
+      },
+      onEvent: (envelope) => {
+        try { hostApi?.emit('cap.ai.chat.runner:event', envelope); } catch { /* 旁听失败不影响渲染 */ }
+      },
+    },
+  });
+
+  // 1) prepare：选角色 + prompt + 角色历史
+  let prep: {
+    ok?: boolean; blocked?: string; error?: string; triggered?: { id: string; name: string } | null;
+    character?: { id: string; name: string; role?: string; modelRef?: { engineId?: string; providerId?: string; modelId?: string; option?: string } };
+    prompt?: string; history?: { role: string; content: unknown }[];
+  } | null = null;
+  try {
+    const r = await fetch(`${SRV.house}/prepare`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, credentials: 'include',
+      body: JSON.stringify({ sessionId: sid, text }),
+    });
+    prep = await r.json().catch(() => null);
+  } catch { prep = null; }
+
+  const fail = (msg: string): void => {
+    useSessionStore.getState().updateMessage(sid, assistantId, {
+      content: msg, streaming: false, endedAt: Date.now(),
+    } as never);
+    turn.settle();
+  };
+
+  if (!prep || prep.ok === false) {
+    fail(prep?.error ? `（小屋成员未能回复：${prep.error}）` : `（小屋服务暂时不可达）`);
+    return;
+  }
+  if (!prep.triggered && prep.blocked) {
+    // 无成员可触发（no-active-character / mention-not-found 等）：不冒充角色发言
+    fail(prep.blocked === 'no-active-character' ? '（小屋暂无在住成员——去会话设置·聊天室添加成员）' : `（${prep.blocked}）`);
+    return;
+  }
+  const c = prep.character!;
+  // 成员徽标补写（渲染层 MessageStream 消费 author/authorId 显示头像+名字）
+  useSessionStore.getState().updateMessage(sid, assistantId, { author: c.name, authorId: c.id } as never);
+
+  // 2) start：以角色会话 id 发起正常编排（history=角色会话档回填，冷启动不丢记忆）
+  const roleSessionId = `house-${c.id}`;
+  let runId = '';
+  try {
+    const r = await fetch(`${SRV.agent}/start`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, credentials: 'include',
+      body: JSON.stringify({
+        sessionId: roleSessionId,
+        messageId: assistantId,
+        prompt: prep.prompt ?? text,
+        history: prep.history ?? [],
+        ...(c.modelRef?.engineId ? { engineId: c.modelRef.engineId } : {}),
+        ...(c.modelRef?.providerId ? { providerId: c.modelRef.providerId } : {}),
+        ...(c.modelRef?.modelId ? { modelId: c.modelRef.modelId } : {}),
+        ...(c.modelRef?.option ? { option: c.modelRef.option } : {}),
+        device: `小屋 · ${c.name}`,
+      }),
+    });
+    const j = await r.json().catch(() => null) as { ok?: boolean; runId?: string; error?: string } | null;
+    if (!r.ok || !j?.ok || !j.runId) {
+      fail(`（${c.name}没能回复：${j?.error ?? `编排发起失败(${r.status})`}）`);
+      return;
+    }
+    runId = j.runId;
+  } catch {
+    fail(`（${c.name}没能回复：编排服务不可达）`);
+    return;
+  }
+
+  // 3) SSE 订阅：事件 sessionId（角色会话）改写回用户会话再喂渲染器
+  //    ——liveTurn.dispatch 按 inner.sessionId 过滤，改写后正好命中本会话渲染器
+  let settled = false;
+  const es = new EventSource(`${SRV.agent}/events?runId=${encodeURIComponent(runId)}`);
+  const finish = (): void => {
+    if (settled) return;
+    settled = true;
+    try { es.close(); } catch { /* 已断 */ }
+    turn.settle();
+    // 4) commit：带 blocks 的回复拷回用户会话（跨设备一致；author 徽标由服务端写）
+    void fetch(`${SRV.house}/commit`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, credentials: 'include',
+      body: JSON.stringify({ sessionId: sid, characterId: c.id }),
+    }).catch(() => undefined);
+  };
+  es.addEventListener('agent', (ev) => {
+    try {
+      const data = JSON.parse((ev as MessageEvent).data) as { seq?: number; kind: string; at?: number; payload: Record<string, unknown> };
+      // 关键改写：成员 run 事件的 sessionId=角色会话 → 用户会话（渲染器路由键）
+      const payload = { ...data.payload, sessionId: sid, messageId: assistantId };
+      const envelope = { kind: data.kind, payload, ...(typeof data.at === 'number' ? { at: data.at } : {}), source: 'agent-runner' } as StreamEnvelope;
+      turn.dispatch(envelope);
+    } catch { /* 非 JSON 忽略 */ }
+  });
+  es.addEventListener('run-ended', () => finish());
+  es.onerror = (): void => {
+    // run 结束服务端会先发 run-ended 再关流；这里兜底（连接级错误）
+    if (es.readyState === EventSource.CLOSED) finish();
+  };
+}
+
 /** 指定会话发送（桌宠就地对话桥用）：与 sendUserMessage 共用同一发送体，
  *  但不抢占 activeId——桌宠会话在自己的气泡里渲染，不切走主面板当前对话。 */
 export async function sendToSession(sessionId: string, text: string, attachments?: Attachment[]): Promise<void> {
@@ -472,42 +608,20 @@ export async function sendToSession(sessionId: string, text: string, attachments
   // 首条用户消息自动命名会话（title 仍是「新会话」才生效），随同一轮防抖 PUT 落盘
   ensureAutoTitle(sid, text);
 
-  // ---- 聊天室模式路由（house 插件，2026-12-04）：绑定会话的用户消息交给小屋成员回复。
+  // ---- 聊天室模式路由（house 插件，2026-12-04 v4：直连正常编排管线）----
   //  探测失败/未绑定/接口异常 → 一切照旧（原链路零变化——用户硬约束：不影响现有对话）。
-  //  成员回复由 house 服务端经 chat-store mergeMessages 写回本会话（带 author 徽标），
-  //  本端经同步拉到后渲染；这里只补一个「成员输入中」占位气泡，收敛后由同步替换。
+  //  v4 语义：成员回复不再是服务端旁路收割的静态文本，而是走 /api/agent/start 正常编排：
+  //  · prepare：house 选角色+组 prompt+取角色历史（角色会话档冷启动回填=记忆持久化）
+  //  · start：以 house-<角色id> 为 sessionId 发起 run（角色上下文自然归档角色会话）
+  //  · SSE 订阅：事件流 sessionId 改写回用户会话后喂给本会话的 liveTurn 渲染器
+  //    → 思考块/工具卡/流式逐字全部原生渲染（不再是「假对话」）
+  //  · 收敛：/api/house/commit 把带 blocks 的回复从角色会话拷回用户会话（author 徽标）
   try {
     const houseProbe = await fetch(`${SRV.house}/state?sid=${encodeURIComponent(sid)}`, { credentials: 'include' });
     if (houseProbe.ok) {
       const hs = (await houseProbe.json().catch(() => null)) as { binding?: { enabled?: boolean } } | null;
       if (hs?.binding?.enabled) {
-        const store2 = useSessionStore.getState();
-        // 乐观占位：成员「正在输入」气泡（流式标记；同步拉到成员消息后由拉取方收敛）
-        const housePhId = 'a-house-' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
-        store2.appendMessage(sid, {
-          id: housePhId, role: 'assistant', content: '', streaming: true, createdAt: Date.now(),
-        } as never);
-        void (async () => {
-          try {
-            const r = await fetch(`${SRV.house}/relay`, {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              credentials: 'include',
-              body: JSON.stringify({ sessionId: sid, text }),
-            });
-            const j = (await r.json().catch(() => null)) as { ok?: boolean; triggered?: { name?: string } | null; error?: string } | null;
-            const name = j?.triggered?.name ?? '小屋成员';
-            const failText = j?.ok === false ? `（${name}没能回复：${j?.error ?? '触发失败'}）` : null;
-            // 收敛占位：成功 → 清空占位（成员消息经同步到达）；失败 → 占位变错误提示
-            const store3 = useSessionStore.getState();
-            if (failText) store3.updateMessage(sid, housePhId, { content: failText, streaming: false, endedAt: Date.now() });
-            else store3.updateMessage(sid, housePhId, { content: `（${name}正在翻小屋的门…）`, streaming: false, endedAt: Date.now() });
-            void syncPullNow(); // 立即拉同步：成员消息（chat-store 权威）尽快上屏
-          } catch {
-            const store3 = useSessionStore.getState();
-            store3.updateMessage(sid, housePhId, { content: '（小屋服务暂时不可达）', streaming: false, endedAt: Date.now() });
-          }
-        })();
+        await sendViaHouse(sid, text);
         return; // 聊天室会话不走普通 AI 回复链
       }
     }

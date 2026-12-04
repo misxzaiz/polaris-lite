@@ -11,6 +11,7 @@
  * - ↑↓ prompt 历史召回（localStorage，空输入/浏览态才接管方向键，不污染草稿）
  */
 import { useState, useLayoutEffect, useRef, useEffect, useCallback } from 'react';
+import { SRV } from './serverApi';
 import { createPortal } from 'react-dom';
 import { sendUserMessage, interruptChat, enqueuePending, clearPending, sendPendingNow, editPending, removePendingItem, onCompose } from './index';
 import { useSessionStore } from './store';
@@ -108,6 +109,49 @@ export function ChatInput() {
   const streaming = useSessionStore((s) =>
     s.sessions.find((x) => x.id === s.activeId)?.messages.some((m) => m.streaming),
   );
+
+  // ---- @ 联想（house 聊天室成员）：打 @ 唤起浮层，输入过滤，↑↓选，Enter补全，Esc关 ----
+  //  成员表拉自 /api/house/prepare 同源的 state 接口（characters 字段）；house 禁用/
+  //  未登录时静默无联想（零影响普通对话）。
+  const [mentionMembers, setMentionMembers] = useState<{ id: string; name: string; persona: string; active?: boolean }[]>([]);
+  const [mentionSel, setMentionSel] = useState(0);
+  const [mentionQuery, setMentionQuery] = useState<string | null>(null); // null=关；''=@后空
+  const mentionFiltered = mentionQuery === null ? [] : mentionMembers.filter((m) =>
+    m.name.toLowerCase().includes(mentionQuery.toLowerCase()));
+  // 拉成员表（会话切到聊天室绑定时刷新一次；house 未装=404 静默）
+  useEffect(() => {
+    let cancelled = false;
+    fetch(`${SRV.house}/state`, { credentials: 'include' })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((j: { characters?: { id: string; name: string; persona?: string; active?: boolean }[] } | null) => {
+        if (!cancelled && Array.isArray(j?.characters)) {
+          setMentionMembers(j!.characters!.map((c) => ({ id: c.id, name: c.name, persona: c.persona ?? '', active: c.active !== false })));
+        }
+      })
+      .catch(() => undefined);
+    return () => { cancelled = true; };
+  }, []); // 挂载拉一次（成员表低频变化；聊天室绑定后输入 @ 即可用）
+  // 输入变化时检测 @ 词（@后无空格、≤8 字 → 开浮层；否则关）
+  const detectMention = (val: string): void => {
+    const at = val.lastIndexOf('@');
+    if (at >= 0) {
+      const frag = val.slice(at + 1);
+      if (frag.length <= 8 && !frag.includes(' ') && !frag.includes('\n')) {
+        setMentionQuery(frag); setMentionSel(0); return;
+      }
+    }
+    setMentionQuery(null);
+  };
+  const applyMention = (m: { name: string }): void => {
+    const ta = taRef.current;
+    const val = text;
+    const at = val.lastIndexOf('@');
+    if (at < 0) return;
+    setText(val.slice(0, at) + '@' + m.name + ' ' + val.slice(at).replace(/@[^@\s]*/, '').replace(/^\S*\s?/, ''));
+    setMentionQuery(null);
+    requestAnimationFrame(() => { ta?.focus(); });
+  };
+
   // ---- 会话设置核心数据（settingsModel 单一出处）：activeId/标题/模型引用/新会话默认/
   //      工作区绑定与显示名/待发队列。右栏「设置」面板消费同一出处，防两份实现漂移。 ----
   const {
@@ -341,6 +385,7 @@ ${path}` : path));
     const val = e.target.value;
     setTooLong(val.length > MAX_CHARS);
     setText(val);
+    detectMention(val);
     setHistoryIndex(null); // 手动输入退出历史浏览态
     persistDraft(val);
   };
@@ -417,6 +462,14 @@ ${path}` : path));
 
   const onKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     const native = e.nativeEvent;
+    // @ 联想浮层开着时：↑↓选/Enter补全/Esc关——优先于历史召回与发送
+    if (mentionQuery !== null && mentionFiltered.length > 0) {
+      if (native.isComposing) return;
+      if (e.key === 'ArrowDown') { e.preventDefault(); setMentionSel((s) => (s + 1) % mentionFiltered.length); return; }
+      if (e.key === 'ArrowUp') { e.preventDefault(); setMentionSel((s) => (s - 1 + mentionFiltered.length) % mentionFiltered.length); return; }
+      if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); applyMention(mentionFiltered[mentionSel] ?? mentionFiltered[0]); return; }
+      if (e.key === 'Escape') { e.preventDefault(); setMentionQuery(null); return; }
+    }
     // Alt+←/→ 相邻会话切换；Alt+N 新增对话。IME 组词中不接管（候选键可能是 Alt 组合）
     if (e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey) {
       if (native.isComposing) return;
@@ -526,6 +579,27 @@ ${path}` : path));
           onChange={onChange}
           onKeyDown={onKeyDown}
         />
+        {/* @ 联想浮层（house 聊天室成员；贴输入框上方，house 未装/无成员时零渲染） */}
+        {mentionQuery !== null && mentionFiltered.length > 0 && (
+          <div className="mention-pop" data-testid="mention-pop">
+            {mentionFiltered.slice(0, 6).map((m, i) => (
+              <button
+                key={m.id}
+                type="button"
+                className={`mention-item${i === mentionSel ? ' sel' : ''}${m.active === false ? ' off' : ''}`}
+                onMouseDown={(e) => { e.preventDefault(); applyMention(m); }}
+                onMouseEnter={() => setMentionSel(i)}
+              >
+                <span className="mention-av">{m.name.slice(0, 1)}</span>
+                <span className="mention-info">
+                  <span className="mention-nm">{m.name}</span>
+                  <span className="mention-ds">{m.persona.slice(0, 30)}</span>
+                </span>
+                {m.active === false && <span className="mention-off-tag">已停用</span>}
+              </button>
+            ))}
+          </div>
+        )}
         <input
           ref={fileRef}
           type="file"
