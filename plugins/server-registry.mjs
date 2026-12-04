@@ -54,6 +54,8 @@ const RAW_SERVER_PLUGINS = [
   { id: 'git-core', entry: './git-core/server.mjs' },
   // voice-radio：AI 无限语音电台（MiMo TTS 服务端代理 + 磁盘缓存；Key 只在服务端）
   { id: 'voice-radio', entry: './voice-radio/server.mjs' },
+  // moss-live：人生旁白（MOSS-Live 实时语音 WS 代理 + REST 会话管理；Key 只在服务端）
+  { id: 'moss-live', entry: './moss-live/server.mjs' },
   // image-push：AI 推送电脑图片（/api/img/* 落盘直出 + push_image 工具）
   { id: 'image-push', entry: './image-push/server.mjs' },
   // vision：AI 看图（/api/vision/look，providers.json 选视觉模型）

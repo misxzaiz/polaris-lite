@@ -240,7 +240,7 @@ function tempRoot() {
 }
 
 async function startHost(t, { dist, dataDir }) {
-  const server = createProdServer({ dist, dataDir });
+  const server = await createProdServer({ dist, dataDir });
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
   // 收尾：close 回调式 + 留一拍给 sqlite/WAL 句柄收干净——Windows 下 --test-force-exit
   // 撞未闭合 uv 句柄会整进程 abort（UV_HANDLE_CLOSING 断言，实测两例）

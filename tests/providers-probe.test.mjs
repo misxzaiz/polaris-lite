@@ -30,7 +30,7 @@ function tempRoot() {
 }
 
 async function startHost(t, env) {
-  const server = createProdServer({ dist: env.dist, dataDir: env.dataDir, policyOptions: { allowPrivate: true } });
+  const server = await createProdServer({ dist: env.dist, dataDir: env.dataDir, policyOptions: { allowPrivate: true } });
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
   t.after(() => server.close());
   const { port } = server.address();

@@ -75,6 +75,8 @@ export const PLUGIN_LIST = [
   { id: 'personal-hub', config: 'personal-hub/vite.config.ts', dist: 'personal-hub/dist', order: 36 },
   // voice-radio = AI 无限语音电台（cap.ai.chat 段循环 + MiMo TTS 服务端代理）
   { id: 'voice-radio', config: 'voice-radio/vite.config.ts', dist: 'voice-radio/dist', order: 37 },
+  // moss-live = 人生旁白（MOSS-Live-1.0 实时语音：三导演人格 + WS 代理）
+  { id: 'moss-live', config: 'moss-live/vite.config.ts', dist: 'moss-live/dist', order: 41 },
   // starter-suggestions = 新会话开场建议池（cap.kv 持久化 + cap.tool.suggestions 供 AI 增改）
   { id: 'starter-suggestions', config: 'starter-suggestions/vite.config.ts', dist: 'starter-suggestions/dist', order: 38 },
   // translate = 翻译（百度翻译 server 代理 + cap.tool.translate 供 AI 调用 + panel）

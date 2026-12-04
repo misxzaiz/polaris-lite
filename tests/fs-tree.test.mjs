@@ -33,7 +33,7 @@ async function startHost(t, env, { sessionRoam } = {}) {
     if (prev === undefined) delete process.env.PLITE_FS_SESSION;
     else process.env.PLITE_FS_SESSION = prev;
   });
-  const server = createProdServer({ dist: env.dist, dataDir: env.dataDir });
+  const server = await createProdServer({ dist: env.dist, dataDir: env.dataDir });
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
   t.after(() => server.close());
   const base = `http://127.0.0.1:${server.address().port}`;

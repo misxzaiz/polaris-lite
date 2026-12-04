@@ -24,7 +24,7 @@ function tempRoot() {
 }
 
 async function startHost(t, { dist, dataDir }) {
-  const server = createProdServer({ dist, dataDir });
+  const server = await createProdServer({ dist, dataDir });
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
   t.after(() => server.close());
   const { port } = server.address();
@@ -513,7 +513,7 @@ test('PLITE_SHARE=0 一键禁用', async (t) => {
   process.env.PLITE_SHARE = '0'; // 必须在 createProdServer 之前：hardOff 在工厂调用时捕获
   let server;
   try {
-    server = createProdServer({ dist: env.dist, dataDir: env.dataDir });
+    server = await createProdServer({ dist: env.dist, dataDir: env.dataDir });
     await new Promise((r) => server.listen(0, '127.0.0.1', r));
     t.after(() => server.close());
     const { port } = server.address();

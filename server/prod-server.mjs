@@ -83,10 +83,11 @@ function ensureVersionStamp(dist, dataDir) {
   }
 }
 
-export function createProdServer({ dist = resolve(process.cwd(), 'dist'), dataDir = process.env.PLITE_DATA_DIR, secureCookies = false, policyOptions } = {}) {
+export async function createProdServer({ dist = resolve(process.cwd(), 'dist'), dataDir = process.env.PLITE_DATA_DIR, secureCookies = false, policyOptions } = {}) {
   // R1：便携包形态（无 deploy 流程）启动时回填版本戳，让 /api/app-updater/version 返回真实 sha
   ensureVersionStamp(dist, resolve(dataDir ?? '.polaris-lite'));
-  const { middlewares } = createHost({ dataDir, secureCookies, policyOptions });
+  const host = createHost({ dataDir, secureCookies, policyOptions });
+  const { middlewares } = host;
 
   const serveStatic = (req, res) => {
     if (req.method !== 'GET' && req.method !== 'HEAD') {
@@ -141,6 +142,13 @@ export function createProdServer({ dist = resolve(process.cwd(), 'dist'), dataDi
   server.headersTimeout = 15_000;
   server.requestTimeout = 300_000;
   server.keepAliveTimeout = 30_000;
+
+  // moss-live 实时语音代理的 WS 升级挂载（connect 中间件模型覆盖不到 upgrade 事件；
+  // 插件导出 attach，宿主只做「有没有这个插件」的探测装配，不 import 领域实现）
+  try {
+    const { attachMossLiveUpgrade } = await import('../plugins/moss-live/server.mjs');
+    attachMossLiveUpgrade(server, { getSession: host.auth.getSession });
+  } catch { /* 插件禁用/模块缺失：WS 升级路径自然 404（无其他升级处理器） */ }
   return server;
 }
 
@@ -162,10 +170,10 @@ if (isMain) {
   process.on('unhandledRejection', (reason) => {
     console.error('[polaris-lite] unhandledRejection:', reason instanceof Error ? reason.stack : reason);
   });
-  createProdServer({
+  const _srv = await createProdServer({
     secureCookies: process.env.PLITE_COOKIE_SECURE === '1',
     // 上游策略默认不限制（http/私网均可）；PLITE_UPSTREAM_STRICT=1 恢复旧白名单模式。
     policyOptions: { strict: process.env.PLITE_UPSTREAM_STRICT === '1' },
-  })
-    .listen(port, () => console.log(`[polaris-lite] prod server on http://127.0.0.1:${port}`));
+  });
+  _srv.listen(port, () => console.log(`[polaris-lite] prod server on http://127.0.0.1:${port}`));
 }

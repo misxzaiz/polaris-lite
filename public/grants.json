@@ -540,6 +540,11 @@
       "capabilities": [],
       "provides": [],
       "events": []
+    },
+    "moss-live": {
+      "capabilities": [],
+      "provides": [],
+      "events": []
     }
   }
 }
