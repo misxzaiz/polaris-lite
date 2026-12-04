@@ -118,19 +118,27 @@ export function ChatInput() {
   const [mentionQuery, setMentionQuery] = useState<string | null>(null); // null=关；''=@后空
   const mentionFiltered = mentionQuery === null ? [] : mentionMembers.filter((m) =>
     m.name.toLowerCase().includes(mentionQuery.toLowerCase()));
-  // 拉成员表（会话切到聊天室绑定时刷新一次；house 未装=404 静默）
+  // 拉成员表（v5 实时化：输入 @ 唤起时若缓存超过 60s 就刷新一次——新加/停用成员
+  //  即时生效；house 未装=404 静默，不影响普通对话）
+  const mentionLoadedAt = useRef(0);
   useEffect(() => {
     let cancelled = false;
-    fetch(`${SRV.house}/state`, { credentials: 'include' })
-      .then((r) => (r.ok ? r.json() : null))
-      .then((j: { characters?: { id: string; name: string; persona?: string; active?: boolean }[] } | null) => {
-        if (!cancelled && Array.isArray(j?.characters)) {
-          setMentionMembers(j!.characters!.map((c) => ({ id: c.id, name: c.name, persona: c.persona ?? '', active: c.active !== false })));
-        }
-      })
-      .catch(() => undefined);
-    return () => { cancelled = true; };
-  }, []); // 挂载拉一次（成员表低频变化；聊天室绑定后输入 @ 即可用）
+    const load = (): void => {
+      if (Date.now() - mentionLoadedAt.current < 60_000) return;
+      mentionLoadedAt.current = Date.now();
+      fetch(`${SRV.house}/state`, { credentials: 'include' })
+        .then((r) => (r.ok ? r.json() : null))
+        .then((j: { characters?: { id: string; name: string; persona?: string; active?: boolean }[] } | null) => {
+          if (!cancelled && Array.isArray(j?.characters)) {
+            setMentionMembers(j!.characters!.map((c) => ({ id: c.id, name: c.name, persona: c.persona ?? '', active: c.active !== false })));
+          }
+        })
+        .catch(() => undefined);
+    };
+    load(); // 挂载拉一次
+    const iv = setInterval(load, 60_000); // 轮询兜底：成员变化无需重开面板
+    return () => { cancelled = true; clearInterval(iv); };
+  }, []);
   // 输入变化时检测 @ 词（@后无空格、≤8 字 → 开浮层；否则关）
   const detectMention = (val: string): void => {
     const at = val.lastIndexOf('@');

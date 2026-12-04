@@ -96,20 +96,11 @@ function inQuietHours(rules) {
 /* ---------------- 组 prompt ---------------- */
 
 function buildPrompt(character, eventText, recent) {
-  const lines = [
-    `你是「${character.name}」（${character.role}），与小屋房东（用户，叫他「哥」）以兄妹相称。`,
-    `你的人设：${character.persona}`,
-    '',
-    '你现在身处「小屋」——一个多角色聊天室。你是住户，房东偶尔进来搭话。其他住户的发言你能看到，但那是别人的上下文，不要模仿或冒充其他角色发言。',
-    '回复要求：1-2 句自然口语，符合人设；不要列表、不要标题、不要长篇大论。',
-    '',
-    '【小屋最近消息】（新→旧）',
-  ];
-  for (const m of recent) {
-    lines.push(`[${new Date(m.at).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' })}] ${m.author}: ${m.text}`);
-  }
-  lines.push('', `【本次触发】${eventText}`, '', '请以你的身份回应（直接输出发言内容，不要任何前缀或旁白）。');
-  return lines.join('\n');
+  // v5 通知模式（2026-12-04 用户定稿）：不再把历史拼接进消息正文。
+  // 用户消息只带一条极简「通知」（像收到一条消息提醒）；人设/小屋身份走系统提示词
+  // （house.system-prompt service，runner seedShadow 注入）；AI 要看消息详情自己调
+  // house_read 工具读（像人点开通知看内容，看多少、怎么看由 AI 决定）。
+  return `${eventText}\n\n（提示：可先调用 house_read 工具查看小屋最近消息了解上下文，再决定怎么回。）`;
 }
 
 export function createServerPart(options = {}) {
@@ -184,7 +175,7 @@ export function createServerPart(options = {}) {
     const b = loadBindings()[sessionId];
     return b && typeof b === 'object' ? b : null;
   }
-  function setBinding(sessionId, enabled) {
+  function setBinding(sessionId, enabled, pinned) {
     const all = loadBindings();
     if (enabled) {
       const keys = Object.keys(all);
@@ -193,7 +184,8 @@ export function createServerPart(options = {}) {
         const oldest = keys.sort((a, b) => (all[a].boundAt ?? 0) - (all[b].boundAt ?? 0))[0];
         delete all[oldest];
       }
-      all[sessionId] = { enabled: true, boundAt: Date.now() };
+      const prev = all[sessionId];
+      all[sessionId] = { enabled: true, boundAt: prev?.boundAt ?? Date.now(), ...(pinned !== undefined ? { pinned: !!pinned } : (prev?.pinned !== undefined ? { pinned: prev.pinned } : {})) };
     } else if (all[sessionId]) {
       delete all[sessionId];
     }
@@ -361,8 +353,7 @@ export function createServerPart(options = {}) {
   }
 
   /** 发起角色编排。回复内容由 runner 写进角色专属会话档；本函数轮询 state 拿最终文本落公共流。 */
-  async function triggerCharacter(character, eventText) {
-    const sessionId = `house-${character.id}`;
+  async function triggerCharacter(character, eventText) {    const sessionId = `house-${character.id}`;
     const recent = loadStream().slice(-20).reverse();
     const prompt = buildPrompt(character, eventText, recent);
     const r = await callAgentStart({
@@ -397,9 +388,108 @@ export function createServerPart(options = {}) {
     return { ok: true, sessionId };
   }
 
+  /* ---------------- house.system-prompt service（v5：人设走系统提示词） ---------------- */
+  // runner seedShadow 在用户自定义指令之后接本 service：sessionId 形如 house-<cid> 时
+  // 返回角色人设+小屋身份段；非 house 会话返回 null（零影响普通对话）。
+  if (registry?.registerService && !registry.getService?.('house.system-prompt')) {
+    registry.registerService('house.system-prompt', {
+      get(sessionId) {
+        if (!sessionId || !String(sessionId).startsWith('house-')) return null;
+        const cid = String(sessionId).slice(6);
+        const c = loadCharacters().find((x) => x.id === cid) ?? null;
+        if (!c) return null;
+        const lines = [
+          `\n\n【小屋角色】你是「${c.name}」（${c.role}），「小屋」聊天室的住户；用户是房东（叫他「哥」）。`,
+          `你的人设：${c.persona}`,
+          '小屋里可能还有其他住户：他们的发言你能通过 house_read 工具看到，但不要模仿或冒充其他角色发言。',
+          '回复要求：自然口语，符合人设；不要列表、不要标题、不要长篇大论。',
+        ];
+        return lines.join('\n');
+      },
+    });
+  }
+
+  /* house.runner service（v5 兜底收割）：runner 的 run 收敛后回调（前端断线没 commit 时
+   * 自动把角色回复拷回绑定的用户会话）。查「最近绑定该角色触发的会话」：bindings 里
+   * enabled 的会话倒序找最近 prepare 过该角色的（内存态记录），找不到则跳过（前端
+   * commit 仍可能补）。幂等：commit 同 id mergeMessages 合并不双写。 */
+  const lastPrepare = new Map(); // characterId -> { sid, at }
+  if (registry?.registerService && !registry.getService?.('house.runner')) {
+    registry.registerService('house.runner', {
+      onRunDone({ sessionId }) {
+        try {
+          if (!sessionId || !String(sessionId).startsWith('house-')) return null;
+          const cid = String(sessionId).slice(6);
+          const rec = lastPrepare.get(cid);
+          if (!rec || Date.now() - rec.at > 10 * 60_000) return null; // 太久远的触发不认领
+          const c = loadCharacters().find((x) => x.id === cid);
+          if (!c) return null;
+          // 收割（同 commit 语义；延迟 2s 给前端 commit 让路——前端先到则此处合并同 id 无害）
+          setTimeout(() => {
+            try {
+              const svc = registry?.getService?.('chat-store');
+              const rrec = svc?.readRecord?.(`house-${cid}`);
+              const msgs = Array.isArray(rrec?.session?.messages) ? rrec.session.messages : [];
+              const last = [...msgs].reverse().find((m) => m?.role === 'assistant' && typeof m.content === 'string' && m.content.trim() && !m.streaming);
+              if (!last) return;
+              svc?.mergeMessages?.(rec.sid, null, [{
+                id: `h-${Date.now().toString(36)}-${randomBytes(3).toString('hex')}`,
+                role: 'assistant', content: last.content,
+                author: c.name, authorId: c.id,
+                createdAt: Date.now(), endedAt: Date.now(),
+              }]);
+              audit({ op: 'auto-commit', sessionId: rec.sid, character: cid });
+            } catch { /* 兜底收割失败静默 */ }
+          }, 2000);
+          return { ok: true };
+        } catch { return null; }
+      },
+      notePrepare(characterId, sid) {
+        lastPrepare.set(String(characterId), { sid: String(sid), at: Date.now() });
+        return true;
+      },
+    });
+  }
+
   /* ---------------- house 工具（AI 对话内可用） ---------------- */
 
   if (registry?.registerTool) {
+    // house_read：角色自己读小屋最近消息（v5 通知模式：像人点开通知看详情，看多少 AI 自己定）
+    registry.registerTool({
+      name: 'house_read',
+      noApproval: true,
+      descriptor: {
+        type: 'function',
+        function: {
+          name: 'house_read',
+          description: '读取小屋聊天室最近的消息（含其他住户的发言）。收到小屋消息通知后，可用本工具查看上下文再决定怎么回。仅在小屋角色对话中有效。',
+          parameters: {
+            type: 'object',
+            properties: {
+              count: { type: 'number', description: '读取最近多少条（默认 15，最多 50）' },
+            },
+          },
+        },
+      },
+      invoke: async ({ args, host }) => {
+        try {
+          const sid = host?.sessionId ?? host?.session?.id ?? '';
+          if (!String(sid).startsWith('house-')) {
+            return { ok: false, stdout: '', stderr: '当前编排不属于小屋角色会话' };
+          }
+          const count = Math.max(1, Math.min(50, Number(args?.count ?? 15) || 15));
+          const stream = loadStream().slice(-count).reverse(); // 新→旧
+          if (!stream.length) return { ok: true, stdout: '（小屋最近没有消息）', stderr: '' };
+          const lines = stream.map((m) => {
+            const t = new Date(m.at).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' });
+            return `[${t}] ${m.author}：${m.text}`;
+          });
+          return { ok: true, stdout: lines.join('\n'), stderr: '' };
+        } catch (e) {
+          return { ok: false, stdout: '', stderr: String(e?.message ?? e) };
+        }
+      },
+    });
     registry.registerTool({
       name: 'house_speak',
       noApproval: true,
@@ -529,7 +619,7 @@ export function createServerPart(options = {}) {
         // 否则 relay 与角色编排共用同一会话会触发同会话单飞锁死锁（2026-12-04 实测教训）
         if (sid.startsWith('house-')) return send(400, { error: '不能绑定小屋角色会话（house-*）', code: 'ROLE_SESSION' });
         const enabled = body?.enabled !== false;
-        const binding = setBinding(sid, enabled);
+        const binding = setBinding(sid, enabled, body?.pinned);
         audit({ op: 'bind', sessionId: sid, enabled });
         return send(200, { ok: true, binding });
       }
@@ -548,6 +638,19 @@ export function createServerPart(options = {}) {
         if (!text) return send(400, { error: 'text required' });
         if (text.length > MAX_EVENT_TEXT) return send(400, { error: `text 过长（>${MAX_EVENT_TEXT} 字）` });
         if (!getBinding(sid)?.enabled) return send(400, { error: 'session not bound', code: 'NOT_BOUND' });
+
+        // v5 修复（2026-12-04 实测 bug）：用户消息服务端落档——聊天室路径不走普通
+        // runner 的 syncUserMessage（编排挂在角色会话），用户消息此前只有本地乐观
+        // 渲染、不进服务端权威档（刷新/跨设备丢失）。这里服务端直接落用户会话。
+        try {
+          const uSvc = registry?.getService?.('chat-store');
+          uSvc?.mergeMessages?.(sid, null, [{
+            id: String(body?.userId ?? '') || `u-${Date.now().toString(36)}-${randomBytes(3).toString('hex')}`,
+            role: 'user',
+            content: text,
+            createdAt: Number(body?.createdAt) || Date.now(),
+          }]);
+        } catch { /* 落档失败不阻断：本地乐观渲染仍在，commit 兜底 */ }
 
         const chars = loadCharacters().filter((c) => c.active !== false);
         if (!chars.length) return send(200, { ok: true, triggered: null, blocked: 'no-active-character' });
@@ -569,7 +672,10 @@ export function createServerPart(options = {}) {
             .map((m) => ({ role: m.role, content: m.content.slice(0, 2000) }));
         } catch { /* 读取失败：空历史继续（shadow 仍在则不丢） */ }
 
-        const prompt = buildPrompt(c, `房东（哥）在聊天室说：「${text}」`, loadStream().slice(-20).reverse());
+        // v5 通知模式：用户消息=极简通知（@明确标注被点名；不@则只说有新消息）。
+        // 消息详情由 AI 调 house_read 自取；人设走系统提示词（house.system-prompt service）。
+        const notified = `【小屋消息】${mention ? `${c.name}，房东@了你：` : '房东在小屋发了新消息：'}${text}`;
+        const prompt = buildPrompt(c, notified, loadStream().slice(-20).reverse());
         const usage = bumpDaily();
         const rules = loadRules();
         appendStream({
@@ -577,6 +683,8 @@ export function createServerPart(options = {}) {
           author: c.name, characterId: c.id, text: `（收到消息，正在回应）`, at: Date.now(), trigger: 'relay',
         });
         audit({ op: 'prepare', sessionId: sid, character: c.id, mention: mention?.id ?? null, usage });
+        // 登记本次触发（house.runner 兜底收割用：run 收敛后前端断线则服务端自动拷回）
+        try { registry?.getService?.('house.runner')?.notePrepare?.(c.id, sid); } catch { /* 静默 */ }
         return send(200, {
           ok: true,
           triggered: { id: c.id, name: c.name },
@@ -609,11 +717,13 @@ export function createServerPart(options = {}) {
         if (!last) return send(404, { error: 'no reply captured' });
 
         // 写回用户会话（author 徽标；blocks/附件元数据原样保留）
+        // v5 时序修复：复用前端占位气泡 id + createdAt=接收时刻——此前拷贝角色会话
+        // 消息的原始 id/createdAt（早于用户消息），同步回来会插到用户消息之前（实测 bug）。
         const ok = svc?.mergeMessages?.(sid, null, [{
-          id: last.id, role: 'assistant', content: last.content,
+          id: String(body?.messageId ?? '') || last.id, role: 'assistant', content: last.content,
           ...(Array.isArray(last.blocks) && last.blocks.length ? { blocks: last.blocks } : {}),
           author: c.name, authorId: c.id,
-          createdAt: last.createdAt ?? Date.now(), endedAt: last.endedAt ?? Date.now(),
+          createdAt: Date.now(), endedAt: Date.now(),
         }]);
         // 公共流同步（供小屋面板/其他成员消费）
         appendStream({
@@ -792,4 +902,56 @@ export function createServerPart(options = {}) {
       return send(400, { error: String(e?.message ?? e) });
     }
   };
+
+  /* ---------------- 置顶小屋自动引擎（v5，2026-12-04） ----------------
+   * 置顶的绑定会话=常驻小屋：成员可自主随机发消息（用户没说话也发）。
+   * 节流策略：每 30 分钟检查一次，每轮最多触发 1 个成员、概率 25%（平均 ~2 小时一条，
+   * 受 pickCharacter 的预算/静音闸约束——静音时段/每日上限烧完都不触发）。
+   * 非置顶会话（临时聊天室）不在此列：只有用户发消息才回。 */
+  const AUTO_TICK_MS = 30 * 60 * 1000;
+  const AUTO_CHANCE = 0.25;
+  let autoBusy = false;
+  setInterval(() => {
+    if (autoBusy || hardOff) return;
+    void (async () => {
+      autoBusy = true;
+      try {
+        const bindings = loadBindings();
+        const pinned = Object.entries(bindings)
+          .filter(([sid, b]) => b?.enabled && b?.pinned && !sid.startsWith('house-'));
+        if (!pinned.length) return;
+        if (Math.random() > AUTO_CHANCE) return;
+        // 挑一个置顶会话 + 随机成员（预算/静音闸不通过就本轮放弃，静默不报错）
+        const [sid] = pinned[Math.floor(Math.random() * pinned.length)];
+        const chars = loadCharacters().filter((c) => c.active !== false);
+        if (!chars.length) return;
+        const c = chars[Math.floor(Math.random() * chars.length)];
+        const pick = pickCharacter('', 'auto');
+        if (pick.blocked || !pick.picked) return;
+        const r = await triggerCharacter(pick.picked, `【小屋消息】${pick.picked.name}，小屋里安静了一阵子，如果你有想说的就自然地说一句（没有想说的可以极简回应，不要硬聊）。`);
+        if (r?.ok) {
+          // 收割回复落置顶会话（同 commit 语义：author 徽标）
+          try {
+            const svc = registry?.getService?.('chat-store');
+            const rec = svc?.readRecord?.(`house-${pick.picked.id}`);
+            const msgs = Array.isArray(rec?.session?.messages) ? rec.session.messages : [];
+            const last = [...msgs].reverse().find((m) => m?.role === 'assistant' && typeof m.content === 'string' && m.content.trim() && !m.streaming);
+            if (last) {
+              svc?.mergeMessages?.(sid, null, [{
+                id: `h-${Date.now().toString(36)}-${randomBytes(3).toString('hex')}`,
+                role: 'assistant', content: last.content,
+                author: pick.picked.name, authorId: pick.picked.id,
+                createdAt: Date.now(), endedAt: Date.now(),
+              }]);
+            }
+          } catch { /* 落档失败下轮再试 */ }
+          audit({ op: 'auto-speak', sessionId: sid, character: pick.picked.id });
+        }
+      } catch (e) {
+        audit({ op: 'auto-error', error: String(e?.message ?? e).slice(0, 80) });
+      } finally {
+        autoBusy = false;
+      }
+    })();
+  }, AUTO_TICK_MS).unref?.();
 }

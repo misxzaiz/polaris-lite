@@ -415,7 +415,7 @@ export async function sendUserMessage(text: string, attachments?: Attachment[]):
  * 事件改写 sessionId 的桥：liveTurns 按用户会话挂渲染器；这里给成员 run 单开一个
  * EventSource，把每帧 payload.sessionId 替换成用户会话 id 再手动 dispatch。
  */
-async function sendViaHouse(sid: string, text: string): Promise<void> {
+async function sendViaHouse(sid: string, text: string, userId?: string): Promise<void> {
   const store = useSessionStore.getState();
   // 成员回复气泡：先建占位（带成员徽标的 author 待 prepare 返回后补写）
   const assistantId = 'a-house-' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
@@ -448,7 +448,7 @@ async function sendViaHouse(sid: string, text: string): Promise<void> {
   try {
     const r = await fetch(`${SRV.house}/prepare`, {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, credentials: 'include',
-      body: JSON.stringify({ sessionId: sid, text }),
+      body: JSON.stringify({ sessionId: sid, text, userId: userId ?? '', createdAt: Date.now() }),
     });
     prep = await r.json().catch(() => null);
   } catch { prep = null; }
@@ -514,7 +514,7 @@ async function sendViaHouse(sid: string, text: string): Promise<void> {
     // 4) commit：带 blocks 的回复拷回用户会话（跨设备一致；author 徽标由服务端写）
     void fetch(`${SRV.house}/commit`, {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, credentials: 'include',
-      body: JSON.stringify({ sessionId: sid, characterId: c.id }),
+      body: JSON.stringify({ sessionId: sid, characterId: c.id, messageId: assistantId }),
     }).catch(() => undefined);
   };
   es.addEventListener('agent', (ev) => {
@@ -621,7 +621,7 @@ export async function sendToSession(sessionId: string, text: string, attachments
     if (houseProbe.ok) {
       const hs = (await houseProbe.json().catch(() => null)) as { binding?: { enabled?: boolean } } | null;
       if (hs?.binding?.enabled) {
-        await sendViaHouse(sid, text);
+        await sendViaHouse(sid, text, userId);
         return; // 聊天室会话不走普通 AI 回复链
       }
     }

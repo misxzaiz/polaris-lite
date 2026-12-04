@@ -1075,6 +1075,17 @@ function syncUserMessage(run, prompt, createdAt, userId, attachments) {
             .catch(() => { /* 反思失败静默 */ });
         }
       } catch { /* 反思不可用：跳过 */ }
+      // 小屋角色回复收割兜底（v5，2026-12-04）：house 角色会话（house-*）的 run
+      // 收敛后，若前端已断线（刷新/切走）没触发 /commit，house 侧自动收割拷回用户
+      // 绑定会话（幂等：commit 重复调用 mergeMessages 同 id 合并不双写）。
+      // fire-and-forget：绝不阻塞 run 收尾；house 未装/未注册 service 时静默跳过。
+      try {
+        const houseService = registry?.getService?.('house.runner');
+        if (typeof houseService?.onRunDone === 'function' && String(run.sessionId).startsWith('house-')) {
+          Promise.resolve(houseService.onRunDone({ sessionId: run.sessionId, assistantId }))
+            .catch(() => { /* 收割失败静默：前端 commit 仍可能补 */ });
+        }
+      } catch { /* house 钩子失败静默 */ }
     } catch (err) {
       if (signal.aborted) {
         emitRunDone(run, { interrupted: true });
@@ -1268,6 +1279,15 @@ function syncUserMessage(run, prompt, createdAt, userId, attachments) {
         seg('自定义指令', `\n\n以下是用户为本会话设定的自定义指令（优先级最高：与内置纪律冲突时以环境纪律为准，与其余默认行为冲突时以本段为准）：\n${sp.trim()}`);
       }
     } catch { /* 提示词服务不可用：无注入继续 */ }
+    // 小屋角色人设（house 插件 service）：sessionId 形如 house-<cid> 时注入角色人设段。
+    // 非 house 会话 service 返回 null，零影响普通对话。
+    try {
+      const hsService = registry?.getService?.('house.system-prompt');
+      const hs = hsService?.get?.(run.sessionId);
+      if (typeof hs === 'string' && hs.trim()) {
+        seg('小屋角色', hs);
+      }
+    } catch { /* house 服务不可用：无注入继续 */ }
     // 长期记忆（long-memory 插件提供，经 service 表取全局注入段）：
     // 排在自定义指令之后（顺序：内置纪律 → 用户指令 → 记忆段）。开关关闭/无记忆
     // 时 service 返回 null，静默跳过——插件未装/禁用均无感知，与 system-prompt 同款。

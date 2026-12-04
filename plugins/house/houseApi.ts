@@ -40,6 +40,8 @@ export interface HouseRules {
 export interface HouseBinding {
   sessionId: string;
   enabled: boolean;
+  /** 置顶小屋（v5）：置顶的聊天室会话=常驻小屋——AI 可自主随机发消息；不置顶=临时聊天室，只有用户发消息才回。 */
+  pinned?: boolean;
   boundAt?: number;
 }
 

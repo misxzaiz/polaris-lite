@@ -204,6 +204,20 @@ export function HouseChatRoomTab(): JSX.Element | null {
     } catch { setErr('切换失败，请重试'); } finally { setBusy(false); }
   }, [sessionId, binding, busy]);
 
+  /** 置顶小屋开关（v5）：置顶=常驻小屋（AI 可自主发消息）；关=临时聊天室（只回不发） */
+  const togglePinned = useCallback(async (): Promise<void> => {
+    if (!sessionId || busy) return;
+    setBusy(true);
+    try {
+      const r = await houseFetch<HouseBindResp>(`${SRV_HOUSE}/bind`, {
+        method: 'POST',
+        body: JSON.stringify({ sessionId, enabled: true, pinned: !binding?.pinned }),
+      });
+      setBinding(r.binding ?? null);
+      setErr('');
+    } catch { setErr('切换失败，请重试'); } finally { setBusy(false); }
+  }, [sessionId, binding, busy]);
+
   if (loading) return <div className="house-tab-loading">加载中…</div>;
   if (err && !chars.length) return <div className="house-tab-err">{err}</div>;
   if (!sessionId) {
@@ -228,6 +242,13 @@ export function HouseChatRoomTab(): JSX.Element | null {
 
       {on && (
         <>
+          <div className="house-row house-row-head">
+            <div className="house-row-txt">
+              <b>置顶小屋</b>
+              <small>置顶=常驻小屋：成员可自主随机发消息（受每日预算/静音时段约束）。不置顶=临时聊天室：只有你发消息成员才回。</small>
+            </div>
+            <Toggle on={!!binding?.pinned} onChange={() => void togglePinned()} label="置顶小屋" />
+          </div>
           <div className="house-sec">成员（每人独立上下文与设置）</div>
           {chars.length === 0 && (
             <div className="house-empty-guide">
