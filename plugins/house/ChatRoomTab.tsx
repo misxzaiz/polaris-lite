@@ -119,6 +119,19 @@ function toggleCap(caps: string[] | undefined, key: string): string[] {
 }
 
 /** 聊天室 Tab 本体（chat-settings-tab 容器渲染） */
+/** house /state 响应形状（binding/characters/rules 的类型化视图） */
+type HouseStateResp = Partial<{
+  binding: HouseBinding;
+  characters: HouseCharacter[];
+  rules: HouseRules;
+}>;
+
+/** 添加成员响应 */
+type HouseCharacterResp = Partial<{ character: HouseCharacter }>;
+
+/** 绑定响应 */
+type HouseBindResp = Partial<{ binding: HouseBinding }>;
+
 export function HouseChatRoomTab(): JSX.Element | null {
   const [loading, setLoading] = useState(true);
   const [sessionId, setSessionId] = useState<string | null>(null);
@@ -127,6 +140,11 @@ export function HouseChatRoomTab(): JSX.Element | null {
   const [rules, setRules] = useState<HouseRules | null>(null);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState('');
+  // 添加成员内联表单态（替代初版 window.prompt）
+  const [adding, setAdding] = useState(false);
+  const [addName, setAddName] = useState('');
+  const [addPersona, setAddPersona] = useState('');
+  const [addModel, setAddModel] = useState('');
 
   // 当前活跃会话：经 window 桥取（CHANNEL_SESSION_ACTIVE，chat-lite setup 时写入，
   // shape { sessionId, title }；桥缺失时 Tab 降级为引导提示）。桥只在变更时写、
@@ -147,7 +165,7 @@ export function HouseChatRoomTab(): JSX.Element | null {
   const load = useCallback(async (sid: string | null): Promise<void> => {
     if (!sid) { setLoading(false); return; }
     try {
-      const st = await houseFetch(`${SRV_HOUSE}/state?sid=${encodeURIComponent(sid)}`);
+      const st = await houseFetch<HouseStateResp>(`${SRV_HOUSE}/state?sid=${encodeURIComponent(sid)}`);
       setBinding(st.binding ?? null);
       setChars(Array.isArray(st.characters) ? st.characters : []);
       setRules(st.rules ?? null);
@@ -164,11 +182,11 @@ export function HouseChatRoomTab(): JSX.Element | null {
   const patchChar = useCallback(async (id: string, patch: Record<string, unknown>): Promise<void> => {
     setBusy(true);
     try {
-      const r = await houseFetch(`${SRV_HOUSE}/characters/update`, {
+      const r = await houseFetch<HouseCharacterResp>(`${SRV_HOUSE}/characters/update`, {
         method: 'POST',
         body: JSON.stringify({ id, ...patch }),
       });
-      if (r.character) setChars((cs) => cs.map((c) => (c.id === id ? { ...c, ...r.character } : c)));
+      if (r.character) setChars((cs) => [...cs.map((c) => (c.id === id ? { ...c, ...(r.character as HouseCharacter) } : c))]);
     } catch { setErr('保存失败，请重试'); } finally { setBusy(false); }
   }, []);
 
@@ -177,7 +195,7 @@ export function HouseChatRoomTab(): JSX.Element | null {
     setBusy(true);
     try {
       const next = !binding?.enabled;
-      const r = await houseFetch(`${SRV_HOUSE}/bind`, {
+      const r = await houseFetch<HouseBindResp>(`${SRV_HOUSE}/bind`, {
         method: 'POST',
         body: JSON.stringify({ sessionId, enabled: next }),
       });
@@ -211,6 +229,11 @@ export function HouseChatRoomTab(): JSX.Element | null {
       {on && (
         <>
           <div className="house-sec">成员（每人独立上下文与设置）</div>
+          {chars.length === 0 && (
+            <div className="house-empty-guide">
+              还没有成员。添加一个 AI 成员（名字 + 人设 + 模型），本会话的回复就由它来接。
+            </div>
+          )}
           {chars.map((c) => (
             <MemberCard
               key={c.id}
@@ -224,22 +247,55 @@ export function HouseChatRoomTab(): JSX.Element | null {
               }}
             />
           ))}
-          <button
-            type="button"
-            className="house-invite-btn"
-            onClick={() => {
-              const name = (window.prompt('临时 AI 名字：') ?? '').trim();
-              if (!name) return;
-              const persona = (window.prompt('一句话人设：') ?? '').trim() || '临时客人';
-              void houseFetch(`${SRV_HOUSE}/characters/create`, {
-                method: 'POST',
-                body: JSON.stringify({ name, persona, role: '客人', guest: true }),
-              }).then((r) => { if (r.character) setChars((cs) => [...cs, r.character]); })
-                .catch(() => setErr('邀请失败'));
-            }}
-          >
-            ＋ 邀请临时 AI
-          </button>
+
+          {/* 添加成员：内联表单（手机端友好；替代初版 window.prompt 的糟糕体验） */}
+          {adding ? (
+            <div className="house-add-form">
+              <div className="house-member-row">
+                <span className="house-lbl">名字</span>
+                <input className="house-input" type="text" placeholder="如：小满" value={addName}
+                  onChange={(e) => setAddName(e.target.value)} autoFocus />
+              </div>
+              <div className="house-member-row house-member-col">
+                <span className="house-lbl">人设（它怎么说话、什么性格）</span>
+                <textarea className="house-input house-persona" rows={2} placeholder="如：温柔的邻居姐姐，爱做饭，说话轻声细语"
+                  value={addPersona} onChange={(e) => setAddPersona(e.target.value)} />
+              </div>
+              <div className="house-member-row">
+                <span className="house-lbl">模型</span>
+                <input className="house-input house-model" type="text" placeholder="跟随全局（留空）"
+                  value={addModel} onChange={(e) => setAddModel(e.target.value)} />
+              </div>
+              <div className="house-add-actions">
+                <button type="button" className="house-cap" onClick={() => { setAdding(false); setAddName(''); setAddPersona(''); setAddModel(''); }}>取消</button>
+                <button type="button" className="house-cap house-cap-ok" disabled={!addName.trim() || busy} onClick={() => {
+                  void (async () => {
+                    setBusy(true);
+                    try {
+                      const r = await houseFetch<HouseCharacterResp>(`${SRV_HOUSE}/characters/create`, {
+                        method: 'POST',
+                        body: JSON.stringify({
+                          name: addName.trim(),
+                          persona: addPersona.trim() || '一位聊天室成员',
+                          role: '成员',
+                          ...(addModel.trim() ? { modelRef: { modelId: addModel.trim() } } : {}),
+                        }),
+                      });
+                      if (r.character) {
+                        setChars((cs) => [...cs, r.character as HouseCharacter]);
+                        setAdding(false); setAddName(''); setAddPersona(''); setAddModel('');
+                        setErr('');
+                      }
+                    } catch { setErr('添加失败，请重试'); } finally { setBusy(false); }
+                  })();
+                }}>添加成员</button>
+              </div>
+            </div>
+          ) : (
+            <button type="button" className="house-invite-btn" onClick={() => setAdding(true)}>
+              ＋ 添加 AI 成员
+            </button>
+          )}
 
           {rules && (
             <>

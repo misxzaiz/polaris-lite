@@ -69,8 +69,9 @@ function fmtTime(at: number) {
   const d = new Date(at);
   return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
 }
+/** 头像首字：取名字首字符 */
 function avatarCh(name: string) {
-  return name.replace('林见', '').slice(0, 1) || name.slice(0, 1);
+  return name.trim().slice(0, 1) || "?";
 }
 
 export function HousePanel() {
@@ -152,7 +153,7 @@ export function HousePanel() {
           <div className="hs-empty">
             <div className="hs-empty-icon"><svg viewBox="0 0 24 24" width="34" height="34" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round"><path d="M3 10.5 12 3l9 7.5"/><path d="M5 9.5V21h14V9.5"/><path d="M9 21v-6h6v6"/></svg></div>
             <div>小屋还很安静</div>
-            <div className="hs-empty-sub">说句话，见夏或见晚会来接（也可以 @ 她）</div>
+            <div className="hs-empty-sub">说句话，小屋成员会来接（也可以 @ 指定）</div>
           </div>
         )}
         {state?.stream.map((m) => (

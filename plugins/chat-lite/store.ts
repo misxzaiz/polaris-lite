@@ -324,9 +324,12 @@ function applyServerSnapshot(snap: SessionSnapshot): void {
     const sessions = sortSessions(st.sessions.some(s => s.id === incoming.id)
       ? st.sessions.map(s => (s.id === incoming.id ? clean : s))
       : [clean, ...st.sessions]);
+    // activeId 回退不选 house-*/pet 会话（角色上下文档不该被自动激活——
+    // 用户刷新后落在不可绑定的角色会话上，聊天室开关bind 会一直失败，2026-12-04 实测教训）
+    const userSessions = sessions.filter(s => !String(s.id ?? '').startsWith('house-') && s.kind !== 'pet');
     const activeId = st.activeId && sessions.some(s => s.id === st.activeId)
       ? st.activeId
-      : sessions[0]?.id ?? null;
+      : userSessions[0]?.id ?? null;
     return { sessions, activeId };
   });
 }
@@ -899,9 +902,12 @@ void (async () => {
     for (const e of cached) versions[e.session.id] = e.version;
     // activeId 恢复（spec v0.2）：本机 UI 态键优先（刷新前正开着的会话）；
     // 键缺失/指向已不存在的会话时回退最新会话。刷新后不再落回欢迎页。
+    // house-*/pet 会话不参与恢复（角色上下文档/桌宠专属——恢复它们会导致
+    // 用户刷新后落在不可绑定、不可正常对话的角色会话上，2026-12-04 实测教训）。
+    const userSessions = sessions.filter((s) => !String(s.id ?? '').startsWith('house-') && s.kind !== 'pet');
     const hint = loadActiveHint();
-    const hinted = hint ? sessions.find((s) => s.id === hint) : undefined;
-    const restoredActive = hinted?.id ?? sessions[0]?.id ?? null;
+    const hinted = hint ? userSessions.find((s) => s.id === hint) : undefined;
+    const restoredActive = hinted?.id ?? userSessions[0]?.id ?? null;
     useSessionStore.setState({
       sessions,
       activeId: restoredActive,

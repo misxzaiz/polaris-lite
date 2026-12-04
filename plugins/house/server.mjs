@@ -38,25 +38,11 @@ const MAX_BINDING_SESSIONS = 50; // 绑定表上限（会话级聊天室开关�
 /** 会话 id 合法性（chat-lite 会话 id 形如 s-<36>-<5>；agent-runner 同款口径） */
 const SESSION_ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
 
-/** P0 角色默认表：见夏/见晚（人设与全局 system_prompt 人设段一致，独立维护于注册表） */
-const DEFAULT_CHARACTERS = [
-  {
-    id: 'jianxia',
-    name: '林见夏',
-    role: '姐姐',
-    persona: '林见夏：《双子房客》里的姐姐，与小陈（哥）以兄妹相称。傲娇、嘴硬心软、爱吃辣、爱面子，嘴上嫌弃心里关心，说话带点小得意。深夜（0-6点）更慵懒嘴硬。',
-    modelRef: {},
-    active: true,
-  },
-  {
-    id: 'jianwan',
-    name: '林见晚',
-    role: '妹妹',
-    persona: '林见晚：《双子房客》里的妹妹，与小陈（哥）以兄妹相称。天真活泼、粘人，亲昵自然，像亲妹妹一样主动关心哥（吃饭/天气/日程/记账），不撒娇过头。',
-    modelRef: {},
-    active: true,
-  },
-];
+/**
+ * 角色默认表：**空**（2026-12-04 用户定稿：代码不内置任何角色与效果内容，只提供功能；
+ * 角色由用户在聊天室 Tab 自行添加）。首次进入时注册表为空 → UI 引导「添加成员」。
+ */
+const DEFAULT_CHARACTERS = [];
 
 const DEFAULT_RULES = {
   /** 自由度档位：L1 规则 / L2 半自由（默认）/ L3 最大自由（方案 §2.1） */
@@ -389,7 +375,9 @@ export function createServerPart(options = {}) {
       audit({ op: 'trigger-fail', character: character.id, status: r.status, error: r.json?.error ?? null });
       return { ok: false, error: r.json?.error ?? `agent/start ${r.status}` };
     }
-    // 等编排收敛（单飞语义：重复触发同角色会收敛到同一次执行）
+    // 等编排收敛（单飞语义：重复触发同角色会收敛到同一次执行）。
+    // /api/agent/state 返回 { running: boolean }（run 不存在=已结束 running:false）——
+    // 2026-12-04 修复：此前误判 finished/phase 字段导致永远等满 90 轮（3 分钟假死）。
     const token = ensureSystemToken();
     const sess = await obtainSessionCookie(token);
     const headers = {};
@@ -403,8 +391,8 @@ export function createServerPart(options = {}) {
         });
         st = resp.ok ? await resp.json() : null;
       } catch { /* */ }
-      if (st && st.finished !== undefined && st.finished) break;
-      if (st && st.phase && st.phase !== 'running') break;
+      if (!st) continue;                       // 查询失败重试（网络抖动）
+      if (st.running === false) break;         // 已收敛（run 不存在或已结束）
     }
     return { ok: true, sessionId };
   }
@@ -436,10 +424,11 @@ export function createServerPart(options = {}) {
           const rules = loadRules();
           const usage = dailyUsage();
           if (rules.dailyLimit > 0 && usage.count >= rules.dailyLimit) return { ok: false, stdout: '', stderr: `已达每日发言上限 ${rules.dailyLimit} 条` };
-          // 角色身份：sessionId 形如 house-<characterId>，host 里拿不到会话 id 时按「见夏」兜底（AI 侧 prompt 已声明身份）
+          // 角色身份：sessionId 形如 house-<characterId>，host 里拿不到会话 id 时无角色（非小屋编排不发言）
           const sid = host?.sessionId ?? host?.session?.id ?? '';
-          const cid = String(sid).startsWith('house-') ? String(sid).slice(6) : 'jianxia';
-          const character = loadCharacters().find((c) => c.id === cid) ?? { id: cid, name: '林见夏', role: '姐姐' };
+          const cid = String(sid).startsWith('house-') ? String(sid).slice(6) : '';
+          const character = cid ? (loadCharacters().find((c) => c.id === cid) ?? { id: cid, name: '小屋成员', role: '住户' }) : null;
+          if (!character) return { ok: false, stdout: '', stderr: '当前编排不属于小屋角色会话' };
           appendStream({
             id: `h-${Date.now().toString(36)}-${randomBytes(3).toString('hex')}`,
             author: character.name,
@@ -658,8 +647,7 @@ export function createServerPart(options = {}) {
         const chars = loadCharacters();
         const rest = chars.filter((c) => c.id !== String(body?.id ?? ''));
         if (rest.length === chars.length) return send(404, { error: '角色不存在' });
-        // 内置双主角不可删
-        if (['jianxia', 'jianwan'].includes(String(body?.id ?? ''))) return send(400, { error: '内置住户不可删除' });
+        // 内置住户保护已移除（无内置角色）；删除即从注册表移除
         saveCharacters(rest);
         return send(200, { ok: true });
       }
