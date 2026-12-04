@@ -90,8 +90,15 @@ export class MossLiveCall {
   private ws: WebSocket | null = null;
   private ctx: AudioContext | null = null;
   private stream: MediaStream | null = null;
-  private node: AudioWorkletNode | null = null;
-  private playNode: AudioWorkletNode | null = null;
+  private node: any = null;            // AudioWorkletNode | ScriptProcessorNode
+  private playNode: any = null;        // AudioWorkletNode | ScriptProcessorNode
+  private hasWorklet = false;
+  // ScriptProcessor 降级路径的状态（老 WebView 无 AudioWorklet 时用）
+  private spPlayQueue: Int16Array[] = [];
+  private spPlaySamples = 0;
+  private spPlayOff = 0;
+  private micTail: Float32Array | null = null;
+  private micPos = 0;
   private sid = '';
   private ev: MossEvents = {};
   private micOn = true;
@@ -119,12 +126,19 @@ export class MossLiveCall {
     }
     const { sessionId } = await res.json();
     this.sid = sessionId;
-    // 2. 浏览器音频基建
-    const AC = window.AudioContext;
+    // 2. 浏览器音频基建（老 WebView 无 AudioWorklet 时走 ScriptProcessor 降级）
+    const AC = window.AudioContext || (window as any).webkitAudioContext;
     this.ctx = new AC();
     await this.ctx.resume();
-    await this.ctx.audioWorklet.addModule('data:text/javascript;base64,' + btoa(CAPTURE_WORKLET));
-    await this.ctx.audioWorklet.addModule('data:text/javascript;base64,' + btoa(PLAY_WORKLET));
+    this.hasWorklet = !!(this.ctx as any).audioWorklet?.addModule;
+    if (this.hasWorklet) {
+      try {
+        await this.ctx.audioWorklet.addModule('data:text/javascript;base64,' + btoa(CAPTURE_WORKLET));
+        await this.ctx.audioWorklet.addModule('data:text/javascript;base64,' + btoa(PLAY_WORKLET));
+      } catch (e) {
+        this.hasWorklet = false; // worklet 加载失败也降级
+      }
+    }
     this.stream = await navigator.mediaDevices.getUserMedia({
       audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true },
     });
@@ -144,18 +158,50 @@ export class MossLiveCall {
         this.ws.send(JSON.stringify({ action: 'ping', timestamp: Date.now() }));
       }
     }, 10_000);
-    // 4. 采集：worklet → WS 二进制
+    // 4. 采集：worklet 或 ScriptProcessor → WS 二进制
     const src = this.ctx.createMediaStreamSource(this.stream);
-    this.node = new AudioWorkletNode(this.ctx, 'moss-capture');
-    this.node.port.onmessage = (e) => {
-      if (this.ws?.readyState === WebSocket.OPEN && this.micOn) {
-        this.ws.send(e.data); // ArrayBuffer（上行 PCM16 16k）
-      }
-    };
-    src.connect(this.node);
-    // 5. 播放
-    this.playNode = new AudioWorkletNode(this.ctx, 'moss-play');
-    this.playNode.connect(this.ctx.destination);
+    if (this.hasWorklet) {
+      this.node = new AudioWorkletNode(this.ctx, 'moss-capture');
+      this.node.port.onmessage = (e: MessageEvent) => {
+        if (this.ws?.readyState === WebSocket.OPEN && this.micOn) {
+          this.ws.send(e.data); // ArrayBuffer（上行 PCM16 16k）
+        }
+      };
+      src.connect(this.node);
+      this.playNode = new AudioWorkletNode(this.ctx, 'moss-play');
+      this.playNode.connect(this.ctx.destination);
+    } else {
+      // 降级：ScriptProcessorNode（旧 WebView 兼容，主线程处理，性能略差但可用）
+      const ctx = this.ctx;
+      this.node = ctx.createScriptProcessor(2048, 1, 1);
+      this.node.onaudioprocess = (e: any) => {
+        if (!this.micOn) return;
+        const ch = e.inputBuffer.getChannelData(0);
+        this.pushMicChunk(ch);
+      };
+      src.connect(this.node);
+      this.node.connect(ctx.destination); // SP 必须连 destination 才跑（静音串过）
+      this.playNode = ctx.createScriptProcessor(2048, 1, 1);
+      this.playNode.onaudioprocess = (e: any) => {
+        const out = e.outputBuffer.getChannelData(0);
+        let i = 0;
+        while (i < out.length && this.spPlayQueue.length) {
+          const blk = this.spPlayQueue[0];
+          const take = Math.min(blk.length - this.spPlayOff, out.length - i);
+          for (let k = 0; k < take; k++) out[i + k] = blk[this.spPlayOff + k] / 32768;
+          i += take; this.spPlayOff += take; this.spPlaySamples -= take;
+          if (this.spPlayOff >= blk.length) { this.spPlayQueue.shift(); this.spPlayOff = 0; }
+        }
+        if (i < out.length) out.fill(0, i);
+        // 播放缓冲上限 2s（防弱网堆积）
+        if (this.spPlaySamples > ctx.sampleRate * 2) {
+          while (this.spPlayQueue.length && this.spPlaySamples > ctx.sampleRate) {
+            this.spPlaySamples -= this.spPlayQueue.shift()!.length;
+          }
+        }
+      };
+      this.playNode.connect(ctx.destination);
+    }
     this.ev.onState?.('live');
     this.startLevelMonitor();
   }
@@ -163,8 +209,13 @@ export class MossLiveCall {
   /** 上游 JSON 事件解释（协议名对齐 MOSS /v1/realtime） */
   private handleMessage(data: ArrayBuffer | string) {
     if (typeof data !== 'string') {
-      // 下行音频 PCM16 48k → 播放 worklet
-      this.playNode?.port.postMessage(data, [data]);
+      // 下行音频 PCM16 48k → 播放（worklet 或降级队列）
+      if (this.hasWorklet) {
+        this.playNode?.port.postMessage(data, [data]);
+      } else {
+        this.spPlayQueue.push(new Int16Array(data));
+        this.spPlaySamples += (data.byteLength / 2) | 0;
+      }
       return;
     }
     let evt: any;
@@ -185,6 +236,40 @@ export class MossLiveCall {
 
   /** 麦克风开关（上行停止发送即可，采集管道保持） */
   setMic(on: boolean) { this.micOn = on; }
+
+  /** ScriptProcessor 降级路径：线性插值重采样到 16k PCM16，按 320 样本（20ms）发帧 */
+  private pushMicChunk(ch: Float32Array) {
+    const ratio = (this.ctx?.sampleRate ?? 48000) / 16000;
+    if (this.micTail) {
+      // 与上块尾部拼接（读指针可能跨界）
+      const merged = new Float32Array(this.micTail.length + ch.length);
+      merged.set(this.micTail); merged.set(ch, this.micTail.length);
+      this.consumeMic(merged, ratio);
+    } else {
+      this.consumeMic(ch, ratio);
+    }
+  }
+  private consumeMic(ch: Float32Array, ratio: number) {
+    const out: number[] = [];
+    let pos = this.micPos;
+    while (pos + 1 < ch.length) {
+      const i = Math.floor(pos), frac = pos - i;
+      out.push(ch[i] * (1 - frac) + ch[i + 1] * frac);
+      pos += ratio;
+      if (out.length >= 320) { this.sendMicFrame(out.splice(0, 320)); }
+    }
+    if (out.length) this.sendMicFrame(out);
+    this.micTail = ch.slice(Math.floor(pos)); this.micPos = pos - Math.floor(pos);
+  }
+  private sendMicFrame(arr: number[]) {
+    if (this.ws?.readyState !== WebSocket.OPEN) return;
+    const pcm = new Int16Array(arr.length);
+    for (let i = 0; i < arr.length; i++) {
+      const v = Math.max(-1, Math.min(1, arr[i]));
+      pcm[i] = v < 0 ? v * 0x8000 : v * 0x7fff;
+    }
+    this.ws.send(pcm.buffer);
+  }
 
   /** 侧边音量监视（发 UI 波形用，纯本地，不上传） */
   private startLevelMonitor() {
