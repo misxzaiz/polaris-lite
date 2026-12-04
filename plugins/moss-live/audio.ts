@@ -130,6 +130,12 @@ export class MossLiveCall {
     const AC = window.AudioContext || (window as any).webkitAudioContext;
     this.ctx = new AC();
     await this.ctx.resume();
+    // 非安全上下文（HTTP+IP 访问的安卓壳/浏览器）navigator.mediaDevices 为 undefined：
+    // 直接抛友好错误（teardown 兜底），不裸崩 "reading 'getUserMedia'"
+    if (!navigator.mediaDevices?.getUserMedia) {
+      this.teardown('mic_unsupported');
+      throw new Error('当前环境无法访问麦克风（需 HTTPS 或本地 localhost）。请用 https 地址或本机 127.0.0.1 打开页面。');
+    }
     this.hasWorklet = !!(this.ctx as any).audioWorklet?.addModule;
     if (this.hasWorklet) {
       try {
