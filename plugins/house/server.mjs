@@ -432,6 +432,15 @@ export function createServerPart(options = {}) {
               const msgs = Array.isArray(rrec?.session?.messages) ? rrec.session.messages : [];
               const last = [...msgs].reverse().find((m) => m?.role === 'assistant' && typeof m.content === 'string' && m.content.trim() && !m.streaming);
               if (!last) return;
+              // 去重：前端已 commit 同内容回复（占位气泡 a-house-*）则跳过，避免双写重复
+              try {
+                const usid = rec.sid;
+                const urec = svc?.readRecord?.(usid);
+                const umsgs = Array.isArray(urec?.session?.messages) ? urec.session.messages : [];
+                const dup = umsgs.some((m) => m?.role === 'assistant' && m?.author === c.name
+                  && typeof m.content === 'string' && m.content.trim() === last.content.trim());
+                if (dup) return; // 前端已落，兜底退场
+              } catch { /* 读取失败继续兜底 */ }
               svc?.mergeMessages?.(rec.sid, null, [{
                 id: `h-${Date.now().toString(36)}-${randomBytes(3).toString('hex')}`,
                 role: 'assistant', content: last.content,
