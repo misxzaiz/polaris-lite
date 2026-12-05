@@ -11,6 +11,11 @@ import android.view.Window;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebResourceResponse;
 import android.webkit.WebView;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.net.InetAddress;
+import java.net.ServerSocket;
+import java.net.Socket;
 import androidx.activity.OnBackPressedCallback;
 import androidx.core.view.WindowCompat;
 import androidx.core.view.WindowInsetsCompat;
@@ -105,11 +110,13 @@ public class MainActivity extends BridgeActivity {
         WebView webView = getBridge().getWebView();
 
         if (serverUrl != null && !serverUrl.isEmpty()) {
-            // 已配置：直接进电脑源（连接档）。每次 onResume 幂等——已在目标源则不重复加载
+            // 已配置：经壳内 127.0.0.1 反代进电脑源（localhost = 安全上下文，剪贴板/定位解锁）。
+            // 代理失败（极端）回退直连。每次 onResume 幂等——已在目标源则不重复加载
             currentServerUrl = serverUrl;
+            String target = proxiedUrl(webView, serverUrl);
             String current = webView.getUrl();
-            if (current == null || !current.startsWith(serverUrl)) {
-                webView.loadUrl(serverUrl, java.util.Collections.emptyMap());
+            if (current == null || !current.startsWith(target)) {
+                webView.loadUrl(target, java.util.Collections.emptyMap());
             }
             hookClientOnce(webView);
         } else if (!bootstrapHooked) {
@@ -199,10 +206,19 @@ public class MainActivity extends BridgeActivity {
             return false; // 交 WebView（与 Bridge.launchIntent 的 data/blob 口径一致）
         }
         if ("http".equals(scheme) || "https".equals(scheme)) {
-            Uri base = Uri.parse(currentServerUrl != null ? currentServerUrl : "https://localhost/");
+            // 走反代时页面 origin 是 127.0.0.1:port，同源判定要认它（而不是上游域名）
+            String baseStr;
+            if (proxyPort > 0 && "http".equals(Uri.parse(currentServerUrl != null ? currentServerUrl : "https://localhost/").getScheme())
+                    && currentServerUrl != null) {
+                baseStr = "http://127.0.0.1:" + proxyPort + "/";
+            } else {
+                baseStr = currentServerUrl != null ? currentServerUrl : "https://localhost/";
+            }
+            Uri base = Uri.parse(baseStr);
             String baseHost = base.getHost();
             String urlHost = url.getHost();
-            boolean sameOrigin = baseHost != null && baseHost.equals(urlHost) && base.getScheme().equals(scheme);
+            boolean sameOrigin = baseHost != null && baseHost.equals(urlHost) && base.getScheme().equals(scheme)
+                    && (base.getPort() < 0 || base.getPort() == url.getPort());
             if (!sameOrigin) {
                 try {
                     startActivity(new Intent(Intent.ACTION_VIEW, url));
@@ -213,7 +229,7 @@ public class MainActivity extends BridgeActivity {
         return false;
     }
 
-    /** 引导页提交：plite://set-server?u=<encoded url> → 原生存址并切源 */
+    /** 引导页提交：plite://set-server?u=<encoded url> → 原生存址并经代理切源 */
     private boolean handleMaybePliteUrl(WebView view, String url) {
         try {
             String u = Uri.parse(url).getQueryParameter("u");
@@ -221,10 +237,118 @@ public class MainActivity extends BridgeActivity {
                 if (!u.endsWith("/")) u = u + "/";
                 getSharedPreferences(PREFS, MODE_PRIVATE).edit().putString(KEY_URL, u).apply();
                 currentServerUrl = u;
-                view.loadUrl(u, java.util.Collections.emptyMap());
+                view.loadUrl(proxiedUrl(view, u), java.util.Collections.emptyMap());
                 return true;
             }
         } catch (Exception ignored) { }
         return false;
+    }
+
+    /** 取 WebView 应加载的地址：上游是 http 时走 127.0.0.1 反代（安全上下文），否则直连 */
+    private String proxiedUrl(WebView view, String upstreamUrl) {
+        if (upstreamUrl.startsWith("https://")) return upstreamUrl; // https 本身就是安全上下文
+        String local = startProxy(upstreamUrl);
+        return local != null ? local : upstreamUrl; // 代理失败回退直连（旧行为）
+    }
+
+    // ==================== 127.0.0.1 反代（安全上下文解锁） ====================
+    // 背景：navigator.clipboard / geolocation 等原生 web API 要求「安全上下文」
+    // （HTTPS 或 localhost）。用户的电脑地址是 http://内网穿透域名 → WebView 直连
+    // 时这些 API 全被禁。解法：壳内起 127.0.0.1 反代，WebView 走
+    // http://127.0.0.1:PORT/（localhost 天然算安全上下文），代理转发到真实上游。
+    // SSE：透明转发（读到 EOF 即回写，不缓冲）。
+
+    private volatile int proxyPort = 0;
+    private volatile String proxyUpstreamBase = null; // e.g. "http://xxx.example.com"
+
+    /** 启动反代（幂等）：返回 WebView 应加载的本地代理 URL，失败返回 null（回退直连） */
+    private synchronized String startProxy(String upstreamUrl) {
+        if (proxyPort > 0 && proxyUpstreamBase != null) {
+            return proxyUpstreamBase.equals(hostOf(upstreamUrl)) ? "http://127.0.0.1:" + proxyPort + "/" : restartProxy(upstreamUrl);
+        }
+        try {
+            String host = hostOf(upstreamUrl);
+            ServerSocket server = new ServerSocket(0, 8, InetAddress.getByName("127.0.0.1"));
+            proxyPort = server.getLocalPort();
+            proxyUpstreamBase = host;
+            Thread t = new Thread(() -> {
+                while (!server.isClosed()) {
+                    try {
+                        Socket client = server.accept();
+                        Thread w = new Thread(() -> pipe(client, host));
+                        w.setDaemon(true);
+                        w.start();
+                    } catch (Exception e) {
+                        if (server.isClosed()) return;
+                    }
+                }
+            }, "plite-proxy");
+            t.setDaemon(true);
+            t.start();
+            return "http://127.0.0.1:" + proxyPort + "/";
+        } catch (Exception e) {
+            proxyPort = 0;
+            return null;
+        }
+    }
+
+    private String restartProxy(String upstreamUrl) {
+        proxyPort = 0;
+        proxyUpstreamBase = null;
+        return startProxy(upstreamUrl);
+    }
+
+    /** "http://host:port/path/" → "http://host:port"（去路径，保留 scheme+authority） */
+    private static String hostOf(String url) {
+        int schemeEnd = url.indexOf("://");
+        if (schemeEnd < 0) return url;
+        int pathStart = url.indexOf('/', schemeEnd + 3);
+        return pathStart < 0 ? url : url.substring(0, pathStart);
+    }
+
+    /** 单连接双向管道：读 HTTP 请求 → 重写 Host 头转发上游 → 流式回写响应 */
+    private void pipe(Socket client, String upstreamHost) {
+        try {
+            java.net.URL up = new java.net.URL(upstreamHost);
+            int upPort = up.getPort() < 0 ? (up.getProtocol().equals("https") ? 443 : 80) : up.getPort();
+            Socket serverSock = new Socket(up.getHost(), upPort);
+            serverSock.setTcpNoDelay(true);
+            // 逐行读请求头直到空行，重写 Host，原样转发其余（含 cookie）
+            java.io.BufferedReader head = new java.io.BufferedReader(new java.io.InputStreamReader(client.getInputStream(), "ISO-8859-1"));
+            java.io.OutputStream upOut = serverSock.getOutputStream();
+            String line;
+            String hostHeader = up.getHost() + (up.getPort() > 0 && up.getPort() != 80 && up.getPort() != 443 ? ":" + up.getPort() : "");
+            while ((line = head.readLine()) != null) {
+                if (line.isEmpty()) { upOut.write("\r\n".getBytes("ISO-8859-1")); break; }
+                if (line.toLowerCase().startsWith("host:")) {
+                    upOut.write(("Host: " + hostHeader + "\r\n").getBytes("ISO-8859-1"));
+                } else {
+                    upOut.write((line + "\r\n").getBytes("ISO-8859-1"));
+                }
+            }
+            // 双向拷贝线程：上行（客户端→上游，含请求体/SSE 后续）
+            final InputStream clientIn = client.getInputStream();
+            final java.io.OutputStream serverOut = serverSock.getOutputStream();
+            Thread up1 = new Thread(() -> { try { copy(clientIn, serverOut); } catch (Exception ignored) { } });
+            up1.setDaemon(true);
+            up1.start();
+            // 下行（上游→客户端，响应头+体；SSE 逐字节直通）
+            copy(serverSock.getInputStream(), client.getOutputStream());
+        } catch (Exception ignored) {
+        } finally {
+            try { client.close(); } catch (Exception ignored) { }
+        }
+    }
+
+    private static void copy(InputStream in, OutputStream out) throws java.io.IOException {
+        byte[] buf = new byte[8192];
+        try {
+            int n;
+            while ((n = in.read(buf)) >= 0) {
+                out.write(buf, 0, n);
+                out.flush();
+            }
+        } catch (Exception ignored) { }
+        try { out.close(); } catch (Exception ignored) { }
     }
 }
