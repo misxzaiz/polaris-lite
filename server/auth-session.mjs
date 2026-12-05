@@ -41,7 +41,10 @@ export function createAuthMiddleware(options = {}) {
   const ownerFile = resolve(options.ownerFile ?? `${dataDir}/auth-owner.json`);
   const sessionsFile = resolve(options.sessionsFile ?? `${dataDir}/auth-sessions.json`);
   const secureCookies = !!options.secureCookies;
-  const ttlMs = options.sessionTtlMs ?? TTL_MS;
+  // 会话时长：默认 12h；手机端点场景可用 PLITE_SESSION_TTL_MS 拉长
+  // （如 30 天），治「手机 WebView 每天要重新登录」。设为 0 = 用默认。
+  const envTtl = Number(process.env.PLITE_SESSION_TTL_MS);
+  const ttlMs = options.sessionTtlMs ?? (Number.isFinite(envTtl) && envTtl > 0 ? envTtl : TTL_MS);
 
   const sessions = new Map();
   /** 临时 Bearer 凭证（token → {expiresAt, owner}）；仅本地 IP 可用，重启即失效 */
@@ -392,6 +395,7 @@ export function createAuthMiddleware(options = {}) {
     ownerFile,
     sessionsFile,
     tempTokens,
+    sessionTtlMs: ttlMs,
     tempTokenLimits: { defaultMs: TEMP_TOKEN_DEFAULT_MS, minMs: TEMP_TOKEN_MIN_MS, maxMs: TEMP_TOKEN_MAX_MS },
     verifyTempToken: (token) => { const e = tempTokens.get(token); if (!e || e.expiresAt < Date.now()) return false; return e.owner === (readOwner()?.username ?? ''); },
   };
