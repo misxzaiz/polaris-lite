@@ -283,6 +283,8 @@ function startChannel(): void {
   let lastConnectAt = 0;
   let attempt = 0;
   let lastServerSignalAt = 0; // 最近一次收到服务端信号的时间（SSE 事件/poll 成功）
+  /** 轮询链代数：每次 connect() 递增；旧链发现代数过期即自行终止（防并发链） */
+  let pollEpoch = 0;
 
   /** 执行指令并回传结果（SSE 与轮询共用） */
   const runCommand = async (commandId: string, action: string, payload: Record<string, unknown>) => {
@@ -314,7 +316,11 @@ function startChannel(): void {
     attempt += 1;
     void channelLog(`connect #${attempt}`);
     channelError = attempt > 1 ? `第 ${attempt} 次重试连接中…` : '';
-    // 旧轮询定时器随连接重建而废弃（pollOnce 闭包引用旧 es，重连后由新循环接管）
+    // 旧轮询定时器随连接重建而废弃（pollOnce 闭包引用旧 es，重连后由新循环接管）。
+    // 2026-12-06 加代数守卫：只 clearTimeout 最后一个 timer 不够——旧链可能已经排了
+    // 自己的下一拍，实测同一秒 5 次 poll 即多条链并存。代数过期让旧链自行终止。
+    pollEpoch += 1;
+    const myEpoch = pollEpoch;
     window.clearTimeout(pollTimer);
     pollTimer = 0;
     notifyChannel();
@@ -345,7 +351,12 @@ function startChannel(): void {
         attempt = 0;
         channelError = '';
         const { deviceId: id } = JSON.parse((ev as MessageEvent).data) as { deviceId: string };
-        channelState = { deviceId: id, consented: false, online: true };
+        // 2026-12-06 修 UI 抖动：旧代码无条件写 consented:false，每次 SSE 重连都把面板
+        // 打回「允许」按钮，等 register() 异步返回才变回「已允许」。实测 10 分钟内
+        // 59 次 sse-connect = 59 次「允许↔已允许」翻转，用户看到的就是「一直在跳动」。
+        // 这里保留同一设备的既有 consented，真实状态交给 register() 向服务端核对后收敛。
+        const prevConsented = channelState?.deviceId === id ? channelState.consented : false;
+        channelState = { deviceId: id, consented: prevConsented, online: true };
         notifyChannel();
         void register(id);
       });
@@ -377,6 +388,11 @@ function startChannel(): void {
             for (const c of j?.commands ?? []) void runCommand(c.commandId, c.action, c.payload);
           }
         } catch { /* 轮询失败：下轮再试 */ }
+        // 代数过期 → 本链已被更新的 connect() 取代，立刻终止，不再排下一拍。
+        if (myEpoch !== pollEpoch) {
+          void channelLog('poll chain superseded, stop');
+          return;
+        }
         // 间隔自适应：15s 内有服务端信号（SSE ping/command 或 poll 成功）→ 30s 长间隔；
         // SSE 静默 → 5s 短间隔保命令低延迟。轮询链永不停止。
         const idle = Date.now() - lastServerSignalAt > 15_000;
@@ -386,16 +402,6 @@ function startChannel(): void {
       es.addEventListener('registered', () => { lastServerSignalAt = Date.now(); });
       es.addEventListener('command', () => { lastServerSignalAt = Date.now(); });
       es.addEventListener('ping', () => { lastServerSignalAt = Date.now(); });
-      // ---- 看门狗：30s 内无任何服务端信号 → 强制重建 SSE ----
-      // 独立于 SSE 事件循环（setInterval 不会被单次事件丢失卡死），
-      // 治「SSE 被无声掐死但 onerror 不触发」的盲区。
-      window.setInterval(() => {
-        if (Date.now() - lastServerSignalAt > 30_000) {
-          void channelLog('watchdog: no server signal 30s, force reconnect SSE');
-          try { es?.close(); } catch { /* 已断 */ }
-          connect();
-        }
-      }, 10_000);
       void pollOnce(); // 轮询链启动后永不停（间隔自适应 5s/30s）
       es.addEventListener('registered', () => { lastServerSignalAt = Date.now(); void channelLog('sse registered'); });
       es.addEventListener('ping', () => {
@@ -430,6 +436,21 @@ function startChannel(): void {
       };
     });
   };
+  // ---- 看门狗：30s 内无任何服务端信号 → 强制重建 SSE ----
+  // 独立于 SSE 事件循环（setInterval 不会被单次事件丢失卡死），
+  // 治「SSE 被无声掐死但 onerror 不触发」的盲区。
+  //
+  // 2026-12-06 修泄漏：旧代码把 setInterval 写在 connect() 内部，每次重连都注册一个
+  // 且从不 clearInterval → 定时器累积、重连越来越密（实测同一秒 7 次 sse-connect，
+  // 10 分钟 59 次）。现在只在 startChannel 注册一次（started 守卫保证本函数只跑一次）。
+  window.setInterval(() => {
+    if (Date.now() - lastServerSignalAt > 30_000) {
+      void channelLog('watchdog: no server signal 30s, force reconnect SSE');
+      try { es?.close(); } catch { /* 已断 */ }
+      connect();
+    }
+  }, 10_000);
+
   connect();
 
   // 手机切后台时 WebView 冻结，SSE 会在服务端超时判离线；回到前台立即重建通道，
@@ -469,25 +490,44 @@ function startChannel(): void {
   };
 }
 
-async function register(deviceId: string): Promise<void> {
-  const res = await fetch('/api/phone/register', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    credentials: 'include',
-    body: JSON.stringify({
-      deviceId,
-      name: IS_PHONE ? '手机' : '浏览器',
-      kind: IS_PHONE ? 'phone' : 'desktop',
-      capabilities: DECLARED_CAPS,
-    }),
-  }).catch(() => null);
-  if (!res) return;
-  const data = (await res.json().catch(() => null)) as { ok?: boolean; consentRequired?: boolean; consented?: boolean } | null;
-  if (data?.consented) {
-    channelState = { deviceId, consented: true, online: true };
-    notifyChannel();
+/** register 并发去重：deviceId → 在途 Promise（重连风暴时实测并发几十次 register） */
+const registerInFlight = new Map<string, Promise<void>>();
+
+async function register(deviceId: string, opts: { force?: boolean } = {}): Promise<void> {
+  // 同一 deviceId 的并发 register 复用同一个在途请求，避免重连风暴打爆服务端。
+  // force=true 供 consent() 用：用户刚点完「允许」，必须拿**提交之后**的新状态，
+  // 绝不能复用一个在 consent 之前发出的在途请求（那会返回 consentRequired，
+  // 表现为「点了允许没反应」）。
+  if (!opts.force) {
+    const inflight = registerInFlight.get(deviceId);
+    if (inflight) return inflight;
   }
-  // consentRequired → 等用户在面板点「允许」
+  const run = (async () => {
+    const res = await fetch('/api/phone/register', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      credentials: 'include',
+      body: JSON.stringify({
+        deviceId,
+        name: IS_PHONE ? '手机' : '浏览器',
+        kind: IS_PHONE ? 'phone' : 'desktop',
+        capabilities: DECLARED_CAPS,
+      }),
+    }).catch(() => null);
+    if (!res) return;
+    const data = (await res.json().catch(() => null)) as { ok?: boolean; consentRequired?: boolean; consented?: boolean } | null;
+    if (data?.consented) {
+      channelState = { deviceId, consented: true, online: true };
+      notifyChannel();
+    } else if (data?.consentRequired && channelState?.deviceId === deviceId && channelState.consented) {
+      // 服务端明确说未授权（用户在别处取消允许 / 名册被清）→ 收敛到 false。
+      // 旧代码对这个分支什么都不做，状态会一直停在过期的「已允许」。
+      channelState = { ...channelState, consented: false };
+      notifyChannel();
+    }
+  })();
+  registerInFlight.set(deviceId, run);
+  try { await run; } finally { registerInFlight.delete(deviceId); }
 }
 
 // ---- 门面半边：cap.tool.phone（桌面/手机上都注册；执行在服务端路由）----
@@ -561,8 +601,9 @@ export function PhoneAgentPanel() {
       credentials: 'include',
       body: JSON.stringify({ deviceId: state.deviceId, allow, name: IS_PHONE ? '手机' : '浏览器', kind: IS_PHONE ? 'phone' : 'desktop' }),
     });
-    // 重新走 register 让服务端接受能力上报
-    await register(state.deviceId);
+    // 重新走 register 让服务端接受能力上报。
+    // force：必须拿 consent 提交**之后**的状态，不能复用在途的旧请求。
+    await register(state.deviceId, { force: true });
   };
 
   return (
