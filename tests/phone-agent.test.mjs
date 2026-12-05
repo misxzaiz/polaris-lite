@@ -150,6 +150,106 @@ test('hello：登录后可用（前端握手探针）', async (t) => {
   assert.equal(r.json.ok, true);
 });
 
+/** 读审计日志最后一条指定 op 的记录 */
+function lastAudit(dataDir, op) {
+  const lines = readFileSync(join(dataDir, 'phone-audit.log'), 'utf8')
+    .trim().split('\n').map((l) => { try { return JSON.parse(l); } catch { return null; } }).filter(Boolean);
+  return lines.filter((l) => l.op === op).pop();
+}
+
+test('401 审计区分「没带 cookie」与「cookie 失效」（2026-12-06 回归）', async (t) => {
+  // 背景：此前 573 条 401 只记 path+ua，两种情况分不开，排查反复误判（先后归因反代吞
+  // POST 体、随机端口、SSE 振荡，全错）。现在必须一眼可辨。
+  const { root, dist, dataDir } = tempRoot();
+  const env = await startHost(t, { root, dist, dataDir });
+
+  // ① 完全不带 cookie
+  const anon = env.client();
+  const r1 = await anon.send('/api/phone/hello');
+  assert.equal(r1.status, 401);
+  const a1 = lastAudit(dataDir, 'auth-rejected');
+  assert.equal(a1.hasCookie, false, '无 cookie 时 hasCookie 必须为 false');
+  assert.equal(a1.verdict, 'no-cookie-sent');
+  assert.equal(a1.sidDigest, undefined, '无 cookie 不应有 sidDigest');
+
+  // ② 带了 cookie 但服务端无此会话（伪造一个不存在的 sid）
+  const res = await fetch(env.base + '/api/phone/hello', { headers: { cookie: 'plite.sid=deadbeefdeadbeefdeadbeef' } });
+  assert.equal(res.status, 401);
+  const a2 = lastAudit(dataDir, 'auth-rejected');
+  assert.equal(a2.hasCookie, true, '带了 cookie 时 hasCookie 必须为 true');
+  assert.equal(a2.verdict, 'cookie-present-but-invalid');
+  assert.ok(a2.sidDigest && a2.sidDigest.length === 12, 'sidDigest 应为 12 位不可逆摘要');
+  assert.ok(!a2.sidDigest.includes('deadbeef'), '摘要不得泄露原始 sid');
+});
+
+test('client-report：免鉴权自报告写入审计且不回显内容', async (t) => {
+  // 端点必须免鉴权——手机卡 401 时恰恰没有合法会话，若放在门禁后则最需要数据的场景
+  // 永远拿不到数据。
+  const { root, dist, dataDir } = tempRoot();
+  const env = await startHost(t, { root, dist, dataDir });
+  const anon = env.client();
+
+  const r = await anon.send('/api/phone/client-report', {
+    method: 'POST',
+    body: {
+      reason: 'hello-401',
+      origin: 'http://127.0.0.1:8730',
+      href: 'http://127.0.0.1:8730/',
+      isPhone: true,
+      secureContext: true,
+      cookieVisible: false,
+      deviceId: 'dev-abc123',
+      hasLocalDeviceId: true,
+      channelError: '登录会话无效（401）',
+    },
+  });
+  assert.equal(r.status, 200, '免鉴权端点未登录也应 200');
+  assert.deepEqual(r.json, { ok: true }, '只回 {ok:true}，不回显任何上报内容');
+
+  const a = lastAudit(dataDir, 'client-report');
+  assert.equal(a.reason, 'hello-401');
+  assert.equal(a.origin, 'http://127.0.0.1:8730', 'origin 是定位随机端口/漂移的关键');
+  assert.equal(a.isPhone, true);
+  assert.equal(a.secureContext, true);
+  assert.equal(a.hasLocalDeviceId, true);
+  assert.equal(a.hasCookie, false, '服务端视角：这次上报本身没带会话 cookie');
+});
+
+test('client-report：超长字段被截断，且不产生副作用', async (t) => {
+  const { root, dist, dataDir } = tempRoot();
+  const env = await startHost(t, { root, dist, dataDir });
+  const anon = env.client();
+
+  const r = await anon.send('/api/phone/client-report', {
+    method: 'POST',
+    body: { reason: 'x'.repeat(500), origin: 'y'.repeat(500), channelError: 'z'.repeat(500) },
+  });
+  assert.equal(r.status, 200);
+  const a = lastAudit(dataDir, 'client-report');
+  assert.ok(a.reason.length <= 40, 'reason 截断到 40');
+  assert.ok(a.origin.length <= 120, 'origin 截断到 120');
+  assert.ok(a.channelError.length <= 160, 'channelError 截断到 160');
+
+  // 免鉴权端点绝不能碰设备表：未登录上报后 AI 仍然看不到任何设备
+  const c = await login(t, env);
+  const cmd = await c.send('/api/phone/command', { method: 'POST', body: { action: 'notify', payload: {} } });
+  assert.equal(cmd.status, 404);
+  assert.equal(cmd.json.code, 'NO_DEVICE', '自报告不得让设备进名册');
+});
+
+test('client-report：畸形 JSON 不崩（审计仍记一条）', async (t) => {
+  const { root, dist, dataDir } = tempRoot();
+  const env = await startHost(t, { root, dist, dataDir });
+  const res = await fetch(env.base + '/api/phone/client-report', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: '{not json',
+  });
+  assert.equal(res.status, 200);
+  const a = lastAudit(dataDir, 'client-report');
+  assert.ok(a, '畸形 body 也应留一条审计');
+});
+
 test('全链路：consent → AI 指令下发 → 手机执行 → 结果回传', async (t) => {
   const env = await startHost(t, tempRoot());
   const owner = await login(t, env);

@@ -46,6 +46,10 @@ module.exports = {
         // deploy-panel 的唯一开关：9825 生产不设此变量 → /api/deploy/* 全 404，
         // 「部署」按钮即使被发布过去也点不出任何动作。
         PLITE_DEPLOY_PANEL: '1',
+        // 会话时长 30 天（默认 12h）。fc10749 已让 auth-session 支持此变量，但当时
+        // 只提交了代码、没配这里 → 修复从未生效（实测 4 个会话全是 12h TTL）。
+        // 手机 WebView 每天重登一次正是 12h 过期的表现。
+        PLITE_SESSION_TTL_MS: String(30 * 24 * 60 * 60 * 1000),
       },
       out_file: './logs/pm2-out.log',
       error_file: './logs/pm2-error.log',

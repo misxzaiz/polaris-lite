@@ -34,7 +34,7 @@
  */
 import { existsSync, mkdirSync, readFileSync, appendFileSync, renameSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { randomUUID } from 'node:crypto';
+import { randomUUID, createHash } from 'node:crypto';
 
 const HEARTBEAT_SSE_MS = 15_000;   // 服务端 SSE ping 间隔
 const ONLINE_TIMEOUT_MS = 45_000;  // 超此无心跳判离线
@@ -43,6 +43,22 @@ const RESULT_LIMIT = 64 * 1024;    // 结果 64KB 上限
 const RESULT_HEAD_KEEP = 32 * 1024;
 const RESULT_TAIL_KEEP = 32 * 1024;
 const DEVICE_ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
+/** 会话 cookie 名（与 server/auth-session.mjs 的 COOKIE 一致；仅用于审计观测） */
+const SESSION_COOKIE = 'plite.sid';
+/** 审计里 sid 只留不可逆摘要前 12 位——够比对「同一个会话」，不泄露可冒用的凭据 */
+const sidDigest = (sid) => createHash('sha256').update(`sid:${sid}`).digest('hex').slice(0, 12);
+
+/** 从 Cookie 头里取出会话 sid（审计用；鉴权仍以 auth.getSession 为唯一权威） */
+function readSessionCookie(req) {
+  for (const part of String(req.headers.cookie ?? '').split(';')) {
+    const i = part.indexOf('=');
+    if (i < 0) continue;
+    if (part.slice(0, i).trim() !== SESSION_COOKIE) continue;
+    const raw = part.slice(i + 1).trim();
+    try { return decodeURIComponent(raw); } catch { return raw; }
+  }
+  return '';
+}
 
 /** 截断超限结果（头尾保留 + truncated 标记，对齐 agent-bash 的输出策略） */
 function clampResult(data) {
@@ -103,6 +119,9 @@ export function createServerPart(options = {}) {
   const outbox = new Map();
   const pollers = new Map();
   const pendings = new Map();
+  /** 自报告端点限速：ip → 上次上报时间（免鉴权端点必须防刷日志） */
+  const reportThrottle = new Map();
+  const REPORT_MIN_INTERVAL_MS = 3_000;
   const POLL_FRESH_MS = 35_000; // 配合前端轮询长间隔 30s（SSE 活着时省电模式），避免误判离线
 
   function collectBody(req, limit = 256 * 1024) {
@@ -150,18 +169,65 @@ export function createServerPart(options = {}) {
     const [pathname] = (req.url ?? '').split('?');
     if (!pathname.startsWith('/api/phone/')) return next?.();
 
+    // ---- 手机端自报告（必须在鉴权门禁之前）----
+    // 存在意义：手机卡在 401 时恰恰**没有**合法会话，若把上报端点也放在门禁后面，
+    // 最需要诊断数据的场景反而永远拿不到数据。故此端点故意免鉴权。
+    // 安全边界：只写审计日志、只回 {ok:true}、不回显任何请求内容；字段白名单 + 截断；
+    // 单 IP 限速防刷日志。它不读设备表、不下发指令、不产生任何副作用。
+    if (pathname === '/api/phone/client-report' && req.method === 'POST') {
+      const ip = req.socket?.remoteAddress ?? 'unknown';
+      const last = reportThrottle.get(ip) ?? 0;
+      if (Date.now() - last < REPORT_MIN_INTERVAL_MS) {
+        res.writeHead(429, { 'Content-Type': 'application/json' });
+        return res.end(JSON.stringify({ ok: false, code: 'REPORT_THROTTLED' }));
+      }
+      reportThrottle.set(ip, Date.now());
+      if (reportThrottle.size > 200) {
+        for (const [k, v] of reportThrottle) if (Date.now() - v > 60_000) reportThrottle.delete(k);
+      }
+      const { body } = await collectBody(req, 8 * 1024);
+      let b = {};
+      try { b = JSON.parse(body || '{}'); } catch { b = {}; }
+      const pick = (v, n = 120) => String(v ?? '').slice(0, n);
+      audit({
+        op: 'client-report',
+        reason: pick(b.reason, 40),
+        origin: pick(b.origin),
+        href: pick(b.href, 160),
+        isPhone: b.isPhone === true,
+        secureContext: b.secureContext === true,
+        cookieVisible: b.cookieVisible === true,
+        deviceId: pick(b.deviceId, 64),
+        hasLocalDeviceId: b.hasLocalDeviceId === true,
+        channelError: pick(b.channelError, 160),
+        ua: pick(req.headers['user-agent'], 80),
+        // 服务端视角：这次上报请求自己带没带会话 cookie
+        hasCookie: !!readSessionCookie(req),
+      });
+      res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+      return res.end(JSON.stringify({ ok: true }));
+    }
+
     // 门禁：会话 cookie 或本地回环 Bearer 临时凭证（agent-runner 的 phone 工具
     // loopback 调用走 Bearer，与 agent-bash/fs/preview 等工具端点同一纪律）
     const bearer = String(req.headers.authorization ?? '');
     const bearerOk = bearer.startsWith('Bearer ') && verifyTempToken(bearer.slice(7));
     const session = getSession?.(req);
     if (!session && !bearerOk) {
-      // 观测：被拒的请求记审计（含 UA 与路径）——手机端卡「建立中」时可从日志判断
-      // 「请求根本没到」还是「到了被鉴权拒绝」。只对 phone 域记录，避免噪音。
+      // 观测：被拒的请求记审计。2026-12-06 补字段——过去 573 条 401 只记 path+ua，
+      // 分不开「根本没带 cookie」与「带了但已失效」，导致排查反复猜错方向。
+      // 现记 cookie 有无 + sid 摘要（不可逆）+ origin/referer，足以直接定论。
       try {
+        const sid = readSessionCookie(req);
         appendFileSync(auditFile, JSON.stringify({
           at: Date.now(), op: 'auth-rejected', path: pathname,
           ua: String(req.headers['user-agent'] ?? '').slice(0, 80),
+          hasCookie: !!sid,
+          sidDigest: sid ? sidDigest(sid) : undefined,
+          origin: String(req.headers.origin ?? '').slice(0, 120) || undefined,
+          referer: String(req.headers.referer ?? '').slice(0, 160) || undefined,
+          // 带了 cookie 却仍 401 → 会话失效/过期；没带 → 客户端根本没发（跨域/存储丢失）
+          verdict: sid ? 'cookie-present-but-invalid' : 'no-cookie-sent',
         }) + '\n');
       } catch { /* 审计失败不阻断主链路 */ }
       res.writeHead(401, { 'Content-Type': 'application/json' });

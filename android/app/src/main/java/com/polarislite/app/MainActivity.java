@@ -261,6 +261,10 @@ public class MainActivity extends BridgeActivity {
     private volatile int proxyPort = 0;
     private volatile String proxyUpstreamBase = null; // e.g. "http://xxx.example.com"
 
+    /** 反代固定端口：origin 稳定（http://127.0.0.1:8730）→ WebView localStorage
+     * （主题/会话缓存/登录态）不因端口漂移而被清空。占用时按候选序列探测。 */
+    private static final int[] PROXY_PORTS = {8730, 8731, 8732, 8733};
+
     /** 启动反代（幂等）：返回 WebView 应加载的本地代理 URL，失败返回 null（回退直连） */
     private synchronized String startProxy(String upstreamUrl) {
         if (proxyPort > 0 && proxyUpstreamBase != null) {
@@ -268,8 +272,13 @@ public class MainActivity extends BridgeActivity {
         }
         try {
             String host = hostOf(upstreamUrl);
-            ServerSocket server = new ServerSocket(0, 8, InetAddress.getByName("127.0.0.1"));
-            proxyPort = server.getLocalPort();
+            ServerSocket bound = null;
+            for (int p : PROXY_PORTS) {
+                try { bound = new ServerSocket(p, 8, InetAddress.getByName("127.0.0.1")); proxyPort = p; break; }
+                catch (Exception busy) { /* 端口被占，试下一个候选 */ }
+            }
+            if (bound == null) { proxyPort = 0; return null; }
+            final ServerSocket server = bound;
             proxyUpstreamBase = host;
             Thread t = new Thread(() -> {
                 while (!server.isClosed()) {
@@ -306,28 +315,49 @@ public class MainActivity extends BridgeActivity {
         return pathStart < 0 ? url : url.substring(0, pathStart);
     }
 
-    /** 单连接双向管道：读 HTTP 请求 → 重写 Host 头转发上游 → 流式回写响应 */
+    /** 单连接双向管道：逐字节精确解析请求头（不预读吞体）→ 重写 Host/Connection → 转发上游 → 流式回写响应。
+     *  2026-12-06 修三处缺陷：①旧 BufferedReader.readLine 的预读缓冲会把紧跟请求头的
+     *  POST 请求体吞进内部缓冲，而转发从原始流读 → 请求体丢失（Java 实验复现：34B 体剩 0）；
+     *  ②HTTP keep-alive 复用连接时后续请求的 Host 不再重写——强制 Connection: close 每请求
+     *  独立连接，一并根除；③随机端口 → origin 漂移 → localStorage 清零（见 PROXY_PORTS）。
+     *
+     *  注意：①是真实缺陷，但**不是**手机端 401 的原因——审计日志显示 568/573 次 401
+     *  发生在本反代引入（0.3.1）之前，最早 12/3。401 的根因是前端 startChannel() 的
+     *  `started` 守卫使登录成功后不重握手（见 plugins/phone-agent/index.tsx auth-changed）。
+     *  别再把 401 归到反代上——这条注释曾经就是这么写的，导致排查反复跑偏。 */
     private void pipe(Socket client, String upstreamHost) {
         try {
             java.net.URL up = new java.net.URL(upstreamHost);
             int upPort = up.getPort() < 0 ? (up.getProtocol().equals("https") ? 443 : 80) : up.getPort();
             Socket serverSock = new Socket(up.getHost(), upPort);
             serverSock.setTcpNoDelay(true);
-            // 逐行读请求头直到空行，重写 Host，原样转发其余（含 cookie）
-            java.io.BufferedReader head = new java.io.BufferedReader(new java.io.InputStreamReader(client.getInputStream(), "ISO-8859-1"));
+            java.io.InputStream clientRaw = client.getInputStream();
             java.io.OutputStream upOut = serverSock.getOutputStream();
-            String line;
-            String hostHeader = up.getHost() + (up.getPort() > 0 && up.getPort() != 80 && up.getPort() != 443 ? ":" + up.getPort() : "");
-            while ((line = head.readLine()) != null) {
-                if (line.isEmpty()) { upOut.write("\r\n".getBytes("ISO-8859-1")); break; }
-                if (line.toLowerCase().startsWith("host:")) {
-                    upOut.write(("Host: " + hostHeader + "\r\n").getBytes("ISO-8859-1"));
-                } else {
-                    upOut.write((line + "\r\n").getBytes("ISO-8859-1"));
-                }
+            // 请求头逐字节解析到 \r\n\r\n（字节精确，绝不预读请求体）
+            java.io.ByteArrayOutputStream headBuf = new java.io.ByteArrayOutputStream();
+            int matched = 0, b;
+            final int[] pat = {'\r', '\n', '\r', '\n'};
+            while ((b = clientRaw.read()) >= 0) {
+                headBuf.write(b);
+                if (b == pat[matched]) { matched++; if (matched == 4) break; }
+                else matched = (b == pat[0]) ? 1 : 0;
             }
-            // 双向拷贝线程：上行（客户端→上游，含请求体/SSE 后续）
-            final InputStream clientIn = client.getInputStream();
+            String head = new String(headBuf.toByteArray(), "ISO-8859-1");
+            String hostHeader = up.getHost() + (up.getPort() > 0 && up.getPort() != 80 && up.getPort() != 443 ? ":" + up.getPort() : "");
+            StringBuilder out = new StringBuilder();
+            for (String line : head.split("\r\n")) {
+                if (line.isEmpty()) continue;
+                String low = line.toLowerCase();
+                if (low.startsWith("host:")) out.append("Host: ").append(hostHeader).append("\r\n");
+                else if (low.startsWith("connection:")) out.append("Connection: close\r\n"); // 每请求独立连接：Host 重写永远生效
+                else out.append(line).append("\r\n");
+            }
+            if (!head.toLowerCase().contains("connection:")) out.append("Connection: close\r\n");
+            out.append("\r\n");
+            upOut.write(out.toString().getBytes("ISO-8859-1"));
+            upOut.flush();
+            // 剩余字节（请求体）原样直通上游
+            final InputStream clientIn = clientRaw;
             final java.io.OutputStream serverOut = serverSock.getOutputStream();
             Thread up1 = new Thread(() -> { try { copy(clientIn, serverOut); } catch (Exception ignored) { } });
             up1.setDaemon(true);

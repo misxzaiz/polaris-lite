@@ -220,6 +220,48 @@ function getDeviceId(): string {
 
 let started = false;
 let channelError = ''; // 透出给面板：SSE 建连失败的真实原因（替代永远「建立中」的盲区）
+let lastReportAt = 0; // 自报告客户端节流时间戳
+
+/**
+ * 手机端自报告：握手失败时把自己的真实状态 POST 回服务端审计。
+ *
+ * 背景（2026-12-06）：此前 573 条 401 只记 path+ua，服务端看不出手机到底处于什么状态，
+ * 排查只能靠读代码猜（先后误判为反代吞 POST 体、随机端口、SSE 振荡，全错）。
+ * 这个端点让手机自己说话——origin / cookie 可见性 / deviceId 是否持久化 / IS_PHONE 判定，
+ * 一次上报即可定论，不必再靠猜。
+ *
+ * 端点故意免鉴权（401 时恰恰没有合法会话），服务端只写审计、不回显任何内容。
+ */
+function reportClientState(reason: string): void {
+  try {
+    // 客户端节流：401 退避是 15s 一轮，不节流会持续刷审计日志（服务端另有 3s/IP 兜底）。
+    // 60s 一次足够定性，且能让「状态变化」在日志里看得清。
+    const now = Date.now();
+    if (now - lastReportAt < 60_000) return;
+    lastReportAt = now;
+    let localDeviceId = '';
+    try { localDeviceId = localStorage.getItem('plite.phone.deviceId') ?? ''; } catch { /* 存储不可用 */ }
+    void fetch('/api/phone/client-report', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      credentials: 'include',
+      cache: 'no-store',
+      body: JSON.stringify({
+        reason,
+        origin: window.location.origin,
+        href: window.location.href,
+        isPhone: IS_PHONE,
+        secureContext: window.isSecureContext === true,
+        // HttpOnly 会话 cookie 对 JS 不可见，故这里只能报告「能否读到非 HttpOnly cookie」。
+        // 真正的会话 cookie 有无由服务端在 401 审计里记 hasCookie/sidDigest，两者互补。
+        cookieVisible: typeof document !== 'undefined' && !!document.cookie,
+        deviceId: localDeviceId,
+        hasLocalDeviceId: !!localDeviceId,
+        channelError,
+      }),
+    }).catch(() => undefined);
+  } catch { /* 自报告失败绝不能影响主链路 */ }
+}
 /** 客户端连接日志：环形缓冲最近 50 条，面板可导出，比审计日志更能定位前端侧问题 */
 const channelLogs: string[] = [];
 function channelLog(msg: string): void {
@@ -283,6 +325,7 @@ function startChannel(): void {
         if (r.status === 401) {
           channelError = '登录会话无效（401），请重新登录后再试';
           notifyChannel();
+          reportClientState('hello-401');
           scheduleReconnect(15_000);
           return false;
         }
@@ -291,6 +334,7 @@ function startChannel(): void {
         // 网络不可达/超时/挂起被掐：透出原因并退避重试，不再永远「建立中」
         channelError = '探测服务器超时（网络切换或不可达），8 秒后重试';
         notifyChannel();
+        reportClientState('hello-network-fail');
         scheduleReconnect(8_000);
         return false;
       })
@@ -580,7 +624,18 @@ export const phoneAgentPlugin: LitePlugin = {
     }).catch(() => undefined);
     api.listen('auth-changed', (payload) => {
       const p = payload as { status?: string } | null;
-      if (p?.status === 'authenticated') startChannel();
+      if (p?.status !== 'authenticated') return;
+      // 2026-12-06 修根因：startChannel() 有 `started` 一次性守卫，登录成功后这里
+      // 再调它会**直接 return**——通道停在登录前那次 401 的退避里，永远不重握手。
+      // 实测证据：会话文件里 00:49 已成功建会话，但 00:48:52 那次 401 之后手机再无
+      // 任何请求（登录通了、通道没重连）。表现就是「允许」按钮永不出现。
+      // 已挂过通道 → 用 forceReconnectFn 立刻重握手；未挂过 → 正常首挂。
+      if (started) {
+        void channelLog('auth-changed: authenticated, force re-handshake');
+        forceReconnectFn?.();
+      } else {
+        startChannel();
+      }
     });
   },
 };
