@@ -220,6 +220,14 @@ function getDeviceId(): string {
 
 let started = false;
 let channelError = ''; // 透出给面板：SSE 建连失败的真实原因（替代永远「建立中」的盲区）
+/** 客户端连接日志：环形缓冲最近 50 条，面板可导出，比审计日志更能定位前端侧问题 */
+const channelLogs: string[] = [];
+function channelLog(msg: string): void {
+  const line = `${new Date().toLocaleTimeString('zh-CN', { hour12: false })} ${msg}`;
+  channelLogs.push(line);
+  if (channelLogs.length > 50) channelLogs.shift();
+  try { console.debug('[phone-agent]', line); } catch { /* 无 console 环境 */ }
+}
 /** 手动控制通道：面板「重新连接/清空连接」按钮用（闭包注入，见 startChannel 尾部） */
 let forceReconnectFn: (() => void) | null = null;
 let resetDeviceFn: (() => void) | null = null;
@@ -232,6 +240,7 @@ function startChannel(): void {
   let pollTimer = 0;
   let lastConnectAt = 0;
   let attempt = 0;
+  let lastServerSignalAt = 0; // 最近一次收到服务端信号的时间（SSE 事件/poll 成功）
 
   /** 执行指令并回传结果（SSE 与轮询共用） */
   const runCommand = async (commandId: string, action: string, payload: Record<string, unknown>) => {
@@ -261,6 +270,7 @@ function startChannel(): void {
   const connect = () => {
     lastConnectAt = Date.now();
     attempt += 1;
+    void channelLog(`connect #${attempt}`);
     channelError = attempt > 1 ? `第 ${attempt} 次重试连接中…` : '';
     // 旧轮询定时器随连接重建而废弃（pollOnce 闭包引用旧 es，重连后由新循环接管）
     window.clearTimeout(pollTimer);
@@ -301,22 +311,19 @@ function startChannel(): void {
         };
         void runCommand(commandId, action, payload);
       });
-      // ---- 轮询兜底：SSE 事件被内网穿透/代理吞掉时，轮询是唯一可靠通道 ----
-      // 默认先轮询（保底可用）；SSE registered 到达（证明事件流通了）才停轮询，
-      // 之后若 SSE 15s 静默则恢复轮询。双通道并行，指令不丢（outbox 幂等投递）。
-      const stopPolling = () => { window.clearTimeout(pollTimer); pollTimer = 0; };
-      const restartPolling = () => {
-        if (pollTimer) return;
-        pollTimer = window.setTimeout(pollOnce, 200);
-      };
-      es.addEventListener('registered', () => { stopPolling(); window.clearTimeout(silenceTimer); });
-      const silenceTimer = window.setTimeout(restartPolling, 15_000);
+      // ---- 轮询兜底（2026-12-05 重构：永不停止）----
+      // 旧设计「SSE registered 到达即停轮询」在内网穿透/代理反复掐 SSE 的网络下
+      // 会形成振荡：registered→停轮询→SSE 被无声掐死→盲等→重连→再停轮询，
+      // 每轮 10-15s，命令可达窗口只剩零头（phone-audit.log 实证：poll 序列
+      // 几乎全是「2 次/5s」就中断）。新设计：轮询是持续命脉，SSE 只是加速器。
+      // SSE 活着 → 轮询拉长到 30s（省电）；SSE 静默 → 缩回 5s（命令低延迟）。
       const pollOnce = async () => {
         try {
           const r = await fetch(`/api/phone/poll?deviceId=${encodeURIComponent(deviceId)}`, {
             credentials: 'include', cache: 'no-store', signal: AbortSignal.timeout(9_000),
           });
           if (r.ok) {
+            lastServerSignalAt = Date.now(); // 任何成功的服务端往返都算「活着」
             if (!channelState?.deviceId) {
               channelState = { deviceId, consented: false, online: true };
               notifyChannel();
@@ -326,10 +333,27 @@ function startChannel(): void {
             for (const c of j?.commands ?? []) void runCommand(c.commandId, c.action, c.payload);
           }
         } catch { /* 轮询失败：下轮再试 */ }
-        if (pollTimer !== 0) return; // SSE 恢复接管了
-        pollTimer = window.setTimeout(pollOnce, 5_000);
+        // 间隔自适应：15s 内有服务端信号（SSE ping/command 或 poll 成功）→ 30s 长间隔；
+        // SSE 静默 → 5s 短间隔保命令低延迟。轮询链永不停止。
+        const idle = Date.now() - lastServerSignalAt > 15_000;
+        pollTimer = window.setTimeout(pollOnce, idle ? 5_000 : 30_000);
+        void channelLog(`poll cycle, idle=${idle}`);
       };
-      void restartPolling();
+      es.addEventListener('registered', () => { lastServerSignalAt = Date.now(); });
+      es.addEventListener('command', () => { lastServerSignalAt = Date.now(); });
+      es.addEventListener('ping', () => { lastServerSignalAt = Date.now(); });
+      // ---- 看门狗：30s 内无任何服务端信号 → 强制重建 SSE ----
+      // 独立于 SSE 事件循环（setInterval 不会被单次事件丢失卡死），
+      // 治「SSE 被无声掐死但 onerror 不触发」的盲区。
+      window.setInterval(() => {
+        if (Date.now() - lastServerSignalAt > 30_000) {
+          void channelLog('watchdog: no server signal 30s, force reconnect SSE');
+          try { es?.close(); } catch { /* 已断 */ }
+          connect();
+        }
+      }, 10_000);
+      void pollOnce(); // 轮询链启动后永不停（间隔自适应 5s/30s）
+      es.addEventListener('registered', () => { lastServerSignalAt = Date.now(); void channelLog('sse registered'); });
       es.addEventListener('ping', () => {
         // 服务端 ping 到达即通道活着；显式心跳让服务端记录 lastSeen
         if (!channelState?.deviceId) return;
@@ -342,6 +366,7 @@ function startChannel(): void {
       });
       es.onerror = () => {
         es?.close();
+        void channelLog('sse onerror');
         if (channelState) { channelState = { ...channelState, online: false }; notifyChannel(); }
         // 真实原因诊断：SSE 失败但 hello 又通（cookie 在）→ 多半是 SSE 流本身被断
         // （代理缓冲/超时）；两者都挂 → 会话/网络问题。写进 channelError 供面板透出。

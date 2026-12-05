@@ -103,7 +103,7 @@ export function createServerPart(options = {}) {
   const outbox = new Map();
   const pollers = new Map();
   const pendings = new Map();
-  const POLL_FRESH_MS = 20_000;
+  const POLL_FRESH_MS = 35_000; // 配合前端轮询长间隔 30s（SSE 活着时省电模式），避免误判离线
 
   function collectBody(req, limit = 256 * 1024) {
     return new Promise((r) => {
