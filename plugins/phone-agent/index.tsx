@@ -108,6 +108,54 @@ const EXECUTORS: Record<string, Executor> = {
 
 const DECLARED_CAPS = Object.keys(EXECUTORS);
 
+/** 自检执行器：逐项跑真实能力，返回结构化 pass/fail（AI 可自验 / 面板可手点） */
+const DIAGNOSE_EXECUTOR = async () => {
+  const items: Array<{ name: string; ok: boolean; detail: string; ms: number }> = [];
+  const run = async (name: string, fn: () => Promise<unknown>) => {
+    const t0 = Date.now();
+    try {
+      const r = (await fn()) as { ok?: boolean; error?: string; data?: unknown };
+      const ms = Date.now() - t0;
+      const ok = r?.ok === true;
+      let detail = '';
+      if (ok) {
+        const d = r.data;
+        detail = typeof d === 'string' ? (d.length > 60 ? d.slice(0, 60) + '…' : d) : JSON.stringify(d ?? '');
+        if (detail.length > 80) detail = detail.slice(0, 80) + '…';
+      } else {
+        detail = String(r?.error ?? '失败');
+        if (detail.length > 80) detail = detail.slice(0, 80) + '…';
+      }
+      items.push({ name, ok, detail, ms });
+    } catch (e) {
+      items.push({ name, ok: false, detail: String(e instanceof Error ? e.message : e).slice(0, 80), ms: Date.now() - t0 });
+    }
+  };
+  // 环境信息（不算 pass/fail 项，供诊断上下文）
+  const env = {
+    url: window.location.href,
+    userAgent: navigator.userAgent.slice(0, 120),
+    secureContext: window.isSecureContext,
+    standalone: window.matchMedia?.('(display-mode: standalone)').matches === true || (navigator as { standalone?: boolean }).standalone === true,
+    online: navigator.onLine,
+  };
+  // 逐项真测（写→读闭环最有说服力：写入随机串再读回比对）
+  const probe = `polaris-diagnose-${Date.now().toString(36)}`;
+  await run('clipboard.write', () => EXECUTORS['clipboard.write']({ text: probe }));
+  await run('clipboard.read', () => EXECUTORS['clipboard.read']({}));
+  const readItem = items.find((i) => i.name === 'clipboard.read');
+  if (readItem?.ok && !String(readItem.detail).includes(probe)) {
+    readItem.ok = false;
+    readItem.detail = `读回内容与写入不符（期望含 ${probe}）`;
+  }
+  await run('notify', () => EXECUTORS.notify({ title: '自检通知', body: `诊断探针 ${probe}——收到即通知链路正常` }));
+  await run('page.snap', () => EXECUTORS['page.snap']({}));
+  await run('location', () => EXECUTORS.location({}));
+  const pass = items.filter((i) => i.ok).length;
+  return { ok: true, data: { env, items, summary: `${pass}/${items.length} 项通过（写读闭环校验了剪贴板真实性）` } };
+};
+EXECUTORS.diagnose = DIAGNOSE_EXECUTOR;
+
 /** describe 协议：工具描述（进 agent-loop 的 tools 数组） */
 const DESCRIPTOR = {
   cap: 'cap.tool.phone',
@@ -123,8 +171,8 @@ const DESCRIPTOR = {
     properties: {
       action: {
         type: 'string',
-        enum: DECLARED_CAPS,
-        description: '能力动作：clipboard.read（读手机剪贴板）/ clipboard.write（写手机剪贴板，参数 text）/ notify（发手机通知，参数 title/body）/ page.snap（手机当前页面文本）/ location（手机GPS定位，返回经纬度）',
+        enum: [...DECLARED_CAPS, 'diagnose'],
+        description: '能力动作：clipboard.read（读手机剪贴板）/ clipboard.write（写手机剪贴板，参数 text）/ notify（发手机通知，参数 title/body）/ page.snap（手机当前页面文本）/ location（手机GPS定位，返回经纬度）/ diagnose（自检：逐项实测全部能力并返回 pass/fail 清单，验证手机端点是否可用时优先用它，一次调用胜过逐个试）',
       },
       text: { type: 'string', description: 'clipboard.write 要写入的文本' },
       title: { type: 'string', description: 'notify 通知标题' },
@@ -409,6 +457,24 @@ function createPhoneHandler(): CapabilityHandler {
 }
 
 // ---- UI：面板（手机上=同意管理；桌面=设备状态说明）----
+/** 手动自检状态（面板按钮）：本机直接跑 DIAGNOSE_EXECUTOR，结果就地展示 */
+let diagRunning = false;
+async function runDiagnose(): Promise<string> {
+  if (diagRunning) return '';
+  diagRunning = true;
+  try {
+    const r = (await DIAGNOSE_EXECUTOR()) as { data?: { items?: Array<{ name: string; ok: boolean; detail: string; ms: number }>; summary?: string } };
+    const items = r?.data?.items ?? [];
+    const lines = items.map((i) => `${i.ok ? '✓' : '✗'} ${i.name}（${i.ms}ms）${i.detail ? '：' + i.detail : ''}`);
+    const out = [r?.data?.summary ?? '', ...lines].filter(Boolean).join('\n');
+    return out || '自检未返回结果';
+  } catch (e) {
+    return `自检异常：${e instanceof Error ? e.message : String(e)}`;
+  } finally {
+    diagRunning = false;
+  }
+}
+
 export function PhoneAgentPanel() {
   const [state, setState] = useState<PhoneChannelState | null>(channelState);
   const [, forceTick] = useState(0);
@@ -442,6 +508,7 @@ export function PhoneAgentPanel() {
       ) : state?.consented ? (
         <div className="pa-consented">
           <div className="pa-ok">已允许 · 设备 {state.deviceId.slice(0, 10)}{state.online ? ' · 在线' : ' · 离线'}</div>
+          <button className="pa-btn" onClick={() => void runDiagnose()}>{diagRunning ? '自检中…' : '手动自检（本机实测）'}</button>
           <button className="pa-btn pa-danger" onClick={() => void consent(false)}>取消允许</button>
         </div>
       ) : state ? (
