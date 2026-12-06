@@ -13,7 +13,7 @@
  * - 对话卡片联动：监听 file-browser:open（FilePreviewCard 派发）直开该文件 tab。
  */
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { setActiveRoot } from './index';
+import { setActiveRoot, workspaceState } from './index';
 
 interface FsNode {
   name: string;
@@ -114,6 +114,8 @@ export function FileBrowserPanel() {
   const [confirmDlg, setConfirmDlg] = useState<{ title: string; text: string; fn: () => void } | null>(null);
   // 手机端下拉面板
   const [drop, setDrop] = useState<'none' | 'file' | 'mgmt'>('none');
+  // 伪全屏（Android WebView 无 requestFullscreen；仿 html-preview 用 CSS 覆盖）
+  const [full, setFull] = useState(false);
   const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const showToast = useCallback((t: string) => {
@@ -217,6 +219,55 @@ export function FileBrowserPanel() {
     window.addEventListener('file-browser:open', onOpen);
     return () => window.removeEventListener('file-browser:open', onOpen);
   }, [tabs, openTab]);
+
+  // ---- 伪全屏：Esc 退出 ----
+  useEffect(() => {
+    if (!full) return;
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') setFull(false); };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [full]);
+
+  // ---- 状态持久化：重开面板恢复上次现场（tabs/激活项/入口/工作区/树展开）----
+  // 只存轻量定位信息（path/mode/abs/rel/rootId/name），内容重进时按 path 重拉。
+  // 先恢复（挂载即读），后写入（依赖变化才写）——两个 effect 顺序保证恢复态不被初始空态覆盖。
+  const restoredRef = useRef(false);
+  useEffect(() => {
+    if (restoredRef.current) return;
+    restoredRef.current = true;
+    let raw: string | null = null;
+    try { raw = localStorage.getItem('fb3.state'); } catch { /* ignore */ }
+    if (!raw) return;
+    try {
+      const s = JSON.parse(raw) as { tabs?: Array<Pick<Tab, 'path' | 'abs' | 'rel' | 'rootId' | 'mode'> & { name?: string }>; active?: number; srcTab?: 'ws' | 'disk'; activeRoot?: string; expanded?: string[] };
+      if (s.srcTab) setSrcTab(s.srcTab);
+      if (s.activeRoot) setActiveRoot(s.activeRoot);
+      if (s.expanded?.length) setExpanded(new Set(s.expanded));
+      if (s.tabs?.length) {
+        // 内容延后由 readFile 按 abs 补齐；先占位渲染 tabs（saved 为空串，read 后刷新）
+        setTabs(s.tabs.map((t) => ({ ...t, content: '', saved: '', dirty: false })));
+        setActive(typeof s.active === 'number' ? Math.min(s.active, s.tabs.length - 1) : 0);
+        // 逐个补拉内容（readFile 走 L0 漫游/根内 read，都能按 abs 取）
+        void (async () => {
+          for (const t of s.tabs!) {
+            try {
+              const patch = await readFile({ ...t, saved: '', content: '', dirty: false } as Tab);
+              setTabs((prev) => prev.map((x) => (x.abs === t.abs ? { ...x, ...patch } : x)));
+            } catch { /* 单个失败不阻断 */ }
+          }
+        })();
+      }
+    } catch { /* 坏数据忽略 */ }
+    // 仅挂载时恢复一次
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  useEffect(() => {
+    if (!restoredRef.current) return; // 恢复完成前不写，防止空态覆盖
+    try {
+      const slim = tabs.map((t) => ({ path: t.path, abs: t.abs, rel: t.rel, rootId: t.rootId, name: t.path.split(/[\\/]/).pop() ?? t.path, mode: t.mode }));
+      localStorage.setItem('fb3.state', JSON.stringify({ tabs: slim, active, srcTab, activeRoot: workspaceState().activeRootId ?? undefined, expanded: [...expanded].slice(0, 200) }));
+    } catch { /* 配额满/隐私模式静默 */ }
+  }, [tabs, active, srcTab, expanded]);
 
   // ---- 关 tab（dirty 先确认）----
   const closeTab = useCallback((i: number) => {
@@ -383,7 +434,7 @@ export function FileBrowserPanel() {
 
   return (
     <div className="cap-panel file-browser" data-testid="file-browser">
-      <div className="fb3-layout">
+      <div className={`fb3-layout ${full ? 'fb3-full' : ''}`}>
         {/* ===== 侧栏（宽屏常驻）===== */}
         <aside className="fb3-side">
           <div className="fb3-tabs2">
@@ -426,6 +477,9 @@ export function FileBrowserPanel() {
                 </div>
                 <span className="fb3-sp" />
                 <button className="fb3-icon" title="手动刷新" disabled={busy} onClick={() => void refreshTab()}><SvgIcon d="M21 12a9 9 0 11-3-6.7M21 3v6h-6" /></button>
+                <button className="fb3-icon" title={full ? '退出全屏' : '全屏预览'} onClick={() => setFull((v) => !v)}>{full
+                  ? <SvgIcon d="M9 3H7a4 4 0 00-4 4v2M15 3h2a4 4 0 014 4v2M9 21H7a4 4 0 01-4-4v-2M15 21h2a4 4 0 004-4v-2" />
+                  : <SvgIcon d="M4 9V6a2 2 0 012-2h3M20 9V6a2 2 0 00-2-2h-3M4 15v3a2 2 0 002 2h3M20 15v3a2 2 0 01-2 2h-3" />}</button>
                 <button className="fb3-icon" title="关闭" onClick={() => closeTab(active)}><SvgIcon d="M6 6l12 12M18 6L6 18" /></button>
               </div>
               {err && <div className="fb3-err">{err}</div>}
@@ -536,15 +590,21 @@ function RenderPreview({ tab }: { tab: Tab }) {
   }, [tab.abs, tab.saved, tab.rootId, tab.rel, isMd]);
 
   // html：blob URL 进 iframe（sandbox 无 allow-same-origin → opaque origin，cookie 不可读）
-  const [blobUrl] = useState(() => (!isMd && html !== null) ? URL.createObjectURL(new Blob([html], { type: 'text/html' })) : null);
-  useEffect(() => () => { if (blobUrl) URL.revokeObjectURL(blobUrl); }, [blobUrl]);
+  // 修复：html 到达后再建 blob URL（不能用惰性 useState 初始化——闭包捕获首次渲染的 null）
+  const [blobUrl, setBlobUrl] = useState<string | null>(null);
+  useEffect(() => {
+    if (isMd || html === null) { setBlobUrl(null); return; }
+    const u = URL.createObjectURL(new Blob([html], { type: 'text/html' }));
+    setBlobUrl(u);
+    return () => { URL.revokeObjectURL(u); };
+  }, [isMd, html]);
 
   if (err) return <div className="fb3-err">{err}</div>;
   if (isMd) {
-    return html === null ? <div className="fb3-loading-full">载入中…</div> : <div className="fb3-md" dangerouslySetInnerHTML={{ __html: html }} />;
+    return html === null ? <div className="fb3-loading-full">载入中…</div> : <div className="fb3-render"><div className="fb3-md" dangerouslySetInnerHTML={{ __html: html }} /></div>;
   }
   if (html === null) return <div className="fb3-loading-full">载入中…</div>;
-  return <iframe className="fb3-frame" sandbox="allow-scripts allow-forms allow-pointer-lock" src={blobUrl ?? undefined} title={tab.path} />;
+  return <div className="fb3-render"><iframe className="fb3-frame" sandbox="allow-scripts allow-forms allow-pointer-lock" src={blobUrl ?? undefined} title={tab.path} /></div>;
 }
 
 /** 图片预览：走 /api/fs/read base64 */
