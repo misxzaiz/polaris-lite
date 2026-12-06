@@ -879,6 +879,17 @@ function createPhoneHandler(): CapabilityHandler {
         const KEYS = ['text', 'title', 'body', 'url', 'ms', 'hour', 'minute', 'seconds', 'label', 'action_', 'dataUri', 'extras'] as const;
         const forwarded: Record<string, unknown> = {};
         for (const k of KEYS) if (payload[k] !== undefined) forwarded[k] = payload[k];
+        // 2026-12-06 修：宿主 phone 工具入口只有 action/title/body/text 四个参数位，
+        // hour/minute 等结构化参数到不了 payload —— 约定：text 是合法 JSON 对象时，
+        // 其白名单键合并进 forwarded（AI/面板可用 text 传 JSON 参数；纯文本不受影响）。
+        if (typeof payload.text === 'string' && payload.text.trimStart().startsWith('{')) {
+          try {
+            const j = JSON.parse(payload.text) as Record<string, unknown>;
+            if (j && typeof j === 'object') {
+              for (const k of KEYS) if (j[k] !== undefined) forwarded[k] = j[k];
+            }
+          } catch { /* 非 JSON 文本照旧按纯文本透传 */ }
+        }
         const resp = await fetch('/api/phone/command', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
