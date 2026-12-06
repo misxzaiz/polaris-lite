@@ -231,16 +231,8 @@ public class MainActivity extends BridgeActivity {
         // WebView 默认不处理 <a download>：不设 DownloadListener 时点击毫无反应。
         // 统一交给系统 DownloadManager（通知栏可见、落公共 Download/ 目录）。
         webView.setDownloadListener((url, userAgent, contentDisposition, mimeType, contentLength) -> {
+            String name = suggestDownloadName(url, contentDisposition);
             try {
-                String name = "plite-download";
-                try {
-                    if (contentDisposition != null) {
-                        int i = contentDisposition.indexOf("filename=");
-                        if (i >= 0) {
-                            name = contentDisposition.substring(i + 9).replace("\"", "").trim();
-                        }
-                    }
-                } catch (Exception ignored) { }
                 DownloadManager.Request req = new DownloadManager.Request(Uri.parse(url));
                 req.setMimeType(mimeType);
                 String cookie = android.webkit.CookieManager.getInstance().getCookie(url);
@@ -250,7 +242,12 @@ public class MainActivity extends BridgeActivity {
                 req.setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED);
                 req.setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, name);
                 getSystemService(DownloadManager.class).enqueue(req);
-            } catch (Exception ignored) { }
+            } catch (Exception e) {
+                // 2026-12-06 教训：静默吞异常=用户点了没反应。至少留痕（filename* 的 '*' 曾让
+                // DownloadManager FAT 校验抛异常，界面零反馈）。
+                android.util.Log.w("plite-download", "enqueue failed, name=" + name, e);
+                android.widget.Toast.makeText(this, "下载失败：" + name, android.widget.Toast.LENGTH_SHORT).show();
+            }
         });
         final BridgeWebViewClient capClient = getBridge().getWebViewClient();
         webView.setWebViewClient(new BridgeWebViewClient(getBridge()) {
@@ -332,6 +329,40 @@ public class MainActivity extends BridgeActivity {
             }
         }
         return false;
+    }
+
+    /**
+     * 从 Content-Disposition / URL 推断下载文件名。
+     * 2026-12-06 修复：旧实现 indexOf("filename=") 会把 RFC5987 的 filename*=UTF-8''...
+     * 整段拼进文件名，'*' 等字符导致 DownloadManager 入队抛异常（被吞 → 点击无反应）。
+     * 优先级：filename*（需 URL 解码）> filename > URL 路径尾段 > plite-download。
+     */
+    private static String suggestDownloadName(String url, String contentDisposition) {
+        String name = null;
+        if (contentDisposition != null) {
+            java.util.regex.Matcher m = java.util.regex.Pattern
+                    .compile("filename\\*=(?:UTF-8|utf-8)''([^;]+)").matcher(contentDisposition);
+            if (m.find()) {
+                try {
+                    name = java.net.URLDecoder.decode(m.group(1).trim(), "UTF-8");
+                } catch (Exception ignored) { }
+            }
+            if (name == null || name.length() == 0) {
+                m = java.util.regex.Pattern.compile("filename=\"?([^\";]+)\"?").matcher(contentDisposition);
+                if (m.find()) name = m.group(1).trim();
+            }
+        }
+        if (name == null || name.length() == 0) {
+            try {
+                String last = Uri.parse(url).getLastPathSegment();
+                if (last != null && last.length() > 0) name = last;
+            } catch (Exception ignored) { }
+        }
+        if (name == null || name.length() == 0) name = "plite-download";
+        // FAT/exFAT 非法字符兜底清洗（DownloadManager 对非法名会抛异常 → 静默失败）
+        name = name.replaceAll("[\\\\/:*?\"<>|]", "_").trim();
+        if (name.length() == 0) name = "plite-download";
+        return name;
     }
 
     /** 引导页提交：plite://set-server?u=<encoded url> → 原生存址并经代理切源 */

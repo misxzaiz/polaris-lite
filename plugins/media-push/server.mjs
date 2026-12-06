@@ -311,7 +311,10 @@ export function createServerPart(options = {}) {
       const rawName = String(meta?.title ?? '').replace(/[\\/:*?"<>|\r\n]/g, '_').trim();
       const dlName = rawName && rawName.toLowerCase().endsWith(`.${ext}`) ? rawName : (rawName ? `${rawName}.${ext}` : '');
       const disposition = (ext === 'apk' || ext === 'docx' || ext === 'pptx')
-        ? `attachment; filename="${(dlName || `file.${ext}`).replace(/"/g, '')}"; filename*=UTF-8''${encodeURIComponent(dlName || `file.${ext}`)}`
+        // 只发 filename=（RFC6266 基本格式）。filename* 的 '*' 曾触发安卓 DownloadManager
+        // FAT 文件名校验异常（壳端解析 bug + catch 吞异常 → 点击无反应，2026-12-06）。
+        // 壳端 suggestDownloadName 现已正确解析两种格式，这里保持最简。
+        ? `attachment; filename="${(dlName || `file.${ext}`).replace(/"/g, '')}"`
         : 'inline';
       // Range（音视频 seek 必需；其余类型忽略即可）
       const range = String(req.headers?.range ?? '');
