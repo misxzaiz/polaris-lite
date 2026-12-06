@@ -865,20 +865,27 @@ async function register(deviceId: string, opts: { force?: boolean } = {}): Promi
 // ---- 门面半边：cap.tool.phone（桌面/手机上都注册；执行在服务端路由）----
 function createPhoneHandler(): CapabilityHandler {
   return async (req) => {
-    const payload = (req.payload ?? {}) as { action?: string; text?: string; title?: string; body?: string; timeoutMs?: number; deviceId?: string };
+    // 2026-12-06 修：此前只透传 text/title/body，0.4.1 新动作（alarm.set 的
+    // hour/minute/label、timer.set 的 seconds、intent.send 的 action_/dataUri/extras、
+    // vibrate 的 ms、open.url 的 url 等）全在半路被丢——手机端收到的 payload 永远缺参。
+    // 统一按 describe 声明的参数键全量透传，未知键丢弃（防私货注入）。
+    const payload = (req.payload ?? {}) as Record<string, unknown>;
     switch (req.action) {
       case 'describe':
         return { descriptor: DESCRIPTOR };
       case 'exec': {
         const action = String(payload.action ?? '');
         if (!action) return { ok: false, error: 'action required' };
+        const KEYS = ['text', 'title', 'body', 'url', 'ms', 'hour', 'minute', 'seconds', 'label', 'action_', 'dataUri', 'extras'] as const;
+        const forwarded: Record<string, unknown> = {};
+        for (const k of KEYS) if (payload[k] !== undefined) forwarded[k] = payload[k];
         const resp = await fetch('/api/phone/command', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           credentials: 'include',
           body: JSON.stringify({
             action,
-            payload: { text: payload.text, title: payload.title, body: payload.body },
+            payload: forwarded,
             timeoutMs: payload.timeoutMs,
             deviceId: payload.deviceId,
           }),
