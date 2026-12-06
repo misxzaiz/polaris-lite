@@ -146,9 +146,13 @@ const EXECUTORS: Record<string, Executor> = {
     return { ok: true, data: clipped, meta: { url: window.location.href } };
   },
   location: async () => {
+    // 0.4.3：原生桥定位优先（系统 LocationManager 直读，不依赖 WebView 授权链——
+    // 网页 Geolocation 授权会丢且不再弹窗，2026-12-06 实测）。旧壳/浏览器走网页兜底。
+    const r = nativeDispatch('location');
+    if (r?.ok) return { ok: true, data: r.data, via: 'native', meta: { url: window.location.href } };
     // 浏览器 Geolocation API（需安全上下文：HTTPS 或 localhost；HTTP 局域网源会被浏览器直接拒绝）
     if (!('geolocation' in navigator)) {
-      return { ok: false, error: '此环境不支持定位（无 geolocation API）' };
+      return { ok: false, error: r ? `原生定位失败：${r.error ?? r.code}` : '此环境不支持定位（无 geolocation API）' };
     }
     if (!window.isSecureContext) {
       return {
@@ -163,7 +167,10 @@ const EXECUTORS: Record<string, Executor> = {
         { enableHighAccuracy: true, timeout: 15_000, maximumAge: 30_000 },
       );
     });
-    if (!pos) return { ok: false, error: '定位失败：被拒绝或超时（需在手机上允许定位权限）' };
+    if (!pos) {
+      // 网页链路也失败：优先报原生桥的具体原因（如无权限），否则报网页侧被拒
+      return { ok: false, error: r ? `原生定位失败：${r.error ?? r.code}（网页定位也被拒）` : '定位失败：被拒绝或超时（需在手机上允许定位权限）' };
+    }
     const c = pos.coords;
     return {
       ok: true,
@@ -176,6 +183,7 @@ const EXECUTORS: Record<string, Executor> = {
         heading: c.heading,
         at: pos.timestamp,
       },
+      via: 'web',
       meta: { url: window.location.href },
     };
   },

@@ -4,10 +4,16 @@ import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.Intent;
+import android.content.pm.PackageManager;
+import android.location.Location;
+import android.location.LocationListener;
+import android.location.LocationManager;
+import android.Manifest;
 import android.net.ConnectivityManager;
 import android.net.NetworkCapabilities;
 import android.os.BatteryManager;
 import android.os.Build;
+import android.os.Bundle;
 import android.os.PowerManager;
 import android.os.VibrationEffect;
 import android.os.Vibrator;
@@ -337,6 +343,9 @@ public class PolarisNative {
                 }
             });
         });
+        // ---- 原生定位（0.4.3）：不依赖 WebView 授权链，详见 getLocationNative ----
+        handlers.put("location", args -> getLocationNative());
+
         // ---- 闹钟语义封装（不依赖白名单下发，直连 AlarmClock intents） ----
         handlers.put("setAlarm", args -> {
             int hour = args.optInt("hour", -1);
@@ -388,6 +397,99 @@ public class PolarisNative {
             return vm == null ? null : vm.getDefaultVibrator();
         }
         return (Vibrator) activity.getSystemService(Context.VIBRATOR_SERVICE);
+    }
+
+    // ------------------------------------------------------------------
+    // 原生定位（0.4.3）：系统 LocationManager 直读，绕开 WebView 授权链。
+    // 背景：WebView 的 Geolocation 授权状态会丢（页面重载/进程回收后不再弹窗，
+    // 请求被静默拒绝——2026-12-06 实测）。原生桥方案不依赖该链路：壳自己持有
+    // ACCESS_FINE/COARSE_LOCATION 运行时权限，经 LocationManager 取最后已知位置，
+    // 拿不到再请求一次新定位（限时 10s，GPS/网络双 provider 取最快）。
+    // 无权限时返回 no-permission（附原因），由 MainActivity 在启动/回前台时
+    // 主动申请（见 requestLocationRuntimePermission）。
+    // ------------------------------------------------------------------
+
+    /** 是否已持有定位运行时权限（精细或粗略任一） */
+    boolean hasLocationPermission() {
+        int fine = activity.checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION);
+        int coarse = activity.checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION);
+        return fine == PackageManager.PERMISSION_GRANTED || coarse == PackageManager.PERMISSION_GRANTED;
+    }
+
+    /** 原生读位置：优先最后已知（秒回），否则现取一次（GPS+网络双通道，限时） */
+    JSONObject getLocationNative() {
+        if (!hasLocationPermission()) {
+            return err("no-permission", "无定位权限（请在系统设置允许位置权限）");
+        }
+        LocationManager lm = (LocationManager) activity.getSystemService(Context.LOCATION_SERVICE);
+        if (lm == null) return err("unsupported", "无 LocationManager");
+        // ① 最后已知位置（可能来自其他 App 的定位缓存，秒回、省电）
+        Location best = null;
+        for (String provider : new String[]{LocationManager.GPS_PROVIDER, LocationManager.NETWORK_PROVIDER, LocationManager.PASSIVE_PROVIDER}) {
+            try {
+                Location l = lm.getLastKnownLocation(provider);
+                if (l != null && (best == null || l.getTime() > best.getTime())) best = l;
+            } catch (SecurityException ignored) { /* 权限被单独收回，继续试其他 provider */ }
+        }
+        if (best == null) {
+            // ② 无缓存：现取一次，GPS 与网络双 provider 取先到/更新者，限时 10s
+            best = requestFreshLocation(lm, 10_000);
+        }
+        if (best == null) return err("api-error", "暂无定位数据（GPS 信号弱，可稍后重试或到开阔处）");
+        JSONObject data = new JSONObject();
+        try {
+            data.put("latitude", best.getLatitude());
+            data.put("longitude", best.getLongitude());
+            data.put("accuracy", best.getAccuracy());
+            data.put("altitude", best.hasAltitude() ? (Double) best.getAltitude() : JSONObject.NULL);
+            data.put("speed", best.hasSpeed() ? (double) best.getSpeed() : JSONObject.NULL);
+            data.put("provider", best.getProvider());
+            data.put("at", best.getTime());
+        } catch (Exception ignored) { /* put 不会失败（键合法） */ }
+        return okData(data);
+    }
+
+    /** 现取一次定位（阻塞式，限时 ms；双 provider 谁新用谁），失败返回 null */
+    private Location requestFreshLocation(LocationManager lm, long timeoutMs) {
+        final Object lock = new Object();
+        final Location[] result = new Location[1];
+        LocationListener listener = new LocationListener() {
+            @Override public void onLocationChanged(Location location) {
+                synchronized (lock) {
+                    if (result[0] == null || location.getTime() > result[0].getTime()) result[0] = location;
+                    lock.notifyAll();
+                }
+            }
+            @Override public void onStatusChanged(String p, int s, Bundle e) { /* 旧 API 兼容空实现 */ }
+            @Override public void onProviderEnabled(String p) { }
+            @Override public void onProviderDisabled(String p) { }
+        };
+        try {
+            boolean any = false;
+            if (lm.isProviderEnabled(LocationManager.GPS_PROVIDER)) {
+                lm.requestLocationUpdates(LocationManager.GPS_PROVIDER, 0, 0, listener, activity.getMainLooper());
+                any = true;
+            }
+            if (lm.isProviderEnabled(LocationManager.NETWORK_PROVIDER)) {
+                lm.requestLocationUpdates(LocationManager.NETWORK_PROVIDER, 0, 0, listener, activity.getMainLooper());
+                any = true;
+            }
+            if (!any) return null;
+            long deadline = System.currentTimeMillis() + timeoutMs;
+            synchronized (lock) {
+                while (result[0] == null && System.currentTimeMillis() < deadline) {
+                    lock.wait(Math.max(1, deadline - System.currentTimeMillis()));
+                }
+            }
+            return result[0];
+        } catch (SecurityException e) {
+            return null;
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return result[0];
+        } finally {
+            try { lm.removeUpdates(listener); } catch (Exception ignored) { }
+        }
     }
 
     /** 在主线程执行并限时等待，超时/异常返回 api-error（绝不抛到 JS 侧） */

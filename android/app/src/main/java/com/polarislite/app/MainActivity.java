@@ -1,13 +1,17 @@
 package com.polarislite.app;
 
 import android.app.DownloadManager;
+import android.Manifest;
 import android.content.ActivityNotFoundException;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.content.pm.PackageManager;
 import android.graphics.Color;
 import android.net.Uri;
 import android.os.Environment;
 import android.view.Window;
+import android.webkit.GeolocationPermissions;
+import android.webkit.WebChromeClient;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebResourceResponse;
 import android.webkit.WebView;
@@ -16,7 +20,11 @@ import java.io.OutputStream;
 import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
+import java.util.ArrayDeque;
+import java.util.Deque;
 import androidx.activity.OnBackPressedCallback;
+import androidx.activity.result.ActivityResultLauncher;
+import androidx.activity.result.contract.ActivityResultContracts;
 import androidx.core.view.WindowCompat;
 import androidx.core.view.WindowInsetsCompat;
 import androidx.core.view.WindowInsetsControllerCompat;
@@ -64,6 +72,13 @@ public class MainActivity extends BridgeActivity {
     private boolean bootstrapHooked = false;
     /** 标记本次进程已挂返回键拦截（onCreate 一次） */
     private boolean backHooked = false;
+    /** 标记定位 ChromeClient 已包挂（onResume 一次） */
+    private boolean geoChromeHooked = false;
+    /** 定位运行时权限申请器（onCreate 注册一次；0.4.3） */
+    private ActivityResultLauncher<String[]> locationPermissionLauncher = null;
+    /** 待授权的 WebView 定位回调（onGeolocationPermissionsShowPrompt 暂存，授权结果回来后调用；0.4.3） */
+    private GeolocationPermissions.Callback pendingGeoCallback = null;
+    private String pendingGeoOrigin = null;
     /** 当前电脑源（连接档），作为外链同源判定基准；null = 引导档（localhost 内嵌页） */
     private volatile String currentServerUrl = null;
     /** 原生能力桥（剪贴板代读等）；须在页面加载前挂到 WebView 上 */
@@ -87,6 +102,24 @@ public class MainActivity extends BridgeActivity {
         if (getBridge() != null && getBridge().getWebView() != null) {
             nativeBridge = new PolarisNative(this);
             getBridge().getWebView().addJavascriptInterface(nativeBridge, PolarisNative.JS_NAME);
+        }
+        // 定位权限（0.4.3）：注册申请器 + 启动即申请（原生桥直读用）。
+        // 背景：WebView 的 Geolocation 授权会丢且不再弹窗（2026-12-06 实测），
+        // 壳侧持权限 + 原生 LocationManager 直读才是稳定链路。
+        locationPermissionLauncher = registerForActivityResult(
+            new ActivityResultContracts.RequestMultiplePermissions(), result -> {
+                boolean granted = Boolean.TRUE.equals(result.get(Manifest.permission.ACCESS_FINE_LOCATION))
+                    || Boolean.TRUE.equals(result.get(Manifest.permission.ACCESS_COARSE_LOCATION));
+                // 若有挂起的 WebView 定位回调（网页 API 链路），一并转达
+                GeolocationPermissions.Callback cb = pendingGeoCallback;
+                pendingGeoCallback = null;
+                if (cb != null) cb.invoke(pendingGeoOrigin != null ? pendingGeoOrigin : "", granted, false);
+            });
+        if (nativeBridge == null || !nativeBridge.hasLocationPermission()) {
+            try {
+                locationPermissionLauncher.launch(new String[]{
+                    Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION});
+            } catch (Exception ignored) { /* 极早期注册未就绪等，onResume 兜底再试 */ }
         }
         if (!backHooked) {
             backHooked = true;
@@ -129,10 +162,47 @@ public class MainActivity extends BridgeActivity {
                 webView.loadUrl(target, java.util.Collections.emptyMap());
             }
             hookClientOnce(webView);
+            hookGeoChromeClientOnce(webView);
         } else if (!bootstrapHooked) {
             // 未配置：落在内嵌引导页（https://localhost），同样挂统一 client 拦 plite://
             hookClientOnce(webView);
         }
+    }
+
+    /**
+     * 定位授权转发（0.4.3，只挂一次）：Bridge.onCreate 尾部会 setWebChromeClient
+     * (BridgeWebChromeClient)，故必须在 onResume（Bridge 就绪后）包一层而非 onCreate 抢挂。
+     * 已持系统权限直接放行；无权限则申请、结果回来再答复网页。原生桥直读不依赖此链路，
+     * 这条只服务网页 navigator.geolocation 兜底链。
+     */
+    private void hookGeoChromeClientOnce(WebView webView) {
+        if (geoChromeHooked) return;
+        geoChromeHooked = true;
+        android.webkit.WebChromeClient current = webView.getWebChromeClient();
+        webView.setWebChromeClient(new android.webkit.WebChromeClient() {
+            @Override
+            public void onGeolocationPermissionsShowPrompt(String origin, GeolocationPermissions.Callback callback) {
+                if (nativeBridge != null && nativeBridge.hasLocationPermission()) {
+                    callback.invoke(origin, true, false); // 壳已持权限，网页定位直接放行
+                    return;
+                }
+                pendingGeoCallback = callback;
+                pendingGeoOrigin = origin;
+                try {
+                    locationPermissionLauncher.launch(new String[]{
+                        Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION});
+                } catch (Exception e) {
+                    pendingGeoCallback = null;
+                    callback.invoke(origin, false, false);
+                }
+            }
+            // 其余（文件选择/相机/全屏等）委托回原 Capacitor client，防能力退化
+            @Override
+            public boolean onShowFileChooser(WebView view, android.webkit.ValueCallback<Uri[]> cb,
+                                             android.webkit.WebChromeClient.FileChooserParams params) {
+                return current != null && current.onShowFileChooser(view, cb, params);
+            }
+        });
     }
 
     /** 沉浸式全屏统一入口：hide 系统栏 + SWIPE 临时显示行为。幂等可重申。 */
