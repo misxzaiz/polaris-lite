@@ -23,6 +23,7 @@ import { getRuntimeComponent } from './externalPlugins';
 import { ErrorBoundary } from './ErrorBoundary';
 import type { TabChromeProps } from './types';
 import { orderEntriesByUserOrder, orderEntriesWithPins, slotSupportsTabs } from './slotRegistry';
+import { PanelOpsBridge } from './PanelOpsBridge';
 
 const ACTIVE_KEY_PREFIX = 'plite.slot.active.';
 /** 面板直达意图事件名（与 @sdk CHANNEL_PANEL_INTENT 值对齐；核心不 import 插件，就地字面量） */
@@ -258,6 +259,7 @@ export function SlotOutlet({ slot }: { slot: SlotId }) {
         </div>
       )}
       <div className="slot-tabbody">
+        {slot === 'panel' ? <PanelOpsBridge /> : null}
         {ordered.map((e, i) => {
           const key = entryKey(e.pluginId, e.component);
           const selected = i === activeIdx;

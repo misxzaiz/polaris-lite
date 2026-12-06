@@ -23,6 +23,21 @@ export function registerPanelSessionTools(registry) {
     });
   }
 
+  /** ops 结果轮询：前端桥执行完指令后从 /ops/result 取回（callEndpoint 只支持 POST，
+   *  GET 查询包成 body 传sessionId/opId，服务端 ops/result 同时接受两种形式） */
+  async function pollResult(host, signal, psid, opId, timeoutMs) {
+    const deadline = Date.now() + Math.max(1000, Math.min(15000, timeoutMs));
+    let last = null;
+    while (Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 500));
+      const r = await host.callEndpoint('/api/panel-session/ops/result', { sessionId: psid, opId }, signal).catch(() => null);
+      const res = r?.json?.result ?? null;
+      if (res) return res;
+      last = r?.json ?? null;
+    }
+    return { ok: false, error: `前端执行超时（${Math.round(timeoutMs / 1000)}s 未回写结果）`, last };
+  }
+
   registry.registerTool({
     name: 'panel_open',
     descriptor: {
@@ -132,6 +147,141 @@ export function registerPanelSessionTools(registry) {
       const s = r?.json?.session ?? null;
       if (!s) return { ok: false, stdout: '', stderr: `[panel_get] 面板会话不存在：${psid}` };
       return { ok: true, stdout: `[面板状态] id=${s.sessionId} kind=${s.kind} v${s.version} state=${JSON.stringify(s.state).slice(0, 2000)}`, stderr: '', session: s };
+    },
+  });
+
+  /* ---------------------------------------------------- 通用面板操作（snapshot / act） */
+
+  registry.registerTool({
+    name: 'panel_snapshot',
+    descriptor: {
+      type: 'function',
+      function: {
+        name: 'panel_snapshot',
+        description:
+          '读取当前已打开面板的可交互元素清单（按钮/输入框/下拉/文本等，含角色、名称、当前值与可执行动作）。操作面板前先 snapshot 摸清元素，再用 panel_act 执行。无浏览器环境的纯状态面板返回 state 摘要。',
+        parameters: {
+          type: 'object',
+          properties: {
+            sessionId: { type: 'string', description: '面板会话 id（panel_open 返回的）' },
+          },
+          required: ['sessionId'],
+        },
+      },
+    },
+    noApproval: true,
+    async invoke({ args, host, signal }) {
+      const psid = String(args?.sessionId ?? '').trim();
+      if (!psid) return { ok: false, stdout: '', stderr: '[panel_snapshot] 缺少 sessionId' };
+      // 先确认会话存在
+      const gr = await host.callEndpoint('/api/panel-session/get', { sessionId: psid }, signal).catch(() => null);
+      const s = gr?.json?.session ?? null;
+      if (!s) return { ok: false, stdout: '', stderr: `[panel_snapshot] 面板会话不存在：${psid}` };
+      // 请求前端桥做 DOM 快照：push 一条 read 指令并等结果（前端 1.2s 轮询领取）
+      const pr = await host.callEndpoint('/api/panel-session/ops/push', {
+        sessionId: psid, action: 'read', target: { kind: 'snapshot' },
+      }, signal).catch(() => null);
+      if (!pr?.ok || pr.json?.ok === false) {
+        // 桥不可达（会话未在浏览器打开）→ 退回 state 摘要
+        return { ok: true, stdout: `[面板 state 摘要] id=${psid} kind=${s.kind} v${s.version}（前端桥未领取快照，可能面板未在页面上渲染）\nstate=${JSON.stringify(s.state).slice(0, 2000)}`, stderr: '', state: s.state };
+      }
+      const opId = pr.json.op.opId;
+      const res = await pollResult(host, signal, psid, opId, 6000);
+      if (!res.ok) {
+        return { ok: true, stdout: `[面板 state 摘要] id=${psid} kind=${s.kind} v${s.version}（前端桥未及时回快照）\nstate=${JSON.stringify(s.state).slice(0, 2000)}`, stderr: '', state: s.state };
+      }
+      const snap = res.snapshot ?? null;
+      if (!snap) {
+        return { ok: true, stdout: `[面板 state 摘要] id=${psid}（快照为空，面板可能已卸载）\nstate=${JSON.stringify(s.state).slice(0, 2000)}`, stderr: '', state: s.state };
+      }
+      // 快照 → AI 可读文本
+      const lines = [];
+      lines.push(`[面板快照] id=${psid} kind=${s.kind} title=${s.title} v${s.version}`);
+      if (Array.isArray(snap.elements)) {
+        for (const el of snap.elements.slice(0, 60)) {
+          const bits = [`#${el.ref}`, el.tag ?? ''];
+          if (el.role) bits.push(`role=${el.role}`);
+          if (el.name) bits.push(`name="${String(el.name).slice(0, 40)}"`);
+          if (el.text) bits.push(`text="${String(el.text).slice(0, 40)}"`);
+          if (el.value !== undefined && el.value !== '') bits.push(`value="${String(el.value).slice(0, 40)}"`);
+          if (el.checked) bits.push('[checked]');
+          bits.push(`acts=${(el.actions ?? []).join('|')}`);
+          lines.push('  ' + bits.join(' '));
+        }
+        if (snap.elements.length > 60) lines.push(`  …共 ${snap.elements.length} 个元素（截断）`);
+      }
+      if (snap.note) lines.push(`  note: ${snap.note}`);
+      return { ok: true, stdout: lines.join('\n'), stderr: '', snapshot: snap };
+    },
+  });
+
+  registry.registerTool({
+    name: 'panel_act',
+    descriptor: {
+      type: 'function',
+      function: {
+        name: 'panel_act',
+        description:
+          '对当前已打开面板执行一个通用 UI 操作：click=点击元素；fill=向输入框填入文本；select=选中下拉项；keypress=按键；scroll=滚动。操作前建议先 panel_snapshot 拿到元素 ref。操作后前端桥会回执执行结果（成功/失败/元素未找到）。',
+        parameters: {
+          type: 'object',
+          properties: {
+            sessionId: { type: 'string', description: '面板会话 id' },
+            action: { type: 'string', description: 'click | fill | select | keypress | scroll', enum: ['click', 'fill', 'select', 'keypress', 'scroll'] },
+            target: {
+              type: 'object',
+              description: '目标元素定位：{ ref } 优先（panel_snapshot 给的元素 ref）；或 { role, name } 按角色+可访问名匹配；或 { text } 按文本匹配',
+              properties: {
+                ref: { type: 'string', description: 'panel_snapshot 返回的元素 ref' },
+                role: { type: 'string' },
+                name: { type: 'string', description: '可访问名（aria-label 或关联 label 文本）' },
+                text: { type: 'string', description: '按钮/元素内文本（模糊包含匹配）' },
+              },
+            },
+            label: { type: 'string', description: '目标的人类描述（进审批摘要，如「筛选类型下拉」「11月」）' },
+            value: { type: 'string', description: 'fill 的文本 / select 的选项值或文本 / keypress 的键名' },
+            timeoutMs: { type: 'integer', description: '等待前端执行回执的超时（默认 6000，上限 15000）' },
+          },
+          required: ['sessionId', 'action'],
+        },
+      },
+    },
+    // click/fill/select 是无破坏 UI 操作（页面内合成事件），但可能触发面板内部的数据
+    // 变更（如记账面板「记一笔」按钮）。与 browser 工具同档：免强制审批，靠摘要可见 +
+    // 会话白名单。删除类按钮的破坏面在面板自身（本就要求登录态才能操作）。
+    noApproval: true,
+    async invoke({ args, host, signal }) {
+      const psid = String(args?.sessionId ?? '').trim();
+      const action = String(args?.action ?? '').trim();
+      if (!psid) return { ok: false, stdout: '', stderr: '[panel_act] 缺少 sessionId' };
+      if (!['click', 'fill', 'select', 'keypress', 'scroll'].includes(action)) {
+        return { ok: false, stdout: '', stderr: `[panel_act] 不支持的 action：${action}` };
+      }
+      const target = args?.target && typeof args.target === 'object' ? args.target : {};
+      if (!target.ref && !target.role && !target.name && !target.text && action !== 'scroll') {
+        return { ok: false, stdout: '', stderr: '[panel_act] 缺少 target（ref/role+name/text 至少给一个）' };
+      }
+      const pr = await host.callEndpoint('/api/panel-session/ops/push', {
+        sessionId: psid,
+        action,
+        target,
+        value: args?.value,
+        options: { timeoutMs: Number(args?.timeoutMs ?? 6000) },
+      }, signal).catch(() => null);
+      if (!pr?.ok || pr.json?.ok === false) {
+        const msg = pr?.json?.error ?? `HTTP ${pr?.status ?? '?'}`;
+        return { ok: false, stdout: '', stderr: `[panel_act] 指令下发失败：${msg}` };
+      }
+      const opId = pr.json.op.opId;
+      const res = await pollResult(host, signal, psid, opId, Number(args?.timeoutMs ?? 6000));
+      if (!res.ok) {
+        return { ok: false, stdout: '', stderr: `[panel_act] ${res.error ?? '前端执行失败'}` };
+      }
+      if (!res.ok && res.error) {
+        return { ok: false, stdout: '', stderr: `[panel_act] ${action} 失败：${res.error}` };
+      }
+      const detail = res.detail ? ` ${String(res.detail).slice(0, 200)}` : '';
+      return { ok: true, stdout: `[panel_act] ${action} 成功${detail}`, stderr: '', result: res };
     },
   });
 }

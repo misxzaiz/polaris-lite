@@ -28,6 +28,8 @@ import { randomUUID } from 'node:crypto';
 
 const MAX_STATE_BYTES = 512 * 1024;
 const MAX_TITLE_LEN = 80;
+const MAX_OPS = 100; // 待执行指令队列上限（防堆积）
+const MAX_SNAPSHOT_BYTES = 256 * 1024; // 快照大小上限
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const NS = 'panel-session';
 const INDEX_KEY = '__index__'; // 会话元信息索引（不含大 state，列表用）
@@ -174,6 +176,101 @@ export function createServerPart(options = {}) {
         let items = await readIndex();
         if (kind) items = items.filter((m) => m.kind === kind);
         return send(200, { ok: true, sessions: items.slice(0, limit) });
+      }
+
+      /* ------------------------------------------------------- 通用面板操作层（L2 DOM 桥） */
+      // AI 发指令 → 前端面板宿主轮询领取执行 → 回写结果。指令不进 PanelSession.state
+      // （视图状态归面板自身 React state），只作「工单」中转；每个指令幂等 done 一次。
+
+      // 内存队列 + 结果表（重启即清，属中转语义；审计靠 audit 表，不靠这里）
+      // key = psid，value = { queue: [op], results: {opId: {...}}, audit: [...] }
+      if (!globalThis.__panelOps) globalThis.__panelOps = new Map();
+      const opsStore = globalThis.__panelOps;
+      const getOps = (psid) => {
+        if (!opsStore.has(psid)) opsStore.set(psid, { queue: [], results: new Map(), audit: [] });
+        return opsStore.get(psid);
+      };
+
+      // AI → 推指令。action 限定白名单动词；危险动词（save/delete 等）由调用侧
+      // （tool.mjs panel_act）先行审批，本端点不再二次校验动作危险性。
+      if (req.method === 'POST' && path === '/api/panel-session/ops/push') {
+        const body = JSON.parse((await readBody()) || '{}');
+        const psid = String(body.sessionId ?? '');
+        const cur = await readSession(psid);
+        if (!cur) return send(404, { ok: false, error: 'panel session 不存在' });
+        const action = String(body.action ?? '');
+        if (!['click', 'fill', 'select', 'keypress', 'scroll', 'hover', 'read'].includes(action)) {
+          return send(400, { ok: false, error: `不支持的 action：${action}` });
+        }
+        const store = getOps(psid);
+        if (store.queue.length >= MAX_OPS) return send(429, { ok: false, error: '指令队列已满' });
+        const op = {
+          opId: randomUUID(),
+          action,
+          target: body.target ?? null,        // { refId } 或 { role, name } 或 { text }
+          value: body.value ?? undefined,     // fill/select 的值、keypress 的键
+          options: body.options ?? {},        // { timeoutMs, settleMs } 等
+          at: nowMs(),
+        };
+        store.queue.push(op);
+        return send(200, { ok: true, op });
+      }
+
+      // 前端桥 → 领取待执行指令（原子出队，1.2s 轮询一次）
+      if (req.method === 'POST' && path === '/api/panel-session/ops/fetch') {
+        const body = JSON.parse((await readBody()) || '{}');
+        const psid = String(body.sessionId ?? '');
+        const cur = await readSession(psid);
+        if (!cur) return send(404, { ok: false, error: 'panel session 不存在' });
+        const store = getOps(psid);
+        const ops = store.queue.splice(0, 10); // 一次最多带走 10 条
+        return send(200, { ok: true, ops, pendingSnapshot: !!body.wantSnapshot });
+      }
+
+      // 前端桥 → 回写执行结果 / 快照
+      if (req.method === 'POST' && path === '/api/panel-session/ops/done') {
+        const body = JSON.parse((await readBody()) || '{}');
+        const psid = String(body.sessionId ?? '');
+        if (!UUID_RE.test(psid)) return send(400, { ok: false, error: 'sessionId 不合法' });
+        const store = getOps(psid);
+        if (body.opId) {
+          store.results.set(String(body.opId), {
+            opId: String(body.opId),
+            ok: !!body.ok,
+            error: body.error ?? null,
+            detail: typeof body.detail === 'string' ? body.detail.slice(0, 4000) : null,
+            snapshot: body.snapshot && typeof body.snapshot === 'object' ? body.snapshot : undefined,
+            at: nowMs(),
+          });
+          if (store.results.size > MAX_OPS * 2) {
+            const firstKey = store.results.keys().next().value;
+            if (firstKey) store.results.delete(firstKey);
+          }
+        }
+        if (body.snapshot && typeof body.snapshot === 'object') {
+          const snapStr = JSON.stringify(body.snapshot);
+          if (snapStr.length <= MAX_SNAPSHOT_BYTES) store.lastSnapshot = { snapshot: body.snapshot, at: nowMs() };
+        }
+        return send(200, { ok: true });
+      }
+
+      // AI → 读执行结果 / 最近快照（POST 兼容：callEndpoint 只发 POST）
+      if ((req.method === 'GET' || req.method === 'POST') && path === '/api/panel-session/ops/result') {
+        let psid = url.searchParams.get('sessionId') ?? '';
+        let opId = url.searchParams.get('opId') ?? '';
+        if (req.method === 'POST') {
+          const body = JSON.parse((await readBody()) || '{}');
+          psid = psid || String(body.sessionId ?? '');
+          opId = opId || String(body.opId ?? '');
+        }
+        const cur = await readSession(psid);
+        if (!cur) return send(404, { ok: false, error: 'panel session 不存在' });
+        const store = getOps(psid);
+        if (opId) {
+          const r = store.results.get(opId) ?? null;
+          return send(200, { ok: true, result: r });
+        }
+        return send(200, { ok: true, result: null, lastSnapshot: store.lastSnapshot ?? null });
       }
 
       return send(404, { ok: false, error: 'not found' });

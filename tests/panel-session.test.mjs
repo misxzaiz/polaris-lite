@@ -171,3 +171,46 @@ test('panel-session: 非法 kind 400 / 未知会话 404 / 乐观锁 409 / 未登
     cleanupDir(h2.dataDir);
   }
 });
+
+test('panel-session ops: push→fetch 原子出队，done 回执，result 可查；非法 action 400', async () => {
+  const h = makeHarness({});
+  await new Promise((r) => h.server.listen(0, '127.0.0.1', r));
+  try {
+    const created = await req(h.server, 'POST', '/api/panel-session/create', { kind: 'file-browser' });
+    const sid = created.json.session.sessionId;
+
+    // 非法 action 拒绝
+    const bad = await req(h.server, 'POST', '/api/panel-session/ops/push', { sessionId: sid, action: 'eval', target: {} });
+    assert.equal(bad.status, 400);
+
+    // push 两条指令
+    const p1 = await req(h.server, 'POST', '/api/panel-session/ops/push', { sessionId: sid, action: 'read', target: { kind: 'snapshot' } });
+    assert.equal(p1.status, 200);
+    const p2 = await req(h.server, 'POST', '/api/panel-session/ops/push', { sessionId: sid, action: 'click', target: { text: '工作区' } });
+    assert.equal(p2.status, 200);
+    const opId1 = p1.json.op.opId;
+    const opId2 = p2.json.op.opId;
+
+    // fetch 原子出队（带走后队列清空）
+    const f1 = await req(h.server, 'POST', '/api/panel-session/ops/fetch', { sessionId: sid });
+    assert.equal(f1.status, 200);
+    assert.equal(f1.json.ops.length, 2);
+    const f2 = await req(h.server, 'POST', '/api/panel-session/ops/fetch', { sessionId: sid });
+    assert.equal(f2.json.ops.length, 0);
+
+    // done 回执 → result 可查（POST 形式，callEndpoint 通道）
+    const d1 = await req(h.server, 'POST', '/api/panel-session/ops/done', { sessionId: sid, opId: opId1, ok: true, snapshot: { elements: [{ ref: 'e0', tag: 'button', text: '工作区' }] } });
+    assert.equal(d1.status, 200);
+    const r1 = await req(h.server, 'POST', '/api/panel-session/ops/result', { sessionId: sid, opId: opId1 });
+    assert.equal(r1.status, 200);
+    assert.equal(r1.json.result.ok, true);
+    assert.equal(r1.json.result.snapshot.elements.length, 1);
+
+    // 未知会话 404
+    const nf = await req(h.server, 'POST', '/api/panel-session/ops/fetch', { sessionId: '00000000-0000-0000-0000-000000000000' });
+    assert.equal(nf.status, 404);
+  } finally {
+    h.server.close();
+    cleanupDir(h.dataDir);
+  }
+});
