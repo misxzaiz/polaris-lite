@@ -11,7 +11,9 @@
  * 选择，不做任何写操作（写走 bash 工具的审批链）。只依赖 /api/fs/* 与 @sdk。
  */
 import type { CapabilityHandler, LitePlugin, SlotHostApi } from '@sdk';
+import { CHANNEL_ARTIFACT_RENDERERS, CHANNEL_ARTIFACT_TOOL_NAMES } from '@sdk';
 import { FileBrowserPanel } from './Panel';
+import { FilePreviewCard } from './FilePreviewCard';
 import './fs.css';
 
 export interface FsRoot {
@@ -175,7 +177,7 @@ export const fileBrowserPlugin: LitePlugin = {
     version: '0.1.0',
     capabilities: ['cap.config'],
     provides: ['cap.tool.fs'],
-    events: ['tool-registered', 'workspace-changed', 'workspace-renamed'],
+    events: ['tool-registered', 'workspace-changed', 'workspace-renamed', 'artifact.created'],
     contributes: {
       slots: [{ slot: 'panel', component: 'FileBrowserPanel', order: 6, title: '文件' }],
     },
@@ -184,10 +186,19 @@ export const fileBrowserPlugin: LitePlugin = {
     hostApi = api;
     api.registerCapability.register('cap.tool.fs', createFsHandler());
     api.emit('tool-registered', { cap: 'cap.tool.fs', name: 'files' });
+    // artifact 渲染器登记（chat-lite BlockGroup 查表渲染）：AI 读文件后发
+    // artifact.created {rendererType:'file-preview'} → 对话流内嵌文件预览卡
+    const w = window as unknown as Record<string, unknown>;
+    const registry = (w[CHANNEL_ARTIFACT_RENDERERS] ?? {}) as Record<string, unknown>;
+    registry['file-preview'] = FilePreviewCard;
+    w[CHANNEL_ARTIFACT_RENDERERS] = registry;
+    const names = (w[CHANNEL_ARTIFACT_TOOL_NAMES] instanceof Set ? w[CHANNEL_ARTIFACT_TOOL_NAMES] : new Set()) as Set<string>;
+    names.add('files');
+    w[CHANNEL_ARTIFACT_TOOL_NAMES] = names;
     loadPrefs();
   },
 };
 
-export { FileBrowserPanel };
+export { FileBrowserPanel, FilePreviewCard };
 
 export default fileBrowserPlugin;

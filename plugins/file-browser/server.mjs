@@ -511,6 +511,52 @@ export function createServerPart(options = {}) {
         return send(200, { entries, truncated });
       }
 
+      /**
+       * GET /api/fs/preview-raw：原始文本直读（预览/编辑器 P1）。
+       * 与 /api/fs/read 同款围栏（L0 漫游 safeAbs / L1 根 safeResolve + realpath），
+       * 但响应是原始文本 + CSP sandbox 硬边界头（同 html-preview CSP_SANDBOX）——
+       * 前端把内容装入 iframe（opaque origin）渲染 md/html，绝不 innerHTML 进宿主 DOM
+       * （本地 html 内嵌脚本若进宿主 DOM 可打 cookie，属 XSS）。
+       */
+      if (pathname === '/api/fs/preview-raw' && req.method === 'GET') {
+        const q = new URLSearchParams((req.url.split('?')[1] ?? ''));
+        const rootId = q.get('rootId') ?? '';
+        const rel = q.get('path') ?? '';
+        let real;
+        let roam = false;
+        if (rootId) {
+          const root = findRoot(rootId);
+          if (!root) return send(400, { error: 'unknown rootId', code: 'FS_ROOT_NOT_FOUND' });
+          const sv = safeResolve(root.path, rel);
+          if (sv.error) return send(403, sv);
+          real = sv.real;
+        } else {
+          if (!sessionRoam) return send(403, { error: '会话漫游已被禁用（PLITE_FS_SESSION=0）', code: 'FS_ROAM_DISABLED' });
+          const sv = safeAbs(rel);
+          if (sv.error) return send(403, sv);
+          real = sv.real;
+          roam = true;
+        }
+        const st = statSync(real);
+        if (st.isDirectory()) return send(400, { error: 'is directory', code: 'FS_IS_DIR' });
+        const ext = extname(real).toLowerCase();
+        if (BINARY_EXT.has(ext)) return send(400, { error: 'binary file, use /api/fs/read', code: 'FS_BINARY' });
+        const cap = roam ? 256 * 1024 : TEXT_PREVIEW_CAP;
+        if (st.size > cap) {
+          audit({ at: Date.now(), op: 'preview-raw-oversize', mode: roam ? 'roam' : 'root', path: rel, size: st.size, user: session?.user?.name });
+          return send(400, { error: `文件超过 ${Math.round(cap / 1024)}KB 预览上限`, code: 'FS_TOO_LARGE' });
+        }
+        const text = readFileSync(real, 'utf8');
+        audit({ at: Date.now(), op: 'preview-raw', mode: roam ? 'roam' : 'root', rootId: rootId || undefined, path: rel, size: st.size, user: session?.user?.name });
+        res.writeHead(200, {
+          'Content-Type': 'text/plain; charset=utf-8',
+          'Content-Security-Policy': 'sandbox allow-scripts allow-forms allow-pointer-lock',
+          'X-Content-Type-Options': 'nosniff',
+          'Cache-Control': 'no-store',
+        });
+        return res.end(text);
+      }
+
       if (pathname === '/api/fs/read' && req.method === 'GET') {
         const q = new URLSearchParams((req.url.split('?')[1] ?? ''));
         const rootId = q.get('rootId') ?? '';

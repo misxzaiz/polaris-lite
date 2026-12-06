@@ -117,7 +117,21 @@ export function registerFilesTool(registry) {
         if (!r.ok) return { ok: false, stdout: '', stderr: `[files 工具执行失败] ${action} 失败：${j.error ?? `HTTP ${r.status}`}` };
         if (action === 'read') {
           if (j.tooLarge) return { ok: false, stdout: '', stderr: `[files 工具执行失败] ${j.hint ?? '文件过大'}` };
-          if (j.isText === false) return { ok: false, stdout: '', stderr: '[files 工具执行失败] 二进制文件不支持文本读取' };
+          if (j.isText === false) {
+            // 二进制（图片等）：发 media 式 file-preview 卡（data=base64），对话流直接可见
+            host.emit(run, 'artifact.created', {
+              sessionId: run.sessionId, messageId: run.assistantId, callId: call.id,
+              rendererType: 'file-preview', title: String(args.path ?? ''),
+              data: { path: String(args.path ?? ''), rootId, isText: false, mime: j.mime, data: j.data, size: j.size },
+            });
+            return { ok: true, stdout: `[files 完成] 二进制文件已作为卡片推送到对话（path=${args.path ?? ''}，${j.size ?? '?'}B）。`, stderr: '' };
+          }
+          // 文本：内容回给模型，同时发 file-preview 卡（对话流内嵌预览，点开进文件浏览器）
+          host.emit(run, 'artifact.created', {
+            sessionId: run.sessionId, messageId: run.assistantId, callId: call.id,
+            rendererType: 'file-preview', title: String(args.path ?? ''),
+            data: { path: String(args.path ?? ''), rootId, isText: true, text: String(j.text ?? ''), size: j.size },
+          });
           return { ok: true, stdout: `[files 完成] read ok（${j.size ?? '?'}B，path=${args.path ?? ''}）：\n${capText(String(j.text ?? ''), 2000)}`, stderr: '' };
         }
         const summary = `list ok（${(j.entries ?? []).length} 项，rootId=${rootId}，path=${args.path ?? ''}）`;
