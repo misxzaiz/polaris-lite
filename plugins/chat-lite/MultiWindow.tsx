@@ -19,6 +19,16 @@ import './multi-window.css';
 
 /** 每窗宽度持久化（sessionId → flex 增长权重；拖拽只改相对权重，和为 1 归一化） */
 const WIN_WIDTHS_KEY = 'chat-lite.winwidths.v1';
+/** 窄屏窗口排列方式持久化：stack=同屏堆叠（同时可见多个），swipe=横滑切换（一屏一窗） */
+const WIN_MODE_KEY = 'chat-lite.winmode.v1';
+function loadWinMode(): 'stack' | 'swipe' {
+  try {
+    return localStorage.getItem(WIN_MODE_KEY) === 'swipe' ? 'swipe' : 'stack';
+  } catch { return 'stack'; }
+}
+function saveWinMode(m: 'stack' | 'swipe'): void {
+  try { localStorage.setItem(WIN_MODE_KEY, m); } catch { /* 隐私模式忽略 */ }
+}
 function loadWidths(): Record<string, number> {
   try {
     const raw = localStorage.getItem(WIN_WIDTHS_KEY);
@@ -84,6 +94,8 @@ export function MultiWindow() {
   /** 每窗相对宽度（flex-grow 权重；拖拽分隔条修改，localStorage 持久化） */
   const [widths, setWidths] = useState<Record<string, number>>(() => loadWidths());
   const [narrow, setNarrow] = useState(() => (typeof window !== 'undefined' ? window.innerWidth < 900 : false));
+  /** 窄屏排列方式：stack=同屏堆叠（默认，同时可见多个窗口）/ swipe=横滑切换 */
+  const [mode, setMode] = useState<'stack' | 'swipe'>(() => loadWinMode());
   const dragRef = useRef<{ id: string; otherId: string; startX: number; startW: number; startW2: number; px: number } | null>(null);
   const trackRef = useRef<HTMLDivElement>(null);
 
@@ -94,6 +106,11 @@ export function MultiWindow() {
   }, []);
 
   useEffect(() => { saveWidths(widths); }, [widths]);
+
+  const switchMode = useCallback((m: 'stack' | 'swipe') => {
+    setMode(m);
+    saveWinMode(m);
+  }, []);
 
   /** 拖拽调宽：取分隔条两侧窗口，按像素增量换算成权重变化（最小 0.08 防拖没） */
   const onDragStart = useCallback((id: string, otherId: string, e: React.PointerEvent) => {
@@ -127,15 +144,35 @@ export function MultiWindow() {
 
   if (openIds.length === 0) return null;
 
-  // 宽屏：等权归一（缺省 1）；窄屏：单列横滑，宽度配置不参与
+  // 宽屏：等权归一（缺省 1）；窄屏：同屏堆叠或横滑（stack 模式宽度配置不参与）
   const ws = openIds.map((id) => ({ id, w: widths[id] ?? 1 }));
   const sum = ws.reduce((acc, x) => acc + x.w, 0) || 1;
+  // 窄屏滑切模式才需要单列横滑轨道；stack 模式窄屏也纵向堆叠全部窗口
+  const narrowSwipe = narrow && mode === 'swipe';
 
   return (
     <div className={`mw-root${narrow ? ' narrow' : ''}`} data-testid="multi-window">
       {narrow && (
         <div className="mw-tabs" role="tablist" aria-label="打开的会话窗口">
-          {ws.map(({ id }) => (
+          <button
+            type="button"
+            className={`mw-mode-btn${mode === 'stack' ? ' on' : ''}`}
+            aria-pressed={mode === 'stack'}
+            title="同屏堆叠：全部窗口上下同时可见"
+            onClick={() => switchMode('stack')}
+          >
+            同屏
+          </button>
+          <button
+            type="button"
+            className={`mw-mode-btn${mode === 'swipe' ? ' on' : ''}`}
+            aria-pressed={mode === 'swipe'}
+            title="横滑切换：一屏一窗，左右滑动"
+            onClick={() => switchMode('swipe')}
+          >
+            滑切
+          </button>
+          {narrowSwipe && ws.map(({ id }) => (
             <button
               key={id}
               type="button"
@@ -149,12 +186,12 @@ export function MultiWindow() {
           ))}
         </div>
       )}
-      <div className={`mw-track${narrow ? ' narrow' : ''}`} ref={trackRef}>
+      <div className={`mw-track${narrowSwipe ? ' narrow' : ' stack'}`} ref={trackRef}>
         {ws.map(({ id, w }, i) => (
           <div
             key={id}
             className={`mw-win${id === activeId ? ' active' : ''}`}
-            style={narrow ? undefined : { flexGrow: w / sum, flexBasis: 0 }}
+            style={!narrowSwipe ? { flexGrow: w / sum, flexBasis: 0 } : undefined}
             data-sid={id}
           >
             <WindowChrome sid={id} onClose={closeWindow} />
@@ -162,7 +199,7 @@ export function MultiWindow() {
               <MessageStream sessionId={id} />
               <ChatInput sessionId={id} />
             </div>
-            {!narrow && i < ws.length - 1 && (
+            {!narrowSwipe && i < ws.length - 1 && (
               <div
                 className="mw-splitter"
                 role="separator"

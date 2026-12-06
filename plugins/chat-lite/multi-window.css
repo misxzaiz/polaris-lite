@@ -44,6 +44,20 @@
   display: flex;
   align-items: stretch;
 }
+/* 窄屏「同屏堆叠」模式：多窗口纵向排列，每个窗口同屏同时可见（可独立滚动） */
+.mw-track.stack {
+  flex-direction: column;
+  overflow-y: auto;
+  overflow-x: hidden;
+  scrollbar-width: thin;
+  -webkit-overflow-scrolling: touch;
+}
+.mw-track.stack .mw-win {
+  flex: 1 1 0;
+  min-height: 220px; /* 每窗保底可读高度（消息流+输入行） */
+  border-bottom: 1px solid var(--border, #2a2a32);
+}
+.mw-track.stack .mw-win:last-child { border-bottom: none; }
 .mw-track.narrow {
   display: flex;
   overflow-x: auto;
@@ -71,6 +85,23 @@
   scroll-snap-align: start;
   scroll-snap-stop: always;
   border-right: 1px solid var(--border, #2a2a32);
+}
+
+/* 窄屏排列方式切换按钮（同屏/滑切） */
+.mw-mode-btn {
+  height: 24px;
+  padding: 0 10px;
+  font-size: 11px;
+  border: 1px solid var(--border, #2a2a32);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--text-soft, #9aa);
+  cursor: pointer;
+}
+.mw-mode-btn.on {
+  border-color: var(--accent, #7c8cff);
+  color: var(--text, #eee);
+  background: rgba(124, 140, 255, 0.14);
 }
 
 /* 窗口标题栏 */
