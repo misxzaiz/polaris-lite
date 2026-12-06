@@ -137,7 +137,7 @@ const EXECUTORS: Record<string, Executor> = {
   },
 };
 
-const DECLARED_CAPS = Object.keys(EXECUTORS);
+const DECLARED_CAPS = () => Object.keys(EXECUTORS);
 
 /** 自检执行器：逐项跑真实能力，返回结构化 pass/fail（AI 可自验 / 面板可手点） */
 const DIAGNOSE_EXECUTOR = async () => {
@@ -202,7 +202,7 @@ const DESCRIPTOR = {
     properties: {
       action: {
         type: 'string',
-        enum: [...DECLARED_CAPS, 'diagnose'],
+        enum: [...DECLARED_CAPS()],
         description: '能力动作：clipboard.read（读手机剪贴板）/ clipboard.write（写手机剪贴板，参数 text）/ notify（发手机通知，参数 title/body）/ page.snap（手机当前页面文本）/ location（手机GPS定位，返回经纬度）/ diagnose（自检：逐项实测全部能力并返回 pass/fail 清单，验证手机端点是否可用时优先用它，一次调用胜过逐个试）',
       },
       text: { type: 'string', description: 'clipboard.write 要写入的文本' },
@@ -642,7 +642,7 @@ async function register(deviceId: string, opts: { force?: boolean } = {}): Promi
         deviceId,
         name: IS_PHONE ? '手机' : '浏览器',
         kind: IS_PHONE ? 'phone' : 'desktop',
-        capabilities: DECLARED_CAPS,
+        capabilities: DECLARED_CAPS(),
       }),
     }).catch(() => null);
     if (!res) return;
