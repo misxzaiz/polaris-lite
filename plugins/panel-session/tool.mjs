@@ -26,7 +26,7 @@ export function registerPanelSessionTools(registry) {
   /** 解析目标会话：显式 id → 校验存在；否则取「最近打开的面板会话」（list 按 updatedAt 倒序第一条）。
    *  2026-12-06 实测教训：open_panel 官方通道渲染面板但不创建 PanelSession，而 panel_get/panel_snapshot/
    *  panel_act 都要求 sessionId——AI 很容易拿不到 id。这里兜底：不传 sessionId 时自动定位最近会话。 */
-  async function resolveTarget(psid, signal, toolName) {
+  async function resolveTarget(host, psid, signal, toolName) {
     const id = String(psid ?? '').trim();
     if (id) {
       if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id)) {
@@ -129,7 +129,7 @@ export function registerPanelSessionTools(registry) {
     },
     noApproval: true,
     async invoke({ args, run, host, signal }) {
-      const tgt = await resolveTarget(args?.sessionId, signal, 'panel_update');
+      const tgt = await resolveTarget(host, args?.sessionId, signal, 'panel_update');
       if (!tgt.ok) return { ok: false, stdout: '', stderr: tgt.stderr };
       const psid = tgt.session.sessionId;
       const body = { sessionId: psid, state: args?.state ?? {} };
@@ -163,7 +163,7 @@ export function registerPanelSessionTools(registry) {
     },
     noApproval: true,
     async invoke({ args, host, signal }) {
-      const tgt = await resolveTarget(args?.sessionId, signal, 'panel_get');
+      const tgt = await resolveTarget(host, args?.sessionId, signal, 'panel_get');
       if (!tgt.ok) return { ok: false, stdout: '', stderr: tgt.stderr };
       const s = tgt.session;
       return { ok: true, stdout: `[面板状态] id=${s.sessionId} kind=${s.kind} v${s.version} state=${JSON.stringify(s.state).slice(0, 2000)}`, stderr: '', session: s };
@@ -191,7 +191,7 @@ export function registerPanelSessionTools(registry) {
     },
     noApproval: true,
     async invoke({ args, host, signal }) {
-      const tgt = await resolveTarget(args?.sessionId, signal, 'panel_snapshot');
+      const tgt = await resolveTarget(host, args?.sessionId, signal, 'panel_snapshot');
       if (!tgt.ok) return { ok: false, stdout: '', stderr: tgt.stderr };
       const s = tgt.session;
       const psid = s.sessionId;
@@ -270,7 +270,7 @@ export function registerPanelSessionTools(registry) {
     noApproval: true,
     async invoke({ args, host, signal }) {
       const action = String(args?.action ?? '').trim();
-      const tgt = await resolveTarget(args?.sessionId, signal, 'panel_act');
+      const tgt = await resolveTarget(host, args?.sessionId, signal, 'panel_act');
       if (!tgt.ok) return { ok: false, stdout: '', stderr: tgt.stderr };
       const psid = tgt.session.sessionId;
       if (!['click', 'fill', 'select', 'keypress', 'scroll'].includes(action)) {
