@@ -56,11 +56,12 @@
   padding: 40px 0;
 }
 
-/* ---- 文件卡片列表（单列，触达友好） ---- */
+/* ---- 文件卡片列表 ----
+ * 滚动模型（2026-12-06 小陈定）：滚动交还给页面（外层 .shell-panel / .ws-root 已有
+ * overflow-y:auto），本列表不再自己开 overflow 小滚轮——手机端整页可自然上下拉。
+ * 旧写法 .mi-list{flex:1;overflow-y:auto} 会在手机上形成「内部滚动区」，
+ * 列表被压在视口内、外层拖不动（用户实测反馈「挤压/拉不了」）。 */
 .mi-list {
-  flex: 1;
-  min-height: 0;
-  overflow-y: auto;
   display: flex;
   flex-direction: column;
   gap: 8px;

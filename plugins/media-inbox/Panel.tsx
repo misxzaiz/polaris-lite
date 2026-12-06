@@ -25,7 +25,7 @@ interface InboxFile {
 
 type SortKey = 'mtime' | 'size' | 'name';
 type SortDir = 'asc' | 'desc';
-const PAGE_SIZES = [50, 100, 200] as const;
+const PAGE_SIZES = [10, 50, 100, 200] as const;
 
 const fmtBytes = (n: number) => (n > 1048576 ? `${(n / 1048576).toFixed(1)}MB` : n > 1024 ? `${Math.round(n / 1024)}KB` : `${n}B`);
 const fmtTime = (ms: number) => {
@@ -133,7 +133,7 @@ export function MediaInboxPanel() {
   const [count, setCount] = useState(0);
   const [page, setPage] = useState(1);
   const [totalPages, setTotalPages] = useState(1);
-  const [pageSize, setPageSize] = useState<number>(50);
+  const [pageSize, setPageSize] = useState<number>(10);
   const [sortKey, setSortKey] = useState<SortKey>('mtime');
   const [sortDir, setSortDir] = useState<SortDir>('desc');
   const [search, setSearch] = useState('');
@@ -146,6 +146,8 @@ export function MediaInboxPanel() {
   const [busy, setBusy] = useState(false);
   // 搜索防抖计时器（280ms）
   const searchTimer = useRef<number | null>(null);
+  // 搜索提交计数：防抖到期后 +1，驱动 loadPage 以最新 search 重新创建（修复竞态）
+  const [searchCommit, setSearchCommit] = useState(0);
   // 选中集合（跨页保留；key=rel）。不依赖 files 列表，翻页/排序不清空选择。
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const selectedTotal = useMemo(() => {
@@ -212,7 +214,8 @@ export function MediaInboxPanel() {
     } finally {
       setLoading(false);
     }
-  }, [pageSize, sortKey, sortDir, search, typeFilter]);
+    // searchCommit 入依赖：搜索防抖到期后以最新 search 重建 loadPage → effect 自动按第 1 页刷新
+  }, [pageSize, sortKey, sortDir, search, typeFilter, searchCommit]);
 
   // 首次加载 + 依赖变化（页容量/排序/搜索/类型）时回第 1 页
   useEffect(() => {
@@ -371,10 +374,10 @@ export function MediaInboxPanel() {
     const tp = clampPage(p, totalPages);
     void loadPage(tp);
   }, [totalPages, loadPage]);
+  // 页容量切换：只改 state，加载由 useEffect([loadPage]) 驱动回第 1 页
   const setPageSizeAndReset = useCallback((s: number) => {
     setPageSize(s);
-    void loadPage(1);
-  }, [loadPage]);
+  }, []);
   const toggleSort = useCallback((k: SortKey) => {
     setSortKey((prevKey) => {
       if (prevKey === k) {
@@ -386,12 +389,11 @@ export function MediaInboxPanel() {
     });
   }, []);
 
-  // 类型筛选：点同类型取消，点其他切换（回第 1 页，清选择）
+  // 类型筛选：点同类型取消，点其他切换（选择清空；加载由 useEffect 驱动回第 1 页）
   const toggleTypeFilter = useCallback((t: 'image' | 'text' | 'other') => {
     setTypeFilter((prev) => (prev === t ? '' : t));
     setSelected(new Set());
-    void loadPage(1);
-  }, [loadPage]);
+  }, []);
 
   // 页码列表（首/尾 + 当前±1，移动端友好）
   const pageNums = useMemo(() => {
@@ -434,12 +436,14 @@ export function MediaInboxPanel() {
             value={search}
             placeholder="搜索文件名…"
             onChange={(e) => {
-              const v = e.target.value;
-              setSearch(v);
-              setSelected(new Set());
-              clearTimeout((searchTimer.current ?? 0) as number);
-              searchTimer.current = window.setTimeout(() => { void loadPage(1); }, 280);
-            }}
+            setSearch(e.target.value);
+            setSelected(new Set());
+            // 只改 state；加载由 useEffect([loadPage]) 统一驱动（防抖 280ms 在下方 effect）。
+            // 旧写法在这里手动 loadPage(1)，闭包捕获旧 search，会晚于 effect 的正确请求
+            // 返回并覆盖列表（打字越快越明显）——竞态已修。
+            clearTimeout((searchTimer.current ?? 0) as number);
+            searchTimer.current = window.setTimeout(() => { setSearchCommit((c) => c + 1); }, 280);
+          }}
             disabled={loading || busy}
           />
         </div>
