@@ -11,6 +11,7 @@
  * - delta 按帧合并写 store：逐 token 写会让整棵消息树每个 token 重渲染。
  */
 import { CHANNEL_FILE_BROWSER_COMPOSE, CHANNEL_SESSION_INTENT, CHANNEL_SESSION_ACTIVE, type LitePlugin, type SlotHostApi, type ChatMessage } from '@sdk';
+import { createElement } from 'react';
 import { useSessionStore, isToolCard, hasBlocks, setOfflineMode, syncPullNow, markRunnerOwned, type StoreMessage } from './store';
 import { useCtxStore, ctxPolicyOf } from './ctxStore';
 import type { Attachment } from './attachments';
@@ -19,6 +20,7 @@ import { MessageStream } from './MessageStream';
 import { ChatInput } from './ChatInput';
 import { ChatSettingsPanel } from './ChatSettingsPanel';
 import { MultiWindow } from './MultiWindow';
+import './multi-window.css';
 import { notifyRootsChanged } from './workspace-prefs';
 import { setRunnerGlobalConsumer, startRunnerRun, resolveRunnerApproval, interruptRunnerRun, restoreRunnerRuns, probeRunner, resumeRunnerRun, setRunnerRestoreHandler, findRunningRun } from './runnerBridge';
 import { createLiveTurn, attachRunnerLive } from './liveTurn';
@@ -156,8 +158,13 @@ export const chatLitePlugin: LitePlugin = {
     contributes: {
       slots: [
         { slot: 'sidebar', component: 'SessionSidebar', order: 1 },
-        { slot: 'stream', component: 'MessageStream', order: 1 },
-        { slot: 'input', component: 'ChatInput', order: 1 },
+        // 多窗口门卫（2026-12-07 修复「多窗口不渲染」）：openIds 非空时渲染 MultiWindow
+        // （每窗独立消息流+输入框），否则回落单会话 MessageStream。不再依赖
+        // cap.ui.layout 摆放视图——装配顺序里 chat-lite 先于 workspace-layout，
+        // setup 里的 workspace.open 会静默失败且无人重试，多窗口永远挂不上（线上实测踩坑）。
+        { slot: 'stream', component: 'StreamGate', order: 1 },
+        // 输入区门卫：多窗口激活时隐藏全局输入（MultiWindow 每窗自带输入框，避免双输入条）
+        { slot: 'input', component: 'InputGate', order: 1 },
         // 右栏「设置」面板：会话设置的全量视图 + 展示分区编辑器本体（浮层是快捷入口，
         // 分区显隐可配置；被隐藏的功能在这里永远找得回来）。order 35 紧挨通知(34)。
         { slot: 'panel', component: 'ChatSettingsPanel', order: 35, title: '设置' },
@@ -172,12 +179,10 @@ export const chatLitePlugin: LitePlugin = {
   setup(api) {
     hostApi = api;
     bindEngineCatalog(api);
-    // 多窗口挂载（2026-12-07 修复「左右滑动无效」）：多窗口视图此前只注册未摆放，
-    // 页面上永远不渲染。这里在启动时把 chat-lite.multi-window 摆到主区（stream
-    // 锚点右侧分栏），默认布局即出现多窗口轨道；openIds 驱动窗格数量。
-    // 失败静默：布局能力不可用（如被禁用）时保持单窗口形态，不阻断对话。
-    void api.workspace?.open('chat-lite.multi-window', { where: 'split-right', anchor: 'stream' })
-      ?.catch(() => undefined);
+    // 多窗口已改为 StreamGate/InputGate 槽位门卫渲染（2026-12-07）：
+    // 不再在 setup 里经 workspace.open 摆放视图——装配顺序里 chat-lite 先于
+    // workspace-layout，此时 cap.ui.layout 处理器尚未注册，open 静默失败，
+    // 且布局树恢复（restore 在 wire 时执行）也会冲掉已摆的视图。门卫方案零依赖。
     // 会话跳转意图（notification-center 等派发）：切到指定会话。sessionId 无效时 no-op。
     window.addEventListener(CHANNEL_SESSION_INTENT, (ev) => {
       const sid = (ev as CustomEvent<{ sessionId?: string }>).detail?.sessionId;
@@ -1034,7 +1039,28 @@ export function clearPending(sessionId?: string): void {
   if (sid) st.clearPending(sid);
 }
 
-export const chatComponents = { SessionSidebar, MessageStream, ChatInput, ChatSettingsPanel, MultiWindow };
+/**
+ * 多窗口门卫（2026-12-07 修复「多窗口不渲染」）：
+ * openIds.length > 1 时渲染 MultiWindow（每窗独立消息流+输入框）；
+ * 单窗口/无窗口时回落为原有单会话 MessageStream——单窗口体验零变化。
+ * 为什么不用 workspace 视图摆放：chat-lite 装配顺序先于 workspace-layout，
+ * setup 里的 workspace.open 拿不到布局能力（静默失败），多窗口永远挂不上。
+ * 槽位门卫零权限依赖，装配顺序无关，手机/电脑同链路。
+ */
+export function StreamGate() {
+  const openIds = useSessionStore((s) => s.openIds);
+  if (openIds.length > 1) return createElement(MultiWindow);
+  return createElement(MessageStream);
+}
+
+/** 多窗口激活时隐藏全局输入区（MultiWindow 每窗自带 ChatInput，避免双输入条） */
+export function InputGate() {
+  const openIds = useSessionStore((s) => s.openIds);
+  if (openIds.length > 1) return null;
+  return createElement(ChatInput);
+}
+
+export const chatComponents = { SessionSidebar, MessageStream, ChatInput, ChatSettingsPanel, MultiWindow, StreamGate, InputGate };
 export { MultiWindow };
 
 export default chatLitePlugin;
