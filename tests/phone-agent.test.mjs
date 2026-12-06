@@ -200,6 +200,7 @@ test('client-report：免鉴权自报告写入审计且不回显内容', async (
       cookieVisible: false,
       deviceId: 'dev-abc123',
       hasLocalDeviceId: true,
+      started: false,
       channelError: '登录会话无效（401）',
     },
   });
@@ -212,6 +213,7 @@ test('client-report：免鉴权自报告写入审计且不回显内容', async (
   assert.equal(a.isPhone, true);
   assert.equal(a.secureContext, true);
   assert.equal(a.hasLocalDeviceId, true);
+  assert.equal(a.started, false, '必须记通道是否已启动：「页面活着但通道未启动」与「启动了连不上」靠它区分');
   assert.equal(a.hasCookie, false, '服务端视角：这次上报本身没带会话 cookie');
 });
 

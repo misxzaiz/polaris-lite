@@ -109,3 +109,59 @@ test('register() 必须有 in-flight 去重（并发 ④）', () => {
   assert.match(src, /const registerInFlight = new Map<string, Promise<void>>\(\)/, '必须声明 in-flight 表');
   assert.match(src, /registerInFlight\.delete\(deviceId\)/, '完成后必须清理，否则永久去重');
 });
+
+// ---------------------------------------------------------------------------
+// 第三轮（08:52 手机完全静默，面板永远「连接通道建立中…」）
+//
+// 旧启动路径：setup 时 dispatch cap.auth/status → 该 action **同步读 sessionStorage 镜像**。
+// 安卓壳冷启动/被系统回收后重建时镜像必为空 → unauthenticated → 通道不启动；只能等
+// mock-auth 启动对账补齐镜像时发的**那一次** auth-changed，而对账在
+// `/api/auth/status` 请求失败时 `if (!s) return` 静默放弃、不重试。
+// 结果：通道永不启动（state 为 null 且无错误 → 面板「建立中」），
+// 「重新连接/清空连接」两个闭包从未赋值 → 死按钮；回前台也不自愈
+// （visibilitychange 监听注册在 startChannel 内部）。服务端看到手机完全静默。
+// ---------------------------------------------------------------------------
+
+test('通道启动不得依赖本地镜像：必须有服务端权威的幂等启动闸', () => {
+  const ensureAt = src.indexOf('function ensureChannelStarted(): void {');
+  assert.ok(ensureAt > 0, '必须有幂等启动闸 ensureChannelStarted');
+  const body = extractBody(src, src.indexOf('{', ensureAt));
+  assert.match(body, /fetch\('\/api\/auth\/status'/, '启动闸必须直接问服务端会话（权威），不读镜像');
+  assert.doesNotMatch(body, /api\.dispatch/, '启动闸不得走 cap.auth/status——它同步读 sessionStorage，冷启动必为空');
+  assert.match(body, /if \(started \|\| startProbeInFlight\) return;/, '必须幂等且并发去重');
+});
+
+test('未启动期间必须有兜底重试 + 回前台触发（治「对账静默失败不重试」）', () => {
+  assert.match(
+    src,
+    /window\.setInterval\(\(\) => \{ if \(!started\) ensureChannelStarted\(\); \}, 10_000\);/,
+    '未启动期必须每 10s 问一次服务端',
+  );
+  assert.match(
+    src,
+    /document\.addEventListener\('visibilitychange', \(\) => \{[\s\S]{0,200}?if \(!started\) ensureChannelStarted\(\);/,
+    '回前台也要试——未启动时 startChannel 内部的 visibilitychange 监听还不存在',
+  );
+});
+
+test('「重新连接」在通道未启动时不得是死按钮', () => {
+  assert.doesNotMatch(
+    src,
+    /onClick=\{\(\) => forceReconnectFn\?\.\(\)\}>重新连接/,
+    'forceReconnectFn 未启动时为 null，旧写法点击毫无反应',
+  );
+  assert.match(
+    src,
+    /forceReconnectFn \? forceReconnectFn\(\) : ensureChannelStarted\(\)/,
+    '未启动时必须回落到幂等启动闸',
+  );
+});
+
+test('启动遥测：setup 必须发 boot 自报告，且节流按 reason 独立', () => {
+  assert.match(src, /reportClientState\('boot'\)/, '页面一加载就发 boot——服务端据此区分「页面没加载」与「加载了通道没启动」');
+  assert.match(src, /const lastReportAt = new Map<string, number>\(\)/, '节流时间戳必须按 reason 存');
+  assert.match(src, /lastReportAt\.get\(reason\)/, '必须按 reason 判断节流');
+  // 全局单时间戳会让紧随 boot 之后的失败报告被吞掉
+  assert.doesNotMatch(src, /if \(now - lastReportAt < 60_000\) return;/, '不得用全局单时间戳节流');
+  assert.match(src, /\n\s+started,\r?\n\s+channelError,/, '自报告必须带 started 字段');
+});

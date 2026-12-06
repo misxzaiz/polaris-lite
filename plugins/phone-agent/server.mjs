@@ -199,6 +199,8 @@ export function createServerPart(options = {}) {
         cookieVisible: b.cookieVisible === true,
         deviceId: pick(b.deviceId, 64),
         hasLocalDeviceId: b.hasLocalDeviceId === true,
+        // 通道是否已启动——「页面活着但通道从未启动」与「启动了但连不上」靠它区分
+        started: b.started === true,
         channelError: pick(b.channelError, 160),
         ua: pick(req.headers['user-agent'], 80),
         // 服务端视角：这次上报请求自己带没带会话 cookie

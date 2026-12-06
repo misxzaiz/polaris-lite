@@ -220,7 +220,7 @@ function getDeviceId(): string {
 
 let started = false;
 let channelError = ''; // 透出给面板：SSE 建连失败的真实原因（替代永远「建立中」的盲区）
-let lastReportAt = 0; // 自报告客户端节流时间戳
+const lastReportAt = new Map<string, number>(); // 自报告客户端节流：reason → 上次上报时间
 
 /**
  * 手机端自报告：握手失败时把自己的真实状态 POST 回服务端审计。
@@ -234,11 +234,12 @@ let lastReportAt = 0; // 自报告客户端节流时间戳
  */
 function reportClientState(reason: string): void {
   try {
-    // 客户端节流：401 退避是 15s 一轮，不节流会持续刷审计日志（服务端另有 3s/IP 兜底）。
-    // 60s 一次足够定性，且能让「状态变化」在日志里看得清。
+    // 客户端节流按 reason **独立**计：401/网络失败退避是 8~15s 一轮，不节流会刷审计日志
+    // （服务端另有 3s/IP 兜底）。但全局单时间戳会让紧随 boot 之后的失败报告被吞掉——
+    // 2026-12-06 实测 08:52 之后手机完全静默，恰恰缺的就是「页面到底加载了没」这一条。
     const now = Date.now();
-    if (now - lastReportAt < 60_000) return;
-    lastReportAt = now;
+    if (now - (lastReportAt.get(reason) ?? 0) < 60_000) return;
+    lastReportAt.set(reason, now);
     let localDeviceId = '';
     try { localDeviceId = localStorage.getItem('plite.phone.deviceId') ?? ''; } catch { /* 存储不可用 */ }
     void fetch('/api/phone/client-report', {
@@ -257,6 +258,8 @@ function reportClientState(reason: string): void {
         cookieVisible: typeof document !== 'undefined' && !!document.cookie,
         deviceId: localDeviceId,
         hasLocalDeviceId: !!localDeviceId,
+        // 通道是否已启动：「页面活着但通道从未启动」与「启动了但连不上」靠它区分
+        started,
         channelError,
       }),
     }).catch(() => undefined);
@@ -273,6 +276,42 @@ function channelLog(msg: string): void {
 /** 手动控制通道：面板「重新连接/清空连接」按钮用（闭包注入，见 startChannel 尾部） */
 let forceReconnectFn: (() => void) | null = null;
 let resetDeviceFn: (() => void) | null = null;
+
+/** 启动探测在途标志（去重并发探测） */
+let startProbeInFlight = false;
+
+/**
+ * 幂等「确保通道已启动」——以**服务端会话**为准，不依赖 sessionStorage 本地镜像。
+ *
+ * 背景（2026-12-06 08:52 实测）：旧启动路径是 setup 时 `dispatch cap.auth/status`，
+ * 而该 action 同步读 sessionStorage 镜像。安卓壳冷启动/被系统回收后重建时镜像必为空
+ * → 返回 unauthenticated → 通道不启动；此后只能等 mock-auth 启动对账补齐镜像时发的那
+ * **一次** auth-changed。而对账在 `/api/auth/status` 请求失败时 `if (!s) return` 静默放弃、
+ * 不重试——于是通道永不启动：面板永远「连接通道建立中…」（state 为 null 且无错误），
+ * 「重新连接/清空连接」也是死的（两个闭包从未赋值），回前台也不会自愈
+ * （visibilitychange 监听注册在 startChannel 内部）。服务端看到的就是手机完全静默。
+ *
+ * 现改为直接问服务端，并从多个独立触发点调用（任一成功即可，started 守卫保证幂等）。
+ */
+function ensureChannelStarted(): void {
+  if (started || startProbeInFlight) return;
+  if (typeof window === 'undefined' || !IS_PHONE) return;
+  startProbeInFlight = true;
+  void fetch('/api/auth/status', { cache: 'no-store', credentials: 'include', signal: AbortSignal.timeout(5_000) })
+    .then((r) => (r.ok ? r.json() : null))
+    .then((s) => {
+      const status = (s as { status?: string } | null)?.status;
+      if (status === 'authenticated') { startChannel(); return; }
+      // 明确未登录：给出可读原因，而不是永远「建立中」（未登录时本来就不该启动通道）
+      if (status === 'unauthenticated' && !started && !channelError) {
+        channelError = '未登录：登录后通道会自动连接';
+        notifyChannel();
+      }
+    })
+    .catch(() => undefined)
+    .finally(() => { startProbeInFlight = false; });
+}
+
 function startChannel(): void {
   if (started || typeof window === 'undefined' || !IS_PHONE) return;
   started = true;
@@ -632,7 +671,9 @@ export function PhoneAgentPanel() {
       )}
       {IS_PHONE && (
         <div className="pa-manual-row">
-          <button className="pa-btn" onClick={() => forceReconnectFn?.()}>重新连接</button>
+          {/* 通道从未启动时 forceReconnectFn 为 null，旧代码点「重新连接」毫无反应（死按钮）。
+              2026-12-06：未启动则走幂等启动闸（直接问服务端会话），不再依赖本地镜像。 */}
+          <button className="pa-btn" onClick={() => (forceReconnectFn ? forceReconnectFn() : ensureChannelStarted())}>重新连接</button>
           <button className="pa-btn pa-ghost" onClick={() => resetDeviceFn?.()}>清空连接</button>
         </div>
       )}
@@ -658,11 +699,29 @@ export const phoneAgentPlugin: LitePlugin = {
     hostApiRef = api;
     api.registerCapability.register('cap.tool.phone', createPhoneHandler());
     api.emit('tool-registered', { cap: 'cap.tool.phone', name: DESCRIPTOR.name });
-    // 端点半边：登录后才挂通道（auth-changed 后也尝试；EventSource 带 cookie）
+    // 端点半边：登录后才挂通道。
+    // 页面存活证明：插件 setup 一跑就发一条免鉴权 boot 自报告。服务端据此能区分
+    // 「页面根本没加载」与「加载了但通道没启动」——08:52 之后手机静默时缺的正是这一条。
+    reportClientState('boot');
+
+    // 快路径：本地镜像已就绪（页面 reload、sessionStorage 还在）时直接启动，省一次往返。
     void api.dispatch({ target: 'cap.auth', action: 'status' }).then((r) => {
       const st = r.data as { status?: string } | undefined;
       if (st?.status === 'authenticated') startChannel();
     }).catch(() => undefined);
+
+    // 权威路径 + 兜底（2026-12-06）：上面的 dispatch 同步读 sessionStorage 镜像，安卓壳
+    // 冷启动 / 被系统回收后重建时镜像必为空 → 返回 unauthenticated → 旧代码到此为止，
+    // 通道永不启动（面板永远「建立中」，两个手动按钮也是死的）。详见 ensureChannelStarted。
+    ensureChannelStarted();
+    // 未启动期间每 10s 问一次服务端（极轻）；started 后是空操作。治「对账静默失败不重试」。
+    window.setInterval(() => { if (!started) ensureChannelStarted(); }, 10_000);
+    // 回前台也试：未启动时 startChannel 内部的 visibilitychange 监听还不存在，得在这里兜。
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState !== 'visible') return;
+      if (!started) ensureChannelStarted();
+    });
+
     api.listen('auth-changed', (payload) => {
       const p = payload as { status?: string } | null;
       if (p?.status !== 'authenticated') return;
