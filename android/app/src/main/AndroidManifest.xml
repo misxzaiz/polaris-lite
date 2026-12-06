@@ -51,4 +51,5 @@
     <!-- 能力包（0.4.0 方案 A）：震动 / 网络状态，一次性加齐，后续插件热更直接用 -->
     <uses-permission android:name="android.permission.VIBRATE" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="com.android.alarm.permission.SET_ALARM" />
 </manifest>

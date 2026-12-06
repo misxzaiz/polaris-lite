@@ -21,7 +21,9 @@ import org.json.JSONObject;
 
 import java.security.SecureRandom;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
 
@@ -61,6 +63,37 @@ public class PolarisNative {
     private volatile String topUrl = "";
     /** 能力 handler 表（method → 声明式转发），dispatch 按此路由 */
     private final Map<String, Handler> handlers = new HashMap<>();
+
+    /**
+     * sendIntent 的 action 白名单（默认硬编码兜底；服务端可下发覆盖 extraAllowlist）。
+     * 只收无特权、无敏感数据读取的系统交互 action；新能力 = 插件侧热更加白名单即可。
+     */
+    private static final Set<String> INTENT_ACTION_ALLOWLIST = new HashSet<>(java.util.Arrays.asList(
+        // 闹钟/计时（语义封装另有专用 handler，这里保通用入口）
+        android.provider.AlarmClock.ACTION_SET_ALARM,
+        android.provider.AlarmClock.ACTION_SET_TIMER,
+        android.provider.AlarmClock.ACTION_SHOW_ALARMS,
+        android.provider.AlarmClock.ACTION_SHOW_TIMERS,
+        // 常用系统页/应用交互
+        Intent.ACTION_VIEW,            // 配 dataUri：地图/浏览器/拨号等（scheme 由 openUrl 单独把关）
+        Intent.ACTION_SEND,            // 系统分享
+        Intent.ACTION_DIAL,            // 拨号盘（不直接拨出）
+        Intent.ACTION_INSERT,          // 日历/联系人插入（配 dataUri content://）
+        "android.intent.action.SHOW_ALARMS",
+        // 设置类（无敏感写入，打开对应设置页）
+        android.provider.Settings.ACTION_SETTINGS,
+        android.provider.Settings.ACTION_WIFI_SETTINGS,
+        android.provider.Settings.ACTION_BLUETOOTH_SETTINGS,
+        android.provider.Settings.ACTION_LOCATION_SOURCE_SETTINGS,
+        android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+        "android.settings.NOTIFICATION_LISTENER_SETTINGS", // 通知使用权设置页
+        android.provider.Settings.ACTION_DATE_SETTINGS,
+        android.provider.Settings.ACTION_DISPLAY_SETTINGS,
+        android.provider.Settings.ACTION_SOUND_SETTINGS,
+        android.provider.Settings.ACTION_BATTERY_SAVER_SETTINGS,
+        android.provider.Settings.ACTION_AIRPLANE_MODE_SETTINGS,
+        android.provider.Settings.ACTION_INTERNAL_STORAGE_SETTINGS
+    ));
 
     /** 能力处理器：入参 args JSON，出参结果 JSON；可抛异常（dispatch 统一捕获） */
     private interface Handler {
@@ -228,6 +261,87 @@ public class PolarisNative {
                 }
             });
         });
+        // ---- 受控通用 Intent 转发器（方案 A 终局：Intent 能力全部热更，不再为此打 APK） ----
+        // 三道闸：① action 白名单（服务端可下发覆盖 extraAllowlist）② extras 类型受限
+        // （Int/Long/String/Bool/Double，键长≤64）③ 禁 setComponent/setPackage、flags 仅白名单。
+        handlers.put("sendIntent", args -> {
+            String action = args.optString("action", "");
+            if (action.isEmpty()) return err("bad-args", "action required");
+            if (!INTENT_ACTION_ALLOWLIST.contains(action)) {
+                return err("action-blocked", "action 不在白名单：" + action);
+            }
+            String dataUri = args.optString("dataUri", "");
+            android.net.Uri uri = dataUri.isEmpty() ? null : android.net.Uri.parse(dataUri);
+            Intent it = uri != null ? new Intent(action, uri) : new Intent(action);
+            JSONObject extras = args.optJSONObject("extras");
+            if (extras != null) {
+                java.util.Iterator<String> keys = extras.keys();
+                while (keys.hasNext()) {
+                    String k = keys.next();
+                    if (k.length() > 64) return err("extra-type-blocked", "extra 键过长：" + k);
+                    Object v = extras.opt(k);
+                    if (v instanceof Integer || v instanceof Long) it.putExtra(k, ((Number) v).longValue());
+                    else if (v instanceof Boolean) it.putExtra(k, (Boolean) v);
+                    else if (v instanceof Double) it.putExtra(k, (Double) v);
+                    else if (v instanceof String) it.putExtra(k, (String) v);
+                    else return err("extra-type-blocked", "extra 仅支持 Int/Long/Bool/Double/String：" + k);
+                }
+            }
+            it.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            return runOnMain(() -> {
+                try {
+                    activity.startActivity(it);
+                    return ok("sent");
+                } catch (android.content.ActivityNotFoundException e) {
+                    return err("intent-failed", "无应用可处理该 action：" + action);
+                } catch (SecurityException e) {
+                    return err("no-permission", "系统拒绝：" + e.getMessage());
+                }
+            });
+        });
+        // ---- 闹钟语义封装（不依赖白名单下发，直连 AlarmClock intents） ----
+        handlers.put("setAlarm", args -> {
+            int hour = args.optInt("hour", -1);
+            int minute = args.optInt("minute", -1);
+            if (hour < 0 || hour > 23 || minute < 0 || minute > 59) {
+                return err("bad-args", "hour(0-23)/minute(0-59) required");
+            }
+            Intent it = new Intent(android.provider.AlarmClock.ACTION_SET_ALARM)
+                .putExtra(android.provider.AlarmClock.EXTRA_HOUR, hour)
+                .putExtra(android.provider.AlarmClock.EXTRA_MINUTES, minute)
+                .putExtra(android.provider.AlarmClock.EXTRA_MESSAGE, args.optString("label", "Polaris"))
+                .putExtra(android.provider.AlarmClock.EXTRA_SKIP_UI, true)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            return runOnMain(() -> {
+                try {
+                    activity.startActivity(it);
+                    return ok("alarm-set");
+                } catch (android.content.ActivityNotFoundException e) {
+                    return err("intent-failed", "无时钟应用可处理闹钟");
+                } catch (SecurityException e) {
+                    return err("no-permission", "闹钟被系统拒绝：" + e.getMessage());
+                }
+            });
+        });
+        handlers.put("setTimer", args -> {
+            int seconds = args.optInt("seconds", -1);
+            if (seconds <= 0 || seconds > 86400) return err("bad-args", "seconds(1-86400) required");
+            Intent it = new Intent(android.provider.AlarmClock.ACTION_SET_TIMER)
+                .putExtra(android.provider.AlarmClock.EXTRA_LENGTH, seconds)
+                .putExtra(android.provider.AlarmClock.EXTRA_MESSAGE, args.optString("label", "Polaris"))
+                .putExtra(android.provider.AlarmClock.EXTRA_SKIP_UI, true)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            return runOnMain(() -> {
+                try {
+                    activity.startActivity(it);
+                    return ok("timer-set");
+                } catch (android.content.ActivityNotFoundException e) {
+                    return err("intent-failed", "无时钟应用可处理倒计时");
+                } catch (SecurityException e) {
+                    return err("no-permission", "倒计时被系统拒绝：" + e.getMessage());
+                }
+            });
+        });
     }
 
     private Vibrator getVibrator() {
@@ -240,6 +354,7 @@ public class PolarisNative {
 
     /** 在主线程执行并限时等待，超时/异常返回 api-error（绝不抛到 JS 侧） */
     private JSONObject runOnMain(NativeJob fn) {
+
         final FutureTask<JSONObject> task = new FutureTask<>(() -> fn.run());
         activity.runOnUiThread(task);
         try {

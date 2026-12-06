@@ -284,6 +284,39 @@ const EXECUTORS: Record<string, Executor> = {
     }
     return { ok: false, error: '此环境不支持系统分享（无 Web Share API）' };
   },
+  // ---- 0.4.1：闹钟/倒计时（原生语义封装，MIUI 上 SKIP_UI 或受限则如实报错） ----
+  'alarm.set': async (p) => {
+    const hour = Number(p?.hour);
+    const minute = Number(p?.minute ?? 0);
+    if (!Number.isInteger(hour) || hour < 0 || hour > 23) return { ok: false, error: 'hour 需要 0-23 的整数' };
+    if (!Number.isInteger(minute) || minute < 0 || minute > 59) return { ok: false, error: 'minute 需要 0-59 的整数' };
+    const r = nativeDispatch('setAlarm', { hour, minute, label: String(p?.label ?? 'Polaris') });
+    if (r?.ok) return { ok: true, data: 'alarm-set', via: 'native' };
+    if (r) return { ok: false, error: `闹钟创建失败：${r.error ?? r.code}` };
+    return { ok: false, error: '此环境不支持设闹钟（需要 APK ≥ 0.4.1 的原生桥）' };
+  },
+  'timer.set': async (p) => {
+    const seconds = Number(p?.seconds);
+    if (!Number.isInteger(seconds) || seconds <= 0 || seconds > 86400) {
+      return { ok: false, error: 'seconds 需要 1-86400 的整数（秒）' };
+    }
+    const r = nativeDispatch('setTimer', { seconds, label: String(p?.label ?? 'Polaris') });
+    if (r?.ok) return { ok: true, data: 'timer-set', via: 'native' };
+    if (r) return { ok: false, error: `倒计时创建失败：${r.error ?? r.code}` };
+    return { ok: false, error: '此环境不支持倒计时（需要 APK ≥ 0.4.1 的原生桥）' };
+  },
+  // ---- 0.4.1：受控通用 Intent 转发（action 白名单在壳侧，新 Intent 能力 = 纯热更） ----
+  'intent.send': async (p) => {
+    const action = String(p?.action ?? '');
+    if (!action) return { ok: false, error: 'action required' };
+    const payload: Record<string, unknown> = {};
+    if (p?.dataUri) payload.dataUri = String(p.dataUri);
+    if (p?.extras && typeof p.extras === 'object') payload.extras = p.extras;
+    const r = nativeDispatch('sendIntent', payload);
+    if (r?.ok) return { ok: true, data: 'sent', via: 'native' };
+    if (r) return { ok: false, error: `Intent 被拒：${r.error ?? r.code}` };
+    return { ok: false, error: '此环境不支持 Intent 转发（需要 APK ≥ 0.4.1 的原生桥）' };
+  },
 };
 
 const DECLARED_CAPS = () => Object.keys(EXECUTORS);
@@ -337,6 +370,7 @@ const DIAGNOSE_EXECUTOR = async () => {
   await run('screen.state', () => EXECUTORS['screen.state']({}));
   await run('vibrate', () => EXECUTORS.vibrate({ ms: 150 }));
   await run('toast', () => EXECUTORS.toast({ text: `自检探针 ${probe}` }));
+  await run('alarm.set', () => EXECUTORS['alarm.set']({ hour: 7, minute: 0, label: `Polaris自检闹钟探针` }));
   const pass = items.filter((i) => i.ok).length;
   const weakCount = items.filter((i) => i.ok && i.weak).length;
   const summary = `${pass}/${items.length} 项通过（写读闭环校验了剪贴板真实性）` +
@@ -361,13 +395,20 @@ const DESCRIPTOR = {
       action: {
         type: 'string',
         enum: [...DECLARED_CAPS()],
-        description: '能力动作：clipboard.read（读手机剪贴板）/ clipboard.write（写手机剪贴板，参数 text）/ notify（发手机通知，参数 title/body）/ page.snap（手机当前页面文本）/ location（手机GPS定位，返回经纬度）/ device.info（设备信息：型号/系统/屏幕）/ battery（电池电量与充电状态）/ network（网络状态：类型/在线）/ screen.state（屏幕亮灭）/ vibrate（震动，参数 ms 默认200）/ toast（屏幕轻提示，参数 text）/ open.url（打开外链/拨号/地图，参数 url，scheme 限 http/https/tel/geo/mailto）/ share（系统分享，参数 text/title/url）/ diagnose（自检：逐项实测全部能力并返回 pass/fail 清单，验证手机端点是否可用时优先用它，一次调用胜过逐个试）',
+        description: '能力动作：clipboard.read（读手机剪贴板）/ clipboard.write（写手机剪贴板，参数 text）/ notify（发手机通知，参数 title/body）/ page.snap（手机当前页面文本）/ location（手机GPS定位，返回经纬度）/ device.info（设备信息：型号/系统/屏幕）/ battery（电池电量与充电状态）/ network（网络状态：类型/在线）/ screen.state（屏幕亮灭）/ vibrate（震动，参数 ms 默认200）/ toast（屏幕轻提示，参数 text）/ open.url（打开外链/拨号/地图，参数 url，scheme 限 http/https/tel/geo/mailto）/ share（系统分享，参数 text/title/url）/ alarm.set（创建系统闹钟，参数 hour(0-23)/minute(0-59)/label，App 被杀也响，进系统时钟可管理）/ timer.set（创建倒计时，参数 seconds/label）/ intent.send（受控通用 Intent 转发，参数 action/dataUri/extras——action 须在壳侧白名单：闹钟、设置页、分享、拨号盘等）/ diagnose（自检：逐项实测全部能力并返回 pass/fail 清单，验证手机端点是否可用时优先用它，一次调用胜过逐个试）',
       },
       text: { type: 'string', description: 'clipboard.write / toast / share 要用的文本' },
       title: { type: 'string', description: 'notify 通知标题 / share 分享标题' },
       body: { type: 'string', description: 'notify 通知正文' },
       url: { type: 'string', description: 'open.url 要打开的地址 / share 要分享的链接' },
       ms: { type: 'number', description: 'vibrate 震动毫秒数（默认 200，上限 5000）' },
+      hour: { type: 'number', description: 'alarm.set 闹钟小时（0-23，24小时制）' },
+      minute: { type: 'number', description: 'alarm.set 闹钟分钟（0-59）' },
+      seconds: { type: 'number', description: 'timer.set 倒计时秒数（1-86400）' },
+      label: { type: 'string', description: 'alarm.set / timer.set 的标签文本（默认 Polaris）' },
+      action_: { type: 'string', description: 'intent.send 的 Intent action（如 android.intent.action.SET_ALARM），须在壳侧白名单内' },
+      dataUri: { type: 'string', description: 'intent.send 的 data URI（可选，如 geo:22.57,113.87）' },
+      extras: { type: 'object', description: 'intent.send 的 extras（仅 Int/String/Bool/Double，键长≤64）' },
       timeoutMs: { type: 'number', description: '超时毫秒，默认 30000' },
     },
     required: ['action'],
@@ -891,6 +932,9 @@ const CAP_GRID: Array<{ action: string; label: string; args?: Record<string, unk
   { action: 'page.snap', label: '页面快照' },
   { action: 'open.url', label: '打开链接', args: { url: 'https://example.com' } },
   { action: 'share', label: '分享', args: { text: 'polaris 面板手点分享' } },
+  { action: 'alarm.set', label: '闹钟', args: { hour: 7, minute: 0, label: 'Polaris 闹钟' } },
+  { action: 'timer.set', label: '倒计时', args: { seconds: 60, label: 'Polaris 倒计时' } },
+  { action: 'intent.send', label: 'Intent', args: { action_: 'android.provider.Settings.ACTION_WIFI_SETTINGS' } },
 ];
 
 /** 有参能力的输入字段定义（面板点开后可改参数再执行） */
@@ -901,6 +945,9 @@ const CAP_FIELDS: Record<string, Array<{ key: string; label: string }>> = {
   toast: [{ key: 'text', label: '文本' }],
   'open.url': [{ key: 'url', label: '链接' }],
   share: [{ key: 'text', label: '文本' }],
+  'alarm.set': [{ key: 'hour', label: '时(0-23)' }, { key: 'minute', label: '分(0-59)' }, { key: 'label', label: '标签' }],
+  'timer.set': [{ key: 'seconds', label: '秒数' }, { key: 'label', label: '标签' }],
+  'intent.send': [{ key: 'action_', label: 'action' }, { key: 'dataUri', label: 'dataUri' }],
 };
 
 function CapabilityGrid() {
