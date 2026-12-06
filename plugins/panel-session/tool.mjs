@@ -23,6 +23,27 @@ export function registerPanelSessionTools(registry) {
     });
   }
 
+  /** 解析目标会话：显式 id → 校验存在；否则取「最近打开的面板会话」（list 按 updatedAt 倒序第一条）。
+   *  2026-12-06 实测教训：open_panel 官方通道渲染面板但不创建 PanelSession，而 panel_get/panel_snapshot/
+   *  panel_act 都要求 sessionId——AI 很容易拿不到 id。这里兜底：不传 sessionId 时自动定位最近会话。 */
+  async function resolveTarget(psid, signal, toolName) {
+    const id = String(psid ?? '').trim();
+    if (id) {
+      if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id)) {
+        return { ok: false, stderr: `[${toolName}] sessionId 格式不合法（须为 uuid）：${id}` };
+      }
+      const r = await host.callEndpoint('/api/panel-session/get', { sessionId: id }, signal).catch(() => null);
+      const s = r?.json?.session ?? null;
+      if (!s) return { ok: false, stderr: `[${toolName}] 面板会话不存在：${id}` };
+      return { ok: true, session: s };
+    }
+    // 兜底：取最近会话（可按 kind 过滤）
+    const list = await host.callEndpoint('/api/panel-session/list', { limit: 20 }, signal).catch(() => null);
+    const items = list?.json?.sessions ?? [];
+    if (!items.length) return { ok: false, stderr: `[${toolName}] 当前没有已打开的面板会话（先用 panel_open 打开）` };
+    return { ok: true, session: items[0] };
+  }
+
   /** ops 结果轮询：前端桥执行完指令后从 /ops/result 取回（callEndpoint 只支持 POST，
    *  GET 查询包成 body 传sessionId/opId，服务端 ops/result 同时接受两种形式） */
   async function pollResult(host, signal, psid, opId, timeoutMs) {
@@ -102,14 +123,15 @@ export function registerPanelSessionTools(registry) {
             title: { type: 'string', description: '可选：改标题' },
             expectedVersion: { type: 'integer', description: '可选：乐观锁，当前版本不匹配时报 409' },
           },
-          required: ['sessionId', 'state'],
+          required: ['state'],
         },
       },
     },
     noApproval: true,
     async invoke({ args, run, host, signal }) {
-      const psid = String(args?.sessionId ?? '').trim();
-      if (!psid) return { ok: false, stdout: '', stderr: '[panel_update] 缺少 sessionId' };
+      const tgt = await resolveTarget(args?.sessionId, signal, 'panel_update');
+      if (!tgt.ok) return { ok: false, stdout: '', stderr: tgt.stderr };
+      const psid = tgt.session.sessionId;
       const body = { sessionId: psid, state: args?.state ?? {} };
       if (args?.title !== undefined) body.title = args.title;
       if (Number.isInteger(args?.expectedVersion)) body.expectedVersion = args.expectedVersion;
@@ -135,17 +157,15 @@ export function registerPanelSessionTools(registry) {
         parameters: {
           type: 'object',
           properties: { sessionId: { type: 'string' } },
-          required: ['sessionId'],
+          required: [],
         },
       },
     },
     noApproval: true,
     async invoke({ args, host, signal }) {
-      const psid = String(args?.sessionId ?? '').trim();
-      if (!psid) return { ok: false, stdout: '', stderr: '[panel_get] 缺少 sessionId' };
-      const r = await host.callEndpoint('/api/panel-session/get', { sessionId: psid }, signal).catch(() => null);
-      const s = r?.json?.session ?? null;
-      if (!s) return { ok: false, stdout: '', stderr: `[panel_get] 面板会话不存在：${psid}` };
+      const tgt = await resolveTarget(args?.sessionId, signal, 'panel_get');
+      if (!tgt.ok) return { ok: false, stdout: '', stderr: tgt.stderr };
+      const s = tgt.session;
       return { ok: true, stdout: `[面板状态] id=${s.sessionId} kind=${s.kind} v${s.version} state=${JSON.stringify(s.state).slice(0, 2000)}`, stderr: '', session: s };
     },
   });
@@ -163,20 +183,18 @@ export function registerPanelSessionTools(registry) {
         parameters: {
           type: 'object',
           properties: {
-            sessionId: { type: 'string', description: '面板会话 id（panel_open 返回的）' },
+            sessionId: { type: 'string', description: '面板会话 id（panel_open 返回的）；不传=最近打开的面板会话' },
           },
-          required: ['sessionId'],
+          required: [],
         },
       },
     },
     noApproval: true,
     async invoke({ args, host, signal }) {
-      const psid = String(args?.sessionId ?? '').trim();
-      if (!psid) return { ok: false, stdout: '', stderr: '[panel_snapshot] 缺少 sessionId' };
-      // 先确认会话存在
-      const gr = await host.callEndpoint('/api/panel-session/get', { sessionId: psid }, signal).catch(() => null);
-      const s = gr?.json?.session ?? null;
-      if (!s) return { ok: false, stdout: '', stderr: `[panel_snapshot] 面板会话不存在：${psid}` };
+      const tgt = await resolveTarget(args?.sessionId, signal, 'panel_snapshot');
+      if (!tgt.ok) return { ok: false, stdout: '', stderr: tgt.stderr };
+      const s = tgt.session;
+      const psid = s.sessionId;
       // 请求前端桥做 DOM 快照：push 一条 read 指令并等结果（前端 1.2s 轮询领取）
       const pr = await host.callEndpoint('/api/panel-session/ops/push', {
         sessionId: psid, action: 'read', target: { kind: 'snapshot' },
@@ -242,7 +260,7 @@ export function registerPanelSessionTools(registry) {
             value: { type: 'string', description: 'fill 的文本 / select 的选项值或文本 / keypress 的键名' },
             timeoutMs: { type: 'integer', description: '等待前端执行回执的超时（默认 6000，上限 15000）' },
           },
-          required: ['sessionId', 'action'],
+          required: ['action'],
         },
       },
     },
@@ -251,9 +269,10 @@ export function registerPanelSessionTools(registry) {
     // 会话白名单。删除类按钮的破坏面在面板自身（本就要求登录态才能操作）。
     noApproval: true,
     async invoke({ args, host, signal }) {
-      const psid = String(args?.sessionId ?? '').trim();
       const action = String(args?.action ?? '').trim();
-      if (!psid) return { ok: false, stdout: '', stderr: '[panel_act] 缺少 sessionId' };
+      const tgt = await resolveTarget(args?.sessionId, signal, 'panel_act');
+      if (!tgt.ok) return { ok: false, stdout: '', stderr: tgt.stderr };
+      const psid = tgt.session.sessionId;
       if (!['click', 'fill', 'select', 'keypress', 'scroll'].includes(action)) {
         return { ok: false, stdout: '', stderr: `[panel_act] 不支持的 action：${action}` };
       }
