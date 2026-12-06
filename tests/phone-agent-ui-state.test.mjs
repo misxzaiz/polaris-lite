@@ -165,3 +165,84 @@ test('启动遥测：setup 必须发 boot 自报告，且节流按 reason 独立
   assert.doesNotMatch(src, /if \(now - lastReportAt < 60_000\) return;/, '不得用全局单时间戳节流');
   assert.match(src, /\n\s+started,\r?\n\s+channelError,/, '自报告必须带 started 字段');
 });
+
+// ---------------------------------------------------------------------------
+// 第四轮（面板「在线 / 离线」一直跳）
+//
+// 日志签名（09:15–09:16，单页面实例、壳是单 WebView）：每轮 ≈12s，内容为
+//   [poll + sse-connect] → sse-close(≈7ms) → sse-close(≈50ms) → ~3s 后一次**不带 poll** 的 sse-connect
+// 逐条对上两个缺陷：
+//   A. `es.onerror` 里写的是 `es?.close()`——关的是「此刻的 es」而不是「出错的那条」。旧连接被
+//      服务端顶掉后，它迟到的 error 把刚建好的新连接关掉（出生 ~50ms 即死）；自己没被 close，
+//      处于 CONNECTING 的它被浏览器每 ~3s 自动重连（= 不带 poll 的 sse-connect），再顶掉当前
+//      连接，自持成风暴。
+//   B. 每次 onerror 都把面板置「离线」——把「在线」等同于「SSE 此刻连着」。而轮询一直正常、
+//      命令一直送达（日志 command/result 成对），所以面板在在线/离线之间乱跳。
+// ---------------------------------------------------------------------------
+
+test('SSE 事件处理器必须绑定自己的 source，不得再用共享的 es（A）', () => {
+  assert.match(src, /const source = new EventSource\(/, '每条连接用局部常量持有');
+  assert.doesNotMatch(src, /\bes\.addEventListener\(/, '事件监听不得挂在共享变量 es 上');
+  assert.match(src, /es = source; \/\/ 仅供建下一连接前统一关闭/, 'es 只供建下一连接前统一关闭');
+});
+
+/** 去掉行注释与块注释，便于断言「第一条语句」而不被说明文字干扰 */
+function stripComments(s) {
+  return s.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
+}
+
+test('onerror 只关出错的那条、忽略迟到错误、且不得置离线（A + B）', () => {
+  const at = src.indexOf('es.onerror = () => {');
+  assert.ok(at > 0, '应能找到 onerror');
+  const body = stripComments(extractBody(src, src.indexOf('{', at)));
+  const firstStatement = body.replace(/^\{/, '').trimStart();
+  assert.ok(firstStatement.startsWith('source.close();'), '第一条语句必须是 source.close()——关的是出错的那条');
+  assert.doesNotMatch(body, /es\?\.close\(\)/, '不得写 es?.close()（会关掉刚建好的新连接）');
+  assert.match(body, /if \(es !== source\) \{[\s\S]{0,120}?return;/, '迟到的旧连接错误必须直接忽略');
+  assert.doesNotMatch(body, /online: false/, 'SSE 断开不得把面板置离线——在线由往返新鲜度统一判定');
+});
+
+test('建新 SSE 前必关旧的；hello 在途的重复 connect 作废（防并存）', () => {
+  const supersededAt = src.indexOf('connect superseded before SSE, skip');
+  const closeAt = src.indexOf('try { es?.close(); } catch { /* 已断 */ }\n      const source = new EventSource(');
+  assert.ok(supersededAt > 0, 'hello 返回后必须先校验代数');
+  assert.ok(closeAt > 0, '建新连接前必须先关旧连接');
+  assert.ok(supersededAt < closeAt, '先判代数过期、再关旧建新');
+});
+
+test('在线判定按「最近 35s 内有无成功往返」，与发送端 isOnline 同口径（B）', () => {
+  assert.match(src, /const ONLINE_STALE_MS = 35_000;/, '离线阈值必须是 35s（= 服务端 POLL_FRESH_MS）');
+  assert.match(src, /channelState\?\.online && Date\.now\(\) - lastServerSignalAt > ONLINE_STALE_MS/, '必须由定时器按往返新鲜度判离线');
+  assert.match(src, /const markOnline = \(\): void => \{/, '必须有幂等的 markOnline');
+  // poll 成功、SSE 事件都要能恢复在线
+  const pollAt = src.indexOf('const pollOnce = async () => {');
+  const pollBody = extractBody(src, src.indexOf('{', pollAt));
+  assert.match(pollBody, /lastServerSignalAt = Date\.now\(\);[\s\S]{0,80}?markOnline\(\);/, 'poll 成功必须 markOnline');
+  assert.match(src, /const touchSse = \(\): void => \{[\s\S]{0,160}?markOnline\(\);/, 'SSE 事件必须 markOnline');
+  // 回前台 / 手动重连不得强制标离线（否则每次回前台闪一下）
+  const visAt = src.indexOf("document.addEventListener('visibilitychange'");
+  assert.doesNotMatch(extractBody(src, src.indexOf('{', visAt)), /online: false/, 'visibilitychange 不得强制离线');
+  const forceAt = src.indexOf('forceReconnectFn = () => {');
+  assert.doesNotMatch(extractBody(src, src.indexOf('{', forceAt)), /online: false/, '手动重连不得强制离线');
+});
+
+test('轮询间隔按 SSE 是否真活决定；看门狗阈值与轮询间隔拉开', () => {
+  // 旧写法 `idle = now - lastServerSignalAt > 15s` 在刚刷新完信号的瞬间计算，恒为 false，
+  // SSE 死了也一直 30s 一拍 → 命令最坏等 30s。
+  assert.match(src, /const sseFresh = Date\.now\(\) - lastSseEventAt < SSE_SILENT_MS;/, '按最近 SSE 事件判活');
+  assert.match(src, /pollTimer = window\.setTimeout\(pollOnce, sseFresh \? 30_000 : 5_000\);/, 'SSE 死则 5s 轮询');
+  assert.match(src, /const SSE_SILENT_MS = 20_000;/, 'SSE 静默阈值 20s（服务端 ping 15s）');
+  assert.doesNotMatch(src, /const idle = Date\.now\(\) - lastServerSignalAt > 15_000;/, '旧的 idle 写法必须移除');
+  // 轮询 30s 一拍，看门狗 30s 会在「下一次 poll 尚未返回」的瞬间误判 → 多余 connect
+  assert.match(src, /Date\.now\(\) - lastServerSignalAt > 45_000/, '看门狗阈值应为 45s');
+});
+
+test('剪贴板读取必须原生桥优先（安卓 WebView 网页读取恒被拒）', () => {
+  assert.match(src, /function readClipboardNatively\(\): string \| null \{/, '必须有原生桥读取');
+  assert.match(src, /g\.PolarisNative\.readClipboard\(g\.__pliteNativeToken\)/, '必须带主框架令牌调用壳桥');
+  const execAt = src.indexOf("'clipboard.read': async () => {");
+  const execBody = extractBody(src, src.indexOf('{', src.indexOf('=>', execAt)));
+  const nativeAt = execBody.indexOf('readClipboardNatively()');
+  const webAt = execBody.indexOf('navigator.clipboard.readText()');
+  assert.ok(nativeAt > 0 && webAt > nativeAt, '先试原生，再退回网页 API');
+});

@@ -39,6 +39,11 @@
     <!-- Permissions -->
 
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- 定位（2026-12-06）：WebView 的 geolocation 授权窗由 Capacitor 的 WebChromeClient 转成系统权限
+         申请；Manifest 不声明这两项时系统直接返回拒绝，手机上连授权窗都不会弹，
+         phone 工具的 location 动作恒失败（已发布的 0.3.2 包解包核对过：确实没有）。 -->
+    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
+    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
     <!-- DownloadManager 存公共 Download/ 目录（API 29+ 无需写权限；旧版本由系统降级处理） -->
     <uses-permission
         android:name="android.permission.WRITE_EXTERNAL_STORAGE"

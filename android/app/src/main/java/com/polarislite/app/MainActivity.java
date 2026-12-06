@@ -66,6 +66,8 @@ public class MainActivity extends BridgeActivity {
     private boolean backHooked = false;
     /** 当前电脑源（连接档），作为外链同源判定基准；null = 引导档（localhost 内嵌页） */
     private volatile String currentServerUrl = null;
+    /** 原生能力桥（剪贴板代读等）；须在页面加载前挂到 WebView 上 */
+    private PolarisNative nativeBridge = null;
 
     @Override
     public void onCreate(android.os.Bundle savedInstanceState) {
@@ -78,6 +80,14 @@ public class MainActivity extends BridgeActivity {
         super.onCreate(savedInstanceState);
         // 沉浸式全屏②：默认隐藏系统栏，下拉临时显示、松手自动收起（SWIPE 行为）
         applyImmersive(window);
+        // 原生能力桥（2026-12-06）：必须在**页面加载之前**挂上——addJavascriptInterface
+        // 只对「之后加载的页面」生效。super.onCreate 返回时 Bridge 已建好 WebView，
+        // 而切到电脑源的 loadUrl 发生在其后的 onResume，顺序正好。
+        // 背景与安全模型见 PolarisNative（安卓 WebView 的网页剪贴板读取恒被拒，只能原生代读）。
+        if (getBridge() != null && getBridge().getWebView() != null) {
+            nativeBridge = new PolarisNative(this);
+            getBridge().getWebView().addJavascriptInterface(nativeBridge, PolarisNative.JS_NAME);
+        }
         if (!backHooked) {
             backHooked = true;
             // 硬件返回键：WebView 能回退（SPA 内部 history）就先回退页面，
@@ -189,7 +199,32 @@ public class MainActivity extends BridgeActivity {
                 // 本地服务器资产/JS 注入/CapacitorHttp 代理都挂在 Capacitor client 上，必须委托
                 return capClient.shouldInterceptRequest(view, request);
             }
+
+            // 主文档（仅主框架）生命周期 → 原生桥换令牌 / 注入令牌。子框架不触发这两个回调。
+            @Override
+            public void onPageStarted(WebView view, String url, android.graphics.Bitmap favicon) {
+                super.onPageStarted(view, url, favicon);
+                if (nativeBridge != null) nativeBridge.onPageStarted(url);
+            }
+
+            @Override
+            public void onPageFinished(WebView view, String url) {
+                super.onPageFinished(view, url);
+                if (nativeBridge != null) nativeBridge.onPageFinished(view);
+            }
         });
+    }
+
+    /**
+     * 当前页面应处的源（主文档 URL 前缀），供原生桥做页面源白名单；null = 引导档。
+     * 走反代时是 http://127.0.0.1:port/，直连（https 上游或代理失败回退）时是电脑源本身。
+     */
+    String pageOrigin() {
+        if (currentServerUrl == null) return null;
+        if (proxyPort > 0 && currentServerUrl.startsWith("http://")) {
+            return "http://127.0.0.1:" + proxyPort + "/";
+        }
+        return currentServerUrl;
     }
 
     /**

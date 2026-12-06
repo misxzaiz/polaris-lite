@@ -22,8 +22,35 @@ import './panel.css';
 
 /** 本机支持的执行器（能力清单，注册时上报；平台差异如实声明） */
 type Executor = (payload: Record<string, unknown>) => Promise<unknown>;
+
+/**
+ * 经安卓壳原生桥读剪贴板（APK ≥ 0.3.3）。返回 null = 桥不存在 / 未授权给本页 / 暂不可用。
+ *
+ * 背景（2026-12-06 实测）：安卓 WebView 对 navigator.clipboard.readText() 没有
+ * 「clipboard-read」授权界面，壳层也没有任何剪贴板授权路径 → 恒为 "Read permission denied"；
+ * 且 AI 远程下发的指令没有用户手势。网页 API 无解，只能由原生 ClipboardManager 代读。
+ * 安全：桥对象对 WebView 内所有 frame 可见，壳侧用「主框架专属令牌」把关（见 MainActivity）。
+ */
+function readClipboardNatively(): string | null {
+  try {
+    const g = globalThis as unknown as {
+      PolarisNative?: { readClipboard?: (token: unknown) => string | null };
+      __pliteNativeToken?: string;
+    };
+    if (!g.PolarisNative || typeof g.PolarisNative.readClipboard !== 'function') return null;
+    if (!g.__pliteNativeToken) return null;
+    const text = g.PolarisNative.readClipboard(g.__pliteNativeToken);
+    return typeof text === 'string' ? text : null;
+  } catch {
+    return null;
+  }
+}
+
 const EXECUTORS: Record<string, Executor> = {
   'clipboard.read': async () => {
+    // 原生桥优先；拿不到（旧 APK / 浏览器 / 未授权）再退回网页 API
+    const nativeText = readClipboardNatively();
+    if (nativeText !== null) return { ok: true, data: nativeText };
     // Web 剪贴板读取要求页面聚焦（iOS 还要点授权弹窗）——不满足时结构化降级
     if (!navigator.clipboard?.readText) {
       return { ok: false, error: '此浏览器不支持剪贴板读取（需要 HTTPS 或较新浏览器）' };
@@ -32,7 +59,11 @@ const EXECUTORS: Record<string, Executor> = {
       const text = await navigator.clipboard.readText();
       return { ok: true, data: text };
     } catch (e) {
-      return { ok: false, error: `剪贴板读取被拒绝：${e instanceof Error ? e.message : String(e)}` };
+      return {
+        ok: false,
+        error: `剪贴板读取被拒绝：${e instanceof Error ? e.message : String(e)}。` +
+          '安卓 WebView 的网页剪贴板读取需要 APK ≥ 0.3.3（原生桥代读）；浏览器访问则需用户手势。',
+      };
     }
   },
   'clipboard.write': async (p) => {
@@ -277,6 +308,16 @@ function channelLog(msg: string): void {
 let forceReconnectFn: (() => void) | null = null;
 let resetDeviceFn: (() => void) | null = null;
 
+// ---- 通道节流/在线判定常量（与服务端 server.mjs 的口径对齐）----
+/** 超过这么久没收到当前 SSE 的任何事件，就当它死了：轮询缩到 5s 保命令低延迟 */
+const SSE_SILENT_MS = 20_000; // 服务端 SSE ping 间隔 15s，留 5s 余量
+/** SSE 断线重连退避上限 */
+const SSE_BACKOFF_MAX_MS = 30_000;
+/** 超过这么久没有任何成功往返（poll / SSE 事件）才判离线。
+ *  与服务端 isOnline() 同口径：轮询新鲜期 POLL_FRESH_MS=35s。此前「在线」被等同于
+ *  「SSE 此刻是否连着」，SSE 一断就标离线，而命令其实一直经轮询正常送达。 */
+const ONLINE_STALE_MS = 35_000;
+
 /** 启动探测在途标志（去重并发探测） */
 let startProbeInFlight = false;
 
@@ -324,6 +365,9 @@ function startChannel(): void {
   let lastServerSignalAt = 0; // 最近一次收到服务端信号的时间（SSE 事件/poll 成功）
   /** 轮询链代数：每次 connect() 递增；旧链发现代数过期即自行终止（防并发链） */
   let pollEpoch = 0;
+  let lastSseEventAt = 0;   // 最近一次收到**当前 SSE** 事件的时间（决定轮询间隔 30s/5s）
+  let lastRegisteredAt = 0; // 最近一次 SSE registered 的时间（判断上一条 SSE 是否活过 20s）
+  let sseBackoffMs = 0;     // SSE 断线退避：10s → 20s → 30s 封顶
 
   /** 执行指令并回传结果（SSE 与轮询共用） */
   const runCommand = async (commandId: string, action: string, payload: Record<string, unknown>) => {
@@ -385,8 +429,24 @@ function startChannel(): void {
       })
       .then((go) => {
       if (!go) return;
-      es = new EventSource(`/api/phone/events?deviceId=${encodeURIComponent(deviceId)}`);
-      es.addEventListener('registered', (ev) => {
+      // 2026-12-06 修「在线/离线」反复跳动 + 自持重连风暴。日志签名（09:15–09:16）：
+      // 每轮 = [poll+sse-connect]、紧跟一次 sse-close(≈7ms)、再紧跟一次 sse-close(≈50ms)，
+      // 然后 ~3s 后一次**不带 poll** 的 sse-connect，~10s 后重复。逐条对上下面两个缺陷：
+      // ① hello 在途期间若又被触发一次 connect()（看门狗/回前台/退避定时器撞车），两个
+      //   EventSource 就会并存——服务端同设备只认最新连接，另一个必被顶掉。
+      if (myEpoch !== pollEpoch) {
+        void channelLog('connect superseded before SSE, skip');
+        return;
+      }
+      // ② 建新连接前**永远**先关旧的。旧代码的 onerror 写的是 `es?.close()`——关的是
+      //   「此刻的 es」而不是「出错的那条」：旧连接被服务端顶掉后，它迟到的 error 把
+      //   刚建好的新连接关掉（新连接出生 ~50ms 即死），自己却没被 close；处于 CONNECTING
+      //   的它会被浏览器每隔 ~3s 自动重连（= 不带 poll 的 sse-connect），再顶掉当前的，
+      //   如此自持。每次 onerror 又把面板置「离线」→ 在线/离线来回跳。
+      try { es?.close(); } catch { /* 已断 */ }
+      const source = new EventSource(`/api/phone/events?deviceId=${encodeURIComponent(deviceId)}`);
+      es = source; // 仅供建下一连接前统一关闭；各事件处理器一律用自己的 source
+      source.addEventListener('registered', (ev) => {
         attempt = 0;
         channelError = '';
         const { deviceId: id } = JSON.parse((ev as MessageEvent).data) as { deviceId: string };
@@ -397,9 +457,10 @@ function startChannel(): void {
         const prevConsented = channelState?.deviceId === id ? channelState.consented : false;
         channelState = { deviceId: id, consented: prevConsented, online: true };
         notifyChannel();
+        lastRegisteredAt = Date.now();
         void register(id);
       });
-      es.addEventListener('command', (ev) => {
+      source.addEventListener('command', (ev) => {
         const { commandId, action, payload } = JSON.parse((ev as MessageEvent).data) as {
           commandId: string; action: string; payload: Record<string, unknown>;
         };
@@ -418,6 +479,7 @@ function startChannel(): void {
           });
           if (r.ok) {
             lastServerSignalAt = Date.now(); // 任何成功的服务端往返都算「活着」
+            markOnline();
             if (!channelState?.deviceId) {
               channelState = { deviceId, consented: false, online: true };
               notifyChannel();
@@ -432,18 +494,23 @@ function startChannel(): void {
           void channelLog('poll chain superseded, stop');
           return;
         }
-        // 间隔自适应：15s 内有服务端信号（SSE ping/command 或 poll 成功）→ 30s 长间隔；
-        // SSE 静默 → 5s 短间隔保命令低延迟。轮询链永不停止。
-        const idle = Date.now() - lastServerSignalAt > 15_000;
-        pollTimer = window.setTimeout(pollOnce, idle ? 5_000 : 30_000);
-        void channelLog(`poll cycle, idle=${idle}`);
+        // 间隔：SSE 真活（最近 20s 内收到过它的事件，服务端每 15s ping）→ 30s 省电；
+        // SSE 已死 → 5s 保命令低延迟。旧写法在刚刷新完信号的瞬间算 idle，恒为 false，
+        // 结果 SSE 死了也一直 30s 一拍（命令最坏要等 30s）。
+        const sseFresh = Date.now() - lastSseEventAt < SSE_SILENT_MS;
+        pollTimer = window.setTimeout(pollOnce, sseFresh ? 30_000 : 5_000);
+        void channelLog(`poll cycle, sseFresh=${sseFresh}`);
       };
-      es.addEventListener('registered', () => { lastServerSignalAt = Date.now(); });
-      es.addEventListener('command', () => { lastServerSignalAt = Date.now(); });
-      es.addEventListener('ping', () => { lastServerSignalAt = Date.now(); });
+      const touchSse = (): void => {
+        lastServerSignalAt = Date.now();
+        lastSseEventAt = Date.now();
+        markOnline();
+      };
+      source.addEventListener('registered', touchSse);
+      source.addEventListener('command', touchSse);
+      source.addEventListener('ping', touchSse);
       void pollOnce(); // 轮询链启动后永不停（间隔自适应 5s/30s）
-      es.addEventListener('registered', () => { lastServerSignalAt = Date.now(); void channelLog('sse registered'); });
-      es.addEventListener('ping', () => {
+      source.addEventListener('ping', () => {
         // 服务端 ping 到达即通道活着；显式心跳让服务端记录 lastSeen
         if (!channelState?.deviceId) return;
         void fetch('/api/phone/heartbeat', {
@@ -454,27 +521,47 @@ function startChannel(): void {
         }).catch(() => undefined);
       });
       es.onerror = () => {
-        es?.close();
+        // 只关「出错的这条」。旧写法 es?.close() 关的是「此刻的 es」——可能是刚建好的新连接；
+        // 而真正出错、已被服务端顶掉的旧连接没被 close，处于 CONNECTING 的它会被浏览器
+        // 每隔 ~3s 自动重连（= 日志里不带 poll 的 sse-connect），再顶掉当前连接，自持成风暴。
+        source.close();
+        // 迟到的旧连接错误：已被新连接取代，与当前通道状态无关，直接忽略
+        if (es !== source) {
+          void channelLog('stale sse onerror ignored');
+          return;
+        }
         void channelLog('sse onerror');
-        if (channelState) { channelState = { ...channelState, online: false }; notifyChannel(); }
-        // 真实原因诊断：SSE 失败但 hello 又通（cookie 在）→ 多半是 SSE 流本身被断
-        // （代理缓冲/超时）；两者都挂 → 会话/网络问题。写进 channelError 供面板透出。
-        void fetch('/api/phone/hello', { credentials: 'include', cache: 'no-store' })
-          .then((r) => {
-            channelError = r.ok
-              ? 'SSE 流连接中断（服务端可达，通道流被断开），10 秒后重试'
-              : `连接被拒（HTTP ${r.status}），10 秒后重试`;
-            notifyChannel();
-          })
-          .catch(() => {
-            channelError = '网络不可达（服务器无响应），10 秒后重试';
-            notifyChannel();
-          });
-        // 断线重连（宿主重启/休眠恢复）：10s 退避，不爆炸
-        scheduleReconnect(10_000);
+        // **不**在这里把面板置「离线」。轮询才是命脉、SSE 只是加速器；是否在线统一由下方
+        // 「在线判定」定时器按「最近 35s 内有无成功往返」决定，与发送端 isOnline()
+        // （轮询 35s / SSE 45s）同口径——此前每次 SSE 一断就标离线，而命令其实一直经轮询
+        // 正常送达（日志 command/result 成对），这就是「在线/离线乱跳」。
+        channelError = 'SSE 流中断，轮询保持在线';
+        notifyChannel();
+        // 退避 10s→30s：上一条 SSE 若活过 20s 说明网络本身没问题，从头退避
+        if (Date.now() - lastRegisteredAt > 20_000) sseBackoffMs = 0;
+        sseBackoffMs = Math.min(sseBackoffMs === 0 ? 10_000 : sseBackoffMs * 2, SSE_BACKOFF_MAX_MS);
+        scheduleReconnect(sseBackoffMs);
       };
     });
   };
+
+  /** 任何成功往返（poll / SSE 事件）→ 在线（幂等：状态没变不触发重渲染） */
+  const markOnline = (): void => {
+    if (channelState && !channelState.online) {
+      channelState = { ...channelState, online: true };
+      notifyChannel();
+    }
+  };
+
+  // ---- 在线判定：最近 35s 内有过成功往返 = 在线，否则离线 ----
+  // 旧实现把「在线」等同于「SSE 此刻是否连着」，SSE 一断就标离线；而 SSE 在内网穿透下
+  // 本就常被掐，命令却一直经轮询正常送达——面板因此在在线/离线之间乱跳。
+  window.setInterval(() => {
+    if (channelState?.online && Date.now() - lastServerSignalAt > ONLINE_STALE_MS) {
+      channelState = { ...channelState, online: false };
+      notifyChannel();
+    }
+  }, 5_000);
   // ---- 看门狗：30s 内无任何服务端信号 → 强制重建 SSE ----
   // 独立于 SSE 事件循环（setInterval 不会被单次事件丢失卡死），
   // 治「SSE 被无声掐死但 onerror 不触发」的盲区。
@@ -482,8 +569,12 @@ function startChannel(): void {
   // 2026-12-06 修泄漏：旧代码把 setInterval 写在 connect() 内部，每次重连都注册一个
   // 且从不 clearInterval → 定时器累积、重连越来越密（实测同一秒 7 次 sse-connect，
   // 10 分钟 59 次）。现在只在 startChannel 注册一次（started 守卫保证本函数只跑一次）。
+  //
+  // 阈值 30s → 45s：轮询本身就是 30s 一拍，30s 阈值会在「下一次 poll 尚未返回」的瞬间
+  // 误判为无信号，白白多触发一次 connect()（且可能与在途的 connect 撞车）。45s 与服务端
+  // ONLINE_TIMEOUT_MS 一致；轮询正常时永远不会触发，只兜「poll 与 SSE 全哑」。
   window.setInterval(() => {
-    if (Date.now() - lastServerSignalAt > 30_000) {
+    if (Date.now() - lastServerSignalAt > 45_000) {
       void channelLog('watchdog: no server signal 30s, force reconnect SSE');
       try { es?.close(); } catch { /* 已断 */ }
       connect();
@@ -500,7 +591,8 @@ function startChannel(): void {
     window.clearTimeout(reconnectTimer);
     reconnectTimer = 0;
     try { es?.close(); } catch { /* 已断 */ }
-    if (channelState) { channelState = { ...channelState, online: false }; notifyChannel(); }
+    // 不在这里强制标「离线」：是否在线统一由在线判定定时器按往返新鲜度决定，
+    // 否则每次回前台都会闪一下「离线→在线」。
     connect();
   });
 
@@ -511,7 +603,7 @@ function startChannel(): void {
     reconnectTimer = 0;
     try { es?.close(); } catch { /* 已断 */ }
     channelError = '手动重连中…';
-    if (channelState) { channelState = { ...channelState, online: false }; }
+    // 不强制标离线（同上：在线与否由往返新鲜度判定）
     notifyChannel();
     connect();
   };

@@ -1,0 +1,68 @@
+/**
+ * 安卓壳能力回归（2026-12-06，APK 0.3.3）：定位权限 + 原生剪贴板读取桥。
+ *
+ * 定位：phone 工具的 location 动作一直存在，但已发布的 0.3.2 包合并后的 Manifest 里
+ * **没有任何定位权限**（解包核对过）。Capacitor 的 WebChromeClient 在
+ * onGeolocationPermissionsShowPrompt 里会向系统申请 ACCESS_COARSE/FINE_LOCATION，
+ * Manifest 没声明 → 系统直接返回拒绝 → 手机上连授权窗都不弹，定位恒失败。
+ *
+ * 剪贴板读取：安卓 WebView 对 navigator.clipboard.readText() 没有 clipboard-read 授权界面，
+ * 实测恒为 "Read permission denied"，且 AI 远程下发的指令没有用户手势 → 网页 API 无解，
+ * 只能由原生 ClipboardManager 代读。桥对象对 WebView 内所有 frame 可见，必须有闸。
+ *
+ * 源码级断言（与 phone-agent-ui-state.test.mjs 同风格）：真机行为无法在此实例化。
+ */
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+const read = (p) => readFileSync(resolve(root, p), 'utf8');
+const manifest = read('android/app/src/main/AndroidManifest.xml');
+const activity = read('android/app/src/main/java/com/polarislite/app/MainActivity.java');
+const bridge = read('android/app/src/main/java/com/polarislite/app/PolarisNative.java');
+
+test('Manifest 必须声明粗略 + 精确定位权限（否则系统直接拒绝，授权窗都不弹）', () => {
+  assert.match(manifest, /<uses-permission android:name="android\.permission\.ACCESS_COARSE_LOCATION" \/>/);
+  assert.match(manifest, /<uses-permission android:name="android\.permission\.ACCESS_FINE_LOCATION" \/>/);
+});
+
+test('原生桥必须在页面加载之前挂到 WebView（addJavascriptInterface 只对其后加载的页面生效）', () => {
+  assert.match(activity, /addJavascriptInterface\(nativeBridge, PolarisNative\.JS_NAME\)/, '必须挂 PolarisNative');
+  const superAt = activity.indexOf('super.onCreate(savedInstanceState);');
+  const hookAt = activity.indexOf('addJavascriptInterface(nativeBridge');
+  const loadAt = activity.indexOf('webView.loadUrl(target');
+  assert.ok(superAt > 0 && hookAt > superAt, '桥要在 super.onCreate 之后挂（此时 Bridge 已建好 WebView）');
+  assert.ok(hookAt < loadAt, '桥必须早于 onResume 里切到电脑源的 loadUrl');
+});
+
+test('原生桥安全闸：主框架专属令牌 + 页面源白名单', () => {
+  // 令牌：每次主文档开始加载重新生成，只在 onPageFinished 注入主框架
+  assert.match(bridge, /@JavascriptInterface\s+public String readClipboard\(String providedToken\)/, '桥方法必须要求调用方带令牌');
+  const methodAt = bridge.indexOf('public String readClipboard(String providedToken)');
+  const methodBody = bridge.slice(methodAt, bridge.indexOf('private boolean pageAllowed()'));
+  const tokenAt = methodBody.indexOf('!providedToken.equals(token)');
+  const pageAt = methodBody.indexOf('!pageAllowed()');
+  assert.ok(tokenAt > 0, '必须校验令牌');
+  assert.ok(pageAt > tokenAt, '令牌之后还必须校验页面源白名单');
+  assert.match(bridge, /view\.evaluateJavascript\("window\." \+ TOKEN_JS \+ "=" \+ quote\(token\) \+ ";", null\)/, '令牌仅经 evaluateJavascript 注入主框架');
+  assert.match(activity, /nativeBridge\.onPageStarted\(url\)/, '主文档开始加载必须换令牌');
+  assert.match(activity, /nativeBridge\.onPageFinished\(view\)/, '主文档加载完成必须注入令牌');
+  // 主框架回调必须委托 super，否则丢掉 Capacitor 自己的注入
+  assert.match(activity, /onPageStarted\(WebView view, String url, android\.graphics\.Bitmap favicon\) \{\s*super\.onPageStarted\(view, url, favicon\);/);
+  assert.match(activity, /onPageFinished\(WebView view, String url\) \{\s*super\.onPageFinished\(view, url\);/);
+});
+
+test('原生桥页面源白名单 = 当前电脑源（引导页与其他源一律拒绝）', () => {
+  assert.match(activity, /String pageOrigin\(\) \{/, 'MainActivity 必须提供 pageOrigin()');
+  assert.match(activity, /return "http:\/\/127\.0\.0\.1:" \+ proxyPort \+ "\/";/, '走反代时页面源是 127.0.0.1:port');
+  assert.match(bridge, /return base != null && !topUrl\.isEmpty\(\) && topUrl\.startsWith\(base\);/, '主文档地址必须以电脑源为前缀');
+});
+
+test('原生读剪贴板：切回主线程、限时等待、失败返回 null 而不是抛错', () => {
+  assert.match(bridge, /activity\.runOnUiThread\(task\)/, 'ClipboardManager 读取应在主线程');
+  assert.match(bridge, /task\.get\(READ_TIMEOUT_SECONDS, TimeUnit\.SECONDS\)/, '必须限时等待');
+  assert.match(bridge, /cm == null \|\| !cm\.hasPrimaryClip\(\)\) return "";/, '空剪贴板返回空串，与「不可用(null)」区分');
+});
