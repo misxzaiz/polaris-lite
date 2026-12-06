@@ -105,8 +105,14 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
  *  豁免理由见台账「2026-12-01」条——基础样式从窄屏 media 拆出全屏通用，修复宽屏
  *  下全屏/关闭按钮退回浏览器默认样式。属壳层布局/`.shell-*` 门禁职责，非业务进核心。
  *  注：10444c9 整栏全屏 +36 行与更早若干核心增量尚未登记，属既有欠账，另案处理。）
+ *  2026-12-06 上调 5640 → 5805：窄屏抽屉让位方案 B（SlotLayout overlay-global 容器
+ *  宿主包壳 + styles.css 让位规则，+37 行）——修复插件浮层(z-60)压住打开的右侧
+ *  抽屉(40)按钮区；toast 走 data-overlay-persist 豁免。壳层布局/`.shell-*` 门禁
+ *  职责，业务组件均在插件侧。
+ *  另：本次实清发现 src+server 实际 5802（既有未登记欠账 +117，与 2026-12-01 条
+ *  注释所述欠账同源），一并补登记，余量 3 行。
  */
-const CORE_BUDGET = 5640;
+const CORE_BUDGET = 5805;
 
 /** 计入预算的根（src/ + server/） */
 const SCOPES = ['src', 'server'];

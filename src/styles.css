@@ -627,6 +627,45 @@ body.ws-dragging-tab { cursor: grabbing; }
   pointer-events: auto;
 }
 
+/* ===== overlay-global 容器宿主锚点 + 窄屏抽屉让位（2026-12-06） =====
+ * 常驻挂件（桌宠等）经 containers 契约渲染于此。宿主包一层 .slot-overlay-global：
+ * ① 提供定位上下文（fixed 全视口，挂件内部 absolute 的百分比坐标以视口为基准，
+ *    与包壳前经 Shell 根链定位的效果一致）；② 承载让位规则——窄屏下抽屉（sidebar/
+ *    panel）打开时桌宠等挂件淡出并让出点击，避免 z-index 60 的浮层压住抽屉(40)的
+ *    按钮区。空态 pointer-events:none 放行点击，有子元素时由子级自行接管。
+ * toast 走 .slot-overlay-root（独立浮层根），不受本规则影响——通知必须始终可见。 */
+.slot-overlay-global {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  pointer-events: none;
+}
+.slot-overlay-global > * {
+  pointer-events: auto;
+}
+/* 面板抽屉工具条自身留出滚动条宽度，避免 5px 滚动条贴右缘压住右上按钮区
+   （2026-12-06：原 padding 0 6px，右侧 5px 滚动条恰好覆盖关闭按钮右缘） */
+.shell-panel .shell-drawer-head {
+  padding-right: 11px;
+}
+/* 窄屏抽屉打开时，常驻挂件（桌宠等）让位：淡出 + 禁点，关抽屉立即恢复。
+   仅作用于 overlay-global 容器；toast 走 .slot-overlay-root 独立浮层根，
+   不在此列——通知始终可见。桌面端不受影响。 */
+@media (max-width: 768px), (hover: none) and (pointer: coarse) {
+  .polaris-lite-shell.drawer-open .slot-overlay-global > * {
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 0.18s ease;
+  }
+  /* overlay-root 的 portal 浮层同理让位（z-index 60 压抽屉 40 的主力来源）；
+     带 data-overlay-persist 的常驻通知（nc-region / au-toast）豁免——通知必须始终可见 */
+  .polaris-lite-shell.drawer-open .slot-overlay-root > :not([data-overlay-persist]) {
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 0.18s ease;
+  }
+}
+
 
 
 

@@ -296,7 +296,11 @@ export function SlotLayout() {
         const c = host.slots.resolveContainer('overlay-global');
         if (!c) return null;
         const Comp = getRuntimeComponent(c.pluginId, c.component) as (() => ReactNode) | undefined;
-        return Comp ? <Comp /> : null;
+        return Comp ? (
+          <div className="slot-overlay-global">
+            <Comp />
+          </div>
+        ) : null;
       })()}
     </div>
   );

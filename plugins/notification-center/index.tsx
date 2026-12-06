@@ -113,7 +113,7 @@ function ToastHost(): JSX.Element | null {
   }, [force]);
   if (!root) return null;
   return createPortal(
-    <div className="nc-region" role="region" aria-label="通知">
+    <div className="nc-region" role="region" aria-label="通知" data-overlay-persist>
       {toasts.map((t) => (
         <div key={t.id} className={`nc-toast ${t.sessionId ? 'jumpable' : ''}`} data-level={t.level} data-toast-id={t.id} role="alert"
           onClick={() => { if (t.sessionId) { jumpToSession(t.sessionId); dismissToast(t.id); } }}>

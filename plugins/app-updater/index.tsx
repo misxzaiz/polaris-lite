@@ -150,6 +150,8 @@ function showToastUpdate(info: UpdateInfo, onReload: () => void, onDismiss: () =
   toastEl = document.createElement('div');
   toastEl.className = 'au-toast';
   toastEl.setAttribute('data-testid', 'au-update-toast');
+  // 抽屉让位豁免：更新提示必须始终可见（宿主让位规则见 styles.css .drawer-open）
+  toastEl.setAttribute('data-overlay-persist', '');
 
   const text = document.createElement('div');
   text.className = 'au-toast-text';
