@@ -33,7 +33,7 @@ export function registerPhoneTool(registry) {
       },
     },
     async invoke({ args, signal, host }) {
-      const KEYS = ['text', 'title', 'body', 'url', 'ms', 'hour', 'minute', 'seconds', 'label', 'action_', 'dataUri', 'extras'];
+      const KEYS = ['text', 'title', 'body', 'url', 'ms', 'hour', 'minute', 'seconds', 'label', 'action_', 'dataUri', 'extras', 'actions'];
       const payload = {};
       for (const k of KEYS) if (args[k] !== undefined) payload[k] = args[k];
       // 约定：text 是合法 JSON 对象时，白名单键合并进 payload（结构化参数经 text 兜底透传）

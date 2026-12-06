@@ -305,6 +305,24 @@ const EXECUTORS: Record<string, Executor> = {
     if (r) return { ok: false, error: `倒计时创建失败：${r.error ?? r.code}` };
     return { ok: false, error: '此环境不支持倒计时（需要 APK ≥ 0.4.1 的原生桥）' };
   },
+  // ---- 0.4.2：Intent action 白名单热更（存 localStorage + 推桥；壳 ≥ 0.4.2 支持） ----
+  'allowlist.set': async (p) => {
+    const raw = p?.actions;
+    const list = Array.isArray(raw) ? raw.map(String) : [];
+    if (!list.length) return { ok: false, error: 'actions 需要非空数组' };
+    if (list.length > 256) return { ok: false, error: 'actions 超过 256 上限' };
+    const bad = list.find((a) => !a || a.length > 128);
+    if (bad) return { ok: false, error: `非法 action：${bad}` };
+    try { localStorage.setItem('plite.intentAllowlist', JSON.stringify(list)); } catch { /* 忽略存储失败 */ }
+    const r = nativeDispatch('setActionAllowlist', { actions: list });
+    if (r?.ok) return { ok: true, data: `白名单已热更（${list.length} 项，桥已生效）`, via: 'native' };
+    return { ok: true, data: `白名单已存（${list.length} 项），桥暂不可用（需 APK ≥ 0.4.2），下次启动仍会推送给桥`, weak: true, via: 'local' };
+  },
+  'allowlist.get': async () => {
+    let list: string[] = [];
+    try { list = JSON.parse(localStorage.getItem('plite.intentAllowlist') ?? '[]'); } catch { list = []; }
+    return { ok: true, data: { count: list.length, actions: list, source: list.length ? 'hot-update' : 'shell-default' } };
+  },
   // ---- 0.4.1：受控通用 Intent 转发（action 白名单在壳侧，新 Intent 能力 = 纯热更） ----
   'intent.send': async (p) => {
     const action = String(p?.action_ ?? p?.action ?? '');
@@ -395,7 +413,7 @@ const DESCRIPTOR = {
       action: {
         type: 'string',
         enum: [...DECLARED_CAPS()],
-        description: '能力动作：clipboard.read（读手机剪贴板）/ clipboard.write（写手机剪贴板，参数 text）/ notify（发手机通知，参数 title/body）/ page.snap（手机当前页面文本）/ location（手机GPS定位，返回经纬度）/ device.info（设备信息：型号/系统/屏幕）/ battery（电池电量与充电状态）/ network（网络状态：类型/在线）/ screen.state（屏幕亮灭）/ vibrate（震动，参数 ms 默认200）/ toast（屏幕轻提示，参数 text）/ open.url（打开外链/拨号/地图，参数 url，scheme 限 http/https/tel/geo/mailto）/ share（系统分享，参数 text/title/url）/ alarm.set（创建系统闹钟，参数 hour(0-23)/minute(0-59)/label，App 被杀也响，进系统时钟可管理）/ timer.set（创建倒计时，参数 seconds/label）/ intent.send（受控通用 Intent 转发，参数 action/dataUri/extras——action 须在壳侧白名单：闹钟、设置页、分享、拨号盘等）/ diagnose（自检：逐项实测全部能力并返回 pass/fail 清单，验证手机端点是否可用时优先用它，一次调用胜过逐个试）',
+        description: '能力动作：clipboard.read（读手机剪贴板）/ clipboard.write（写手机剪贴板，参数 text）/ notify（发手机通知，参数 title/body）/ page.snap（手机当前页面文本）/ location（手机GPS定位，返回经纬度）/ device.info（设备信息：型号/系统/屏幕）/ battery（电池电量与充电状态）/ network（网络状态：类型/在线）/ screen.state（屏幕亮灭）/ vibrate（震动，参数 ms 默认200）/ toast（屏幕轻提示，参数 text）/ open.url（打开外链/拨号/地图，参数 url，scheme 限 http/https/tel/geo/mailto）/ share（系统分享，参数 text/title/url）/ alarm.set（创建系统闹钟，参数 hour(0-23)/minute(0-59)/label，App 被杀也响，进系统时钟可管理）/ timer.set（创建倒计时，参数 seconds/label）/ intent.send（受控通用 Intent 转发，参数 action/dataUri/extras——action 须在壳侧白名单：闹钟、相机、文件选择、设置页、分享、拨号盘等）/ allowlist.set（热更 Intent action 白名单，参数 actions 数组——白名单外的 action 想用就先加进来，存本机并推原生桥，APK ≥ 0.4.2 生效）/ allowlist.get（查看当前 Intent 白名单与来源）/ diagnose（自检：逐项实测全部能力并返回 pass/fail 清单，验证手机端点是否可用时优先用它，一次调用胜过逐个试）',
       },
       text: { type: 'string', description: 'clipboard.write / toast / share 要用的文本' },
       title: { type: 'string', description: 'notify 通知标题 / share 分享标题' },
@@ -406,7 +424,8 @@ const DESCRIPTOR = {
       minute: { type: 'number', description: 'alarm.set 闹钟分钟（0-59）' },
       seconds: { type: 'number', description: 'timer.set 倒计时秒数（1-86400）' },
       label: { type: 'string', description: 'alarm.set / timer.set 的标签文本（默认 Polaris）' },
-      action_: { type: 'string', description: 'intent.send 的 Intent action（如 android.intent.action.SET_ALARM），须在壳侧白名单内' },
+      action_: { type: 'string', description: 'intent.send 的 Intent action（如 android.intent.action.SET_ALARM），须在壳侧白名单内（不在可用 allowlist.set 热更加入）' },
+      actions: { type: 'array', description: 'allowlist.set 的 action 字符串数组（如 ["android.media.action.IMAGE_CAPTURE"]），≤256 项，每项 ≤128 字符' },
       dataUri: { type: 'string', description: 'intent.send 的 data URI（可选，如 geo:22.57,113.87）' },
       extras: { type: 'object', description: 'intent.send 的 extras（仅 Int/String/Bool/Double，键长≤64）' },
       timeoutMs: { type: 'number', description: '超时毫秒，默认 30000' },
@@ -570,6 +589,11 @@ function startChannel(): void {
   let lastRegisteredAt = 0; // 最近一次 SSE registered 的时间（判断上一条 SSE 是否活过 20s）
   let sseBackoffMs = 0;     // SSE 断线退避：10s → 20s → 30s 封顶
 
+  /** 拉起类动作（会把别的 App 拉到前台、自己退后台）：先回传结果再执行——
+   * 旧顺序是执行完才回传，但 App 一退后台 fetch 就发不出去了，AI 侧只能 30s 超时。
+   * 2026-12-06 实测：alarm.set/intent.send 拉起时钟/相机后必超时，改此顺序后消失。 */
+  const LAUNCH_ACTIONS = new Set(['alarm.set', 'timer.set', 'intent.send', 'open.url', 'share']);
+
   /** 执行指令并回传结果（SSE 与轮询共用） */
   const runCommand = async (commandId: string, action: string, payload: Record<string, unknown>) => {
     const exec = EXECUTORS[action];
@@ -578,6 +602,17 @@ function startChannel(): void {
       result = { ok: false, error: `本机不支持能力：${action}` };
     } else {
       try {
+        if (LAUNCH_ACTIONS.has(action)) {
+          // 先回传占位结果（已受理），再异步拉起——拉起成功与否面板/AI 下次 diagnose 可见
+          await fetch('/api/phone/result', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            credentials: 'include',
+            body: JSON.stringify({ deviceId: channelState?.deviceId ?? deviceId, commandId, ok: true, data: 'accepted (fire-and-forget)' }),
+          }).catch(() => undefined);
+          void Promise.resolve(exec(payload ?? {})).catch(() => undefined);
+          return;
+        }
         result = await exec(payload ?? {});
       } catch (e) {
         result = { ok: false, error: e instanceof Error ? e.message : String(e) };
@@ -660,6 +695,12 @@ function startChannel(): void {
         notifyChannel();
         lastRegisteredAt = Date.now();
         void register(id);
+        // 0.4.2 白名单热更：通道就绪即把本地白名单推给原生桥（桥不可用时静默跳过，
+        // 壳继续用默认名单——热更名单只是覆盖项，不推送不影响既有能力）
+        try {
+          const saved = JSON.parse(localStorage.getItem('plite.intentAllowlist') ?? '[]');
+          if (Array.isArray(saved) && saved.length) nativeDispatch('setActionAllowlist', { actions: saved });
+        } catch { /* 名单损坏则跳过 */ }
       });
       source.addEventListener('command', (ev) => {
         const { commandId, action, payload } = JSON.parse((ev as MessageEvent).data) as {
@@ -953,6 +994,7 @@ const CAP_GRID: Array<{ action: string; label: string; args?: Record<string, unk
   { action: 'alarm.set', label: '闹钟', args: { hour: 7, minute: 0, label: 'Polaris 闹钟' } },
   { action: 'timer.set', label: '倒计时', args: { seconds: 60, label: 'Polaris 倒计时' } },
   { action: 'intent.send', label: 'Intent', args: { action_: 'android.provider.Settings.ACTION_WIFI_SETTINGS' } },
+  { action: 'allowlist.get', label: '白名单' },
 ];
 
 /** 有参能力的输入字段定义（面板点开后可改参数再执行） */

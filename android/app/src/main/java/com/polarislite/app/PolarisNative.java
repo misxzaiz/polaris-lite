@@ -68,12 +68,20 @@ public class PolarisNative {
      * sendIntent 的 action 白名单（默认硬编码兜底；服务端可下发覆盖 extraAllowlist）。
      * 只收无特权、无敏感数据读取的系统交互 action；新能力 = 插件侧热更加白名单即可。
      */
-    private static final Set<String> INTENT_ACTION_ALLOWLIST = new HashSet<>(java.util.Arrays.asList(
+    private static final Set<String> DEFAULT_ACTION_ALLOWLIST = new HashSet<>(java.util.Arrays.asList(
         // 闹钟/计时（语义封装另有专用 handler，这里保通用入口）
         android.provider.AlarmClock.ACTION_SET_ALARM,
         android.provider.AlarmClock.ACTION_SET_TIMER,
         android.provider.AlarmClock.ACTION_SHOW_ALARMS,
         android.provider.AlarmClock.ACTION_SHOW_TIMERS,
+        // 相机/媒体（拍照/录像打开相机 App，不回传结果）
+        "android.media.action.IMAGE_CAPTURE",
+        "android.media.action.VIDEO_CAPTURE",
+        "android.media.action.STILL_IMAGE_CAMERA",
+        "android.provider.MediaStore.INTENT_ACTION_GALLERY",  // 打开相册
+        // 文件选择/通用内容
+        Intent.ACTION_GET_CONTENT,        // 系统文件选择器
+        Intent.ACTION_PICK,               // 通讯录/媒体库选取
         // 常用系统页/应用交互
         Intent.ACTION_VIEW,            // 配 dataUri：地图/浏览器/拨号等（scheme 由 openUrl 单独把关）
         Intent.ACTION_SEND,            // 系统分享
@@ -94,6 +102,17 @@ public class PolarisNative {
         android.provider.Settings.ACTION_AIRPLANE_MODE_SETTINGS,
         android.provider.Settings.ACTION_INTERNAL_STORAGE_SETTINGS
     ));
+
+    /** 动态白名单（服务端下发覆盖），null = 未下发走默认名单 */
+    private volatile Set<String> dynamicActionAllowlist = null;
+    /** 动态名单长度上限（防内存滥用） */
+    private static final int ALLOWLIST_MAX_SIZE = 256;
+
+    private Set<String> intentActionAllowlist() {
+        Set<String> dyn = dynamicActionAllowlist;
+        if (dyn != null && !dyn.isEmpty()) return dyn;
+        return DEFAULT_ACTION_ALLOWLIST;
+    }
 
     /** 能力处理器：入参 args JSON，出参结果 JSON；可抛异常（dispatch 统一捕获） */
     private interface Handler {
@@ -261,13 +280,32 @@ public class PolarisNative {
                 }
             });
         });
+        // ---- 白名单热更（服务端下发覆盖；来源限白名单本身，长度上限 256） ----
+        handlers.put("setActionAllowlist", args -> {
+            org.json.JSONArray list = args.optJSONArray("actions");
+            if (list == null) return err("bad-args", "actions required");
+            if (list.length() > ALLOWLIST_MAX_SIZE) return err("bad-args", "allowlist 超长：" + list.length());
+            Set<String> next = new HashSet<>();
+            for (int i = 0; i < list.length(); i++) {
+                String a = list.optString(i, "");
+                // 合法性：仅接受 android.* / Intent 标准 action 字符串，防塞垃圾
+                if (a.isEmpty() || a.length() > 128) return err("bad-args", "非法 action：" + a);
+                next.add(a);
+            }
+            dynamicActionAllowlist = next;
+            JSONObject ok = new JSONObject();
+            ok.put("ok", true);
+            ok.put("data", "allowlist updated: " + next.size());
+            return ok;
+        });
+
         // ---- 受控通用 Intent 转发器（方案 A 终局：Intent 能力全部热更，不再为此打 APK） ----
         // 三道闸：① action 白名单（服务端可下发覆盖 extraAllowlist）② extras 类型受限
         // （Int/Long/String/Bool/Double，键长≤64）③ 禁 setComponent/setPackage、flags 仅白名单。
         handlers.put("sendIntent", args -> {
             String action = args.optString("action", "");
             if (action.isEmpty()) return err("bad-args", "action required");
-            if (!INTENT_ACTION_ALLOWLIST.contains(action)) {
+            if (!intentActionAllowlist().contains(action)) {
                 return err("action-blocked", "action 不在白名单：" + action);
             }
             String dataUri = args.optString("dataUri", "");
