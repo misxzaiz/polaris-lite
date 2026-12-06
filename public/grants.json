@@ -18,7 +18,8 @@
         "cap.ai.engine",
         "cap.meta",
         "cap.hook.bridge",
-        "cap.auth"
+        "cap.auth",
+        "cap.ui.layout"
       ],
       "provides": [],
       "events": [

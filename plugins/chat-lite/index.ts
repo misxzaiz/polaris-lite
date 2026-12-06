@@ -144,7 +144,7 @@ export const chatLitePlugin: LitePlugin = {
     id: 'chat-lite',
     name: '对话',
     version: '0.3.0',
-    capabilities: ['cap.ai.chat', 'cap.ai.chat.interrupt', 'cap.ai.engine', 'cap.meta', 'cap.hook.bridge', 'cap.auth'],
+    capabilities: ['cap.ai.chat', 'cap.ai.chat.interrupt', 'cap.ai.engine', 'cap.meta', 'cap.hook.bridge', 'cap.auth', 'cap.ui.layout'],
     /** 依赖 AI 引擎提供的流式能力：宿主据此让引擎先于对话 UI 装配 */
     requires: ['cap.ai.chat'],
     // user.prompt：发送时对外广播用户输入原文，供 ai-events 等旁听插件按 messageId 归到同一轮
@@ -172,6 +172,12 @@ export const chatLitePlugin: LitePlugin = {
   setup(api) {
     hostApi = api;
     bindEngineCatalog(api);
+    // 多窗口挂载（2026-12-07 修复「左右滑动无效」）：多窗口视图此前只注册未摆放，
+    // 页面上永远不渲染。这里在启动时把 chat-lite.multi-window 摆到主区（stream
+    // 锚点右侧分栏），默认布局即出现多窗口轨道；openIds 驱动窗格数量。
+    // 失败静默：布局能力不可用（如被禁用）时保持单窗口形态，不阻断对话。
+    void api.workspace?.open('chat-lite.multi-window', { where: 'split-right', anchor: 'stream' })
+      ?.catch(() => undefined);
     // 会话跳转意图（notification-center 等派发）：切到指定会话。sessionId 无效时 no-op。
     window.addEventListener(CHANNEL_SESSION_INTENT, (ev) => {
       const sid = (ev as CustomEvent<{ sessionId?: string }>).detail?.sessionId;

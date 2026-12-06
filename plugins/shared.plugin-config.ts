@@ -45,6 +45,11 @@ export function createPluginConfig(pluginDir: string, entry: string, outDir: str
         output: {
           // 外部依赖以裸 import 引用，由宿主 import map 解析
           globals: {},
+          // CSS 一律收拢为单文件 style.css（2026-12-07 修复：插件内 import 的
+          // 多个 css 在 lib 模式下默认会各自产出 assets/<name>.css，而宿主只按
+          // plugin.json 的 style 字段加载一个文件——其余 css 静默丢失，
+          // multi-window.css 的 touch-action:pan-x 就这样丢过，表现为手机滑不动）。
+          assetFileNames: (info) => (info.names?.some((n) => n.endsWith('.css')) ? 'style.css' : 'asset-[name]-[hash][extname]'),
         },
       },
     },

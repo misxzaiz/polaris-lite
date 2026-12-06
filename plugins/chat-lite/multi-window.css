@@ -49,6 +49,11 @@
   overflow-y: hidden;
   scroll-snap-type: x mandatory;
   scrollbar-width: none;
+  /* 关键（2026-12-07 修复「左右滑动无效」）：横滑轨道必须放行横向触摸手势。
+     没有这行时浏览器把触摸横划当默认页面手势处理，overflow 容器在部分
+     移动端（尤其 WebView）不会响应手指拖动，只能靠惯性滚动——观感即「滑不动」。 */
+  touch-action: pan-x;
+  -webkit-overflow-scrolling: touch;
 }
 .mw-track.narrow::-webkit-scrollbar { display: none; }
 

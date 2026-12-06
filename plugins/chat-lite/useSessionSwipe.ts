@@ -103,22 +103,34 @@ export function useSessionSwipe() {
       e.preventDefault();
 
       const st = useSessionStore.getState();
-      const idx = st.sessions.findIndex((s) => s.id === st.activeId);
-      if (idx < 0 || st.sessions.length < 2) {
+      if (st.sessions.length < 2) {
         gesture.current = null;
         pending.current = IDLE;
         flush();
         return;
       }
       const dir: 'prev' | 'next' = dx < 0 ? 'next' : 'prev';
-      const canSwipe = dir === 'next' ? idx > 0 : idx < st.sessions.length - 1;
+      // 多窗口语义（2026-12-07）：滑切在「当前打开的窗口（openIds）」之间进行，
+      // 而不是在全部历史会话之间切——与 Polaris 的「打开的会话窗口」概念一致。
+      // openIds 为空时回退旧口径（全部会话列表）。
+      const lane = st.openIds.length >= 2 ? st.openIds : st.sessions.map((s) => s.id);
+      const laneIdx = lane.indexOf(st.activeId);
+      const idx = laneIdx >= 0 ? laneIdx : st.sessions.findIndex((s) => s.id === st.activeId);
+      if (idx < 0 || lane.length < 2) {
+        gesture.current = null;
+        pending.current = IDLE;
+        flush();
+        return;
+      }
+      const canSwipe = dir === 'next' ? idx > 0 : idx < lane.length - 1;
 
       // 越过阈值 → **同步直接切换**（不进 setState 链路，杜绝「划了没跟上」）；
       // switched 锁保证一次长划只切一次，想连切继续拖即可
       if (!g.switched && canSwipe && Math.abs(dx) >= SWIPE_THRESHOLD) {
-        const target = st.sessions[dir === 'next' ? idx - 1 : idx + 1];
+        const targetId = lane[dir === 'next' ? idx - 1 : idx + 1];
+        const target = st.sessions.find((s) => s.id === targetId);
         if (target) {
-          st.setActive(target.id);
+          st.focusWindow(target.id);
           g.switched = true;
         }
       }
@@ -130,7 +142,7 @@ export function useSessionSwipe() {
         direction: dir,
         progress: canSwipe ? progress : 0,
         index: idx,
-        count: st.sessions.length,
+        count: lane.length,
         atEdge: !canSwipe,
       };
       flush();
