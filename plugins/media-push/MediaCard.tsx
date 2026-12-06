@@ -25,6 +25,7 @@ export interface MediaCardProps {
     ext?: string;
     mime?: string;
     bytes?: number;
+    title?: string;
   };
 }
 
@@ -36,6 +37,7 @@ const KIND_COLOR: Record<string, string> = {
   pdf: 'rgba(192, 57, 47, 0.85)',
   text: 'rgba(180, 83, 9, 0.85)',
   archive: 'rgba(71, 85, 105, 0.85)',
+  apk: 'rgba(61, 122, 74, 0.85)',
   other: 'rgba(133, 140, 160, 0.85)',
 };
 
@@ -481,6 +483,16 @@ export function MediaCard({ callId, title, data }: MediaCardProps) {
     );
   } else if (kind === 'text') {
     body = id ? <TextView id={id} /> : <a className="mp-dl-btn" href={url} download>下载</a>;
+  } else if (kind === 'apk') {
+    body = (
+      <div className="mp-pdf">
+        <div className="mp-pdf-icon">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="rgba(61,122,74,0.95)" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round"><path d="M12 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V9z" /><path d="M14 3v4a2 2 0 0 0 2 2h5" /><path d="M7.5 13.5h9M7.5 16.5h6" /></svg>
+        </div>
+        <div className="mp-pdf-info">Android 安装包（APK）{bytes ? ` · ${fmtBytes(bytes)}` : ''}，下载后安装</div>
+        <a className="mp-dl-btn" href={url} download>下载 APK</a>
+      </div>
+    );
   } else if (kind === 'archive') {
     body = (
       <div>
@@ -503,7 +515,7 @@ export function MediaCard({ callId, title, data }: MediaCardProps) {
       <figure className="mp-card" data-callid={callId} data-kind={kind}>
         <div className="mp-head">
           <i className="mp-dot" style={{ background: KIND_COLOR[kind] ?? KIND_COLOR.other }} />
-          <span className="mp-title">{title}</span>
+          <span className="mp-title">{title || data?.title || ''}</span>
           <span className="mp-meta">{kindLabel}{bytes ? ` · ${fmtBytes(bytes)}` : ''}</span>
           <button className="mp-full-btn" onClick={openFs}>全屏</button>
         </div>
@@ -512,7 +524,7 @@ export function MediaCard({ callId, title, data }: MediaCardProps) {
       <div ref={fsRef} className="mp-fs" aria-label={title}>
         <div className="mp-fs-bar">
           <i className="mp-dot" style={{ background: KIND_COLOR[kind] ?? KIND_COLOR.other }} />
-          <span className="mp-title">{title}</span>
+          <span className="mp-title">{title || data?.title || ''}</span>
           <span className="mp-meta">{kindLabel}{bytes ? ` · ${fmtBytes(bytes)}` : ''}</span>
           <button className="mp-fs-close" onClick={closeFs}>退出全屏</button>
         </div>

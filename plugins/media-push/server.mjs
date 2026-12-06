@@ -42,19 +42,21 @@ const MAX_BYTES = {
 };
 
 /** 落盘文件名白名单（uuid + 嗅探扩展名；GET 侧拼路径前校验，天然防穿越） */
-const FILE_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.(png|jpg|webp|gif|bmp|avif|mp4|mov|webm|mkv|m4a|mp3|wav|ogg|flac|csv|tsv|xlsx|pdf|txt|log|json|md|js|mjs|ts|tsx|css|html|py|sh|yaml|yml|zip)$/;
+const FILE_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.(png|jpg|webp|gif|bmp|avif|mp4|mov|webm|mkv|m4a|mp3|wav|ogg|flac|csv|tsv|xlsx|docx|pptx|pdf|txt|log|json|md|js|mjs|ts|tsx|css|html|py|sh|yaml|yml|zip|apk)$/;
 
 const MIME_BY_EXT = {
   png: 'image/png', jpg: 'image/jpeg', webp: 'image/webp', gif: 'image/gif', bmp: 'image/bmp', avif: 'image/avif',
   mp4: 'video/mp4', mov: 'video/quicktime', webm: 'video/webm', mkv: 'video/x-matroska',
   m4a: 'audio/mp4', mp3: 'audio/mpeg', wav: 'audio/wav', ogg: 'audio/ogg', flac: 'audio/flac',
   csv: 'text/csv', tsv: 'text/tab-separated-values', xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', pptx: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
   pdf: 'application/pdf',
   txt: 'text/plain', log: 'text/plain', json: 'application/json', md: 'text/markdown',
   js: 'text/javascript', mjs: 'text/javascript', ts: 'text/typescript', tsx: 'text/typescript',
   css: 'text/css', html: 'text/html', py: 'text/x-python', sh: 'text/x-shellscript',
   yaml: 'text/yaml', yml: 'text/yaml',
   zip: 'application/zip',
+  apk: 'application/vnd.android.package-archive',
 };
 
 /** 文本类扩展名集合（kind=text 时落盘保留原扩展以助高亮） */
@@ -77,13 +79,26 @@ function sniffMedia(buf) {
   // ---- PDF ----
   if (len >= 5 && latin(0, 5) === '%PDF-') return { kind: 'pdf', ext: 'pdf' };
 
-  // ---- 归档（zip 家族含 xlsx/docx/pptx；xlsx 归 sheet，其余归 archive）----
+  // ---- 归档（zip 家族：apk/docx/pptx/xlsx 特判，其余归 archive）----
+  // 依据：这些格式都是 zip 容器，central directory 里必然出现各自的签名文件名。
+  // 只看 zip 头会全部误判成普通压缩包（APK 被当 zip → 手机下载后装不上，2026-12-06 实测）。
   const isZip = len >= 4 && buf[0] === 0x50 && buf[1] === 0x4b && (buf[2] === 0x03 || buf[2] === 0x05 || buf[2] === 0x07);
   if (isZip) {
-    // xlsx 判定：local file header 之后第一个文件名通常是 xl/ 前置（标准 Office OOXML 排布）
-    // 直接在头 4KB 内找 'xl/' 字样——简单但对 OOXML 足够可靠（docx 是 word/，pptx 是 ppt/）
-    const head = latin(0, Math.min(4096, len));
-    if (head.includes('xl/')) return { kind: 'sheet', ext: 'xlsx' };
+    const names = zipEntryNames(buf);
+    const has = (re) => names.some((n) => re.test(n));
+    // APK：AndroidManifest.xml 必在（二进制 XML），classes*.dex 佐证
+    if (has(/^AndroidManifest\.xml$/i) && has(/^classes\d*\.dex$/i)) return { kind: 'apk', ext: 'apk' };
+    // OOXML：[Content_Types].xml 必在；xl/=xlsx、word/=docx、ppt/=pptx
+    if (has(/^\[Content_Types\]\.xml$/i)) {
+      if (has(/^xl\//i)) return { kind: 'sheet', ext: 'xlsx' };
+      if (has(/^word\//i)) return { kind: 'archive', ext: 'docx' };
+      if (has(/^ppt\//i)) return { kind: 'archive', ext: 'pptx' };
+    }
+    // central directory 读不到（截断/zip64/加密）时退回头部字节兜底，保持旧嗅探覆盖面
+    if (!names.length) {
+      const head = latin(0, Math.min(4096, len));
+      if (head.includes('xl/')) return { kind: 'sheet', ext: 'xlsx' };
+    }
     return { kind: 'archive', ext: 'zip' };
   }
   if (len >= 7 && latin(0, 7) === 'Rar!\x1a\x07') return { kind: 'archive', ext: 'zip' }; // rar 归 archive，下载兜底
@@ -174,6 +189,14 @@ function parseTable(text, delim) {
 }
 
 // ==================== zip central directory 目录树（不整体解压） ====================
+
+/** 读 zip central directory 的条目名（嗅探用轻量版：只取名，容错优先） */
+function zipEntryNames(buf, maxEntries = 4096) {
+  try {
+    const entries = listZipEntries(buf) ?? [];
+    return entries.slice(0, maxEntries).map((e) => e.name);
+  } catch { return []; }
+}
 
 function listZipEntries(buf) {
   // EOCD（End of Central Directory）：尾部 22 字节起向回找签名 0x06054b50
@@ -282,6 +305,14 @@ export function createServerPart(options = {}) {
       const ext = file.split('.').pop();
       const mime = MIME_BY_EXT[ext] ?? 'application/octet-stream';
       const size = statSync(p).size;
+      // 下载头：apk/docx/pptx 给 attachment + 原文件名（浏览器直接落成可安装/可打开的文件，
+      // 不再被存成 .zip——2026-12-06 APK 推送实测教训）；其余保持 inline 供预览。
+      const meta = readMeta(file.slice(0, 36));
+      const rawName = String(meta?.title ?? '').replace(/[\\/:*?"<>|\r\n]/g, '_').trim();
+      const dlName = rawName && rawName.toLowerCase().endsWith(`.${ext}`) ? rawName : (rawName ? `${rawName}.${ext}` : '');
+      const disposition = (ext === 'apk' || ext === 'docx' || ext === 'pptx')
+        ? `attachment; filename="${(dlName || `file.${ext}`).replace(/"/g, '')}"; filename*=UTF-8''${encodeURIComponent(dlName || `file.${ext}`)}`
+        : 'inline';
       // Range（音视频 seek 必需；其余类型忽略即可）
       const range = String(req.headers?.range ?? '');
       const mR = /^bytes=(\d*)-(\d*)$/.exec(range);
@@ -295,14 +326,14 @@ export function createServerPart(options = {}) {
         res.writeHead(206, {
           'Content-Type': mime, 'Content-Range': `bytes ${start}-${end}/${size}`,
           'Accept-Ranges': 'bytes', 'Content-Length': String(end - start + 1),
-          'Cache-Control': 'private, max-age=86400', 'Content-Disposition': 'inline',
+          'Cache-Control': 'private, max-age=86400', 'Content-Disposition': disposition,
         });
         createReadStream(p, { start, end }).pipe(res);
         return;
       }
       res.writeHead(200, {
         'Content-Type': mime, 'Content-Length': String(size), 'Accept-Ranges': 'bytes',
-        'Cache-Control': 'private, max-age=86400', 'Content-Disposition': 'inline',
+        'Cache-Control': 'private, max-age=86400', 'Content-Disposition': disposition,
       });
       createReadStream(p).pipe(res);
       return;

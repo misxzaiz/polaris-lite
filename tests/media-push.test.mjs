@@ -101,6 +101,9 @@ test('魔数嗅探：各 kind 识别', async () => {
     { name: 'a.mp3', buf: Buffer.concat([Buffer.from('ID3'), Buffer.alloc(64)]), kind: 'audio' },
     { name: 'a.pdf', buf: Buffer.concat([Buffer.from('%PDF-1.7'), Buffer.alloc(64)]), kind: 'pdf' },
     { name: 'a.bin', buf: makeMiniZip(['foo.txt']), kind: 'archive' },
+    { name: 'a.apk', buf: makeMiniZip(['AndroidManifest.xml', 'classes.dex', 'classes2.dex', 'res/layout.xml']), kind: 'apk', ext: 'apk' },
+    { name: 'a.docx', buf: makeMiniZip(['[Content_Types].xml', 'word/document.xml', '_rels/.rels']), kind: 'archive', ext: 'docx' },
+    { name: 'a.pptx', buf: makeMiniZip(['[Content_Types].xml', 'ppt/presentation.xml']), kind: 'archive', ext: 'pptx' },
     { name: 'a.csv', buf: Buffer.from('日期,分类,金额,备注\n11-01,餐饮,32,小炒\n11-02,交通,2.4,公交\n'), kind: 'sheet', ext: 'csv' },
     { name: 'a.tsv', buf: Buffer.from('日期\t分类\t金额\na\tb\tc\n'), kind: 'sheet', ext: 'tsv' },
     { name: 'a.txt', buf: Buffer.from('只是一段中文文本，没有多列结构。\n'), kind: 'text' },
@@ -126,6 +129,26 @@ test('直出：Content-Type 按落盘扩展名；非白名单文件名拒绝', a
   assert.equal(get.headers['Content-Type'] ?? get.headers['content-type'], 'image/png');
   const bad = await callApi(mw, 'GET', '/api/media/xxxx.exe');
   assert.ok(bad.statusCode === 400 || bad.statusCode === 404, '非白名单文件名必须被拒绝');
+});
+
+test('APK 推送：kind=apk、落盘 .apk、直出带 Android 安装包 MIME 与 attachment 下载头', async () => {
+  const src = join(tmp, 'app-release.apk');
+  writeFileSync(src, makeMiniZip(['AndroidManifest.xml', 'classes.dex', 'META-INF/MANIFEST.MF']));
+  const push = await callApi(mw, 'POST', '/api/media/push', { path: src, title: 'plite-0.4.3-release.apk' });
+  const j = push.json();
+  assert.equal(j.ok, true, JSON.stringify(j));
+  assert.equal(j.kind, 'apk');
+  assert.equal(j.ext, 'apk');
+  assert.equal(j.mime, 'application/vnd.android.package-archive');
+  const get = await callApi(mw, 'GET', j.url);
+  assert.equal(get.statusCode, 200);
+  assert.equal(get.headers['Content-Type'] ?? get.headers['content-type'], 'application/vnd.android.package-archive');
+  const cd = get.headers['Content-Disposition'] ?? get.headers['content-disposition'] ?? '';
+  assert.ok(cd.includes('attachment'), `Content-Disposition 应为 attachment，实际 ${cd}`);
+  assert.ok(/filename\*?=(UTF-8''|)plite-0\.4\.3-release\.apk/i.test(cd.replace(/"/g, '')), `下载名应保留原文件名，实际 ${cd}`);
+  const meta = (await callApi(mw, 'GET', `/api/media/${j.id}/meta`)).json();
+  assert.equal(meta.kind, 'apk');
+  assert.ok(!Array.isArray(meta.entries), 'apk 不应再给目录树');
 });
 
 test('sheet 切片：排序/筛选/翻页 + limit 上限（不整表下发）', async () => {
@@ -179,7 +202,8 @@ test('归档 meta：zip 目录树（前 200 项 + total）', async () => {
 
 test('xlsx 拒绝在线切片（XLSX_NYI）但可下载', async () => {
   const src = join(tmp, 'b.xlsx');
-  writeFileSync(src, makeMiniZip(['xl/workbook.xml']));
+  // 真实 OOXML 排布：[Content_Types].xml 必在，xl/ 前缀条目若干
+  writeFileSync(src, makeMiniZip(['[Content_Types].xml', 'xl/workbook.xml', 'xl/worksheets/sheet1.xml']));
   const push = await callApi(mw, 'POST', '/api/media/push', { path: src });
   const id = push.json().id;
   const t = (await callApi(mw, 'GET', `/api/media/${id}/table`)).json();

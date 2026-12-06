@@ -54,7 +54,7 @@ export function registerPushMediaTool(registry) {
         host.emit(run, 'artifact.created', {
           sessionId: run.sessionId, messageId: run.assistantId, callId: call.id,
           rendererType: 'media', title: String(j.title ?? item),
-          data: { url: j.url, id: j.id, kind: j.kind, ext: j.ext, mime: j.mime, bytes: j.bytes },
+          data: { url: j.url, id: j.id, kind: j.kind, ext: j.ext, mime: j.mime, bytes: j.bytes, title: j.title },
         });
       }
       if (results.length) {
