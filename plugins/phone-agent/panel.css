@@ -65,3 +65,40 @@
 @keyframes pa-cap-pulse { 50% { opacity: .3; } }
 .pa-cap-label { font-weight: 600; }
 .pa-cap-sub { font-size: 11px; opacity: .7; }
+/* 弱成功（网页兜底，效果未验证）：黄点而非绿点 */
+.pa-cap.is-weak .pa-cap-dot { background: #f59e0b; }
+/* 能力格容器：格子 + 「⋯」展开按钮 */
+.pa-cap-wrap { position: relative; display: flex; flex-direction: column; }
+.pa-cap-wrap .pa-cap { flex: 1; }
+.pa-cap-more {
+  position: absolute; top: 4px; right: 4px; width: 22px; height: 22px;
+  border-radius: 6px; border: none; background: rgba(128,128,128,.12);
+  color: inherit; font-size: 12px; line-height: 1; cursor: pointer;
+  -webkit-tap-highlight-color: transparent; touch-action: manipulation;
+}
+.pa-cap-more:active { transform: scale(.92); }
+/* 展开面板：参数输入 + 完整结果（占满所在行下方，移动端友好） */
+.pa-cap-panel {
+  grid-column: 1 / -1;
+  display: flex; flex-direction: column; gap: 8px;
+  padding: 10px; border-radius: 10px;
+  border: 1px solid rgba(128,128,128,.25); background: rgba(128,128,128,.06);
+}
+.pa-cap-field { display: flex; flex-direction: column; gap: 4px; font-size: 12px; }
+.pa-cap-field input {
+  padding: 8px 10px; border-radius: 8px; font-size: 14px;
+  border: 1px solid rgba(128,128,128,.35); background: var(--plite-bg, #fff); color: inherit;
+}
+.pa-cap-field input:focus { outline: 2px solid rgba(59,130,246,.5); outline-offset: -1px; }
+.pa-cap-run {
+  padding: 8px 14px; border-radius: 8px; border: none; cursor: pointer;
+  background: rgba(59,130,246,.85); color: #fff; font-size: 13px; font-weight: 600;
+  -webkit-tap-highlight-color: transparent; touch-action: manipulation;
+}
+.pa-cap-run:disabled { opacity: .5; cursor: default; }
+.pa-cap-run:active:not(:disabled) { transform: scale(.97); }
+.pa-cap-result {
+  margin: 0; padding: 10px; border-radius: 8px; font-size: 12px; line-height: 1.5;
+  max-height: 200px; overflow: auto; white-space: pre-wrap; word-break: break-all;
+  background: rgba(0,0,0,.08); font-family: ui-monospace, monospace;
+}

@@ -233,7 +233,9 @@ const EXECUTORS: Record<string, Executor> = {
     const r = nativeDispatch('vibrate', { ms });
     if (r?.ok) return { ok: true, data: 'vibrated', via: 'native' };
     if (typeof navigator.vibrate === 'function' && navigator.vibrate(ms)) {
-      return { ok: true, data: 'vibrated', via: 'web' };
+      // WebView 的 Vibration API 常被国产 ROM 静默吞（返回 true 但无震感）→ 标记弱成功，
+      // 观测期（2026-12-06）据此分辨真假生效，面板显示黄色而非绿色
+      return { ok: true, data: 'vibrated', via: 'web', weak: true };
     }
     return { ok: false, error: '此环境不支持震动（旧 APK 且浏览器无 Vibration API）' };
   },
@@ -242,7 +244,7 @@ const EXECUTORS: Record<string, Executor> = {
     if (!text) return { ok: false, error: 'text required' };
     const r = nativeDispatch('toast', { text });
     if (r?.ok) return { ok: true, data: 'toasted', via: 'native' };
-    // 网页兜底：宿主应用内 toast
+    // 网页兜底：宿主应用内通知（并非系统 Toast）→ 标记弱成功，语义如实
     try {
       if (hostApiRef) {
         const rr = await hostApiRef.dispatch({
@@ -250,7 +252,7 @@ const EXECUTORS: Record<string, Executor> = {
           action: 'notify',
           payload: { title: text, body: '', level: 'info', source: 'phone-agent' },
         });
-        if (rr?.ok) return { ok: true, data: 'toasted', via: 'web' };
+        if (rr?.ok) return { ok: true, data: 'toasted', via: 'web', weak: true };
       }
     } catch { /* 落到失败 */ }
     return { ok: false, error: '此环境不支持 Toast' };
@@ -288,11 +290,11 @@ const DECLARED_CAPS = () => Object.keys(EXECUTORS);
 
 /** 自检执行器：逐项跑真实能力，返回结构化 pass/fail（AI 可自验 / 面板可手点） */
 const DIAGNOSE_EXECUTOR = async () => {
-  const items: Array<{ name: string; ok: boolean; detail: string; ms: number }> = [];
+  const items: Array<{ name: string; ok: boolean; detail: string; ms: number; via?: string; weak?: boolean }> = [];
   const run = async (name: string, fn: () => Promise<unknown>) => {
     const t0 = Date.now();
     try {
-      const r = (await fn()) as { ok?: boolean; error?: string; data?: unknown };
+      const r = (await fn()) as { ok?: boolean; error?: string; data?: unknown; via?: string; weak?: boolean };
       const ms = Date.now() - t0;
       const ok = r?.ok === true;
       let detail = '';
@@ -304,7 +306,7 @@ const DIAGNOSE_EXECUTOR = async () => {
         detail = String(r?.error ?? '失败');
         if (detail.length > 80) detail = detail.slice(0, 80) + '…';
       }
-      items.push({ name, ok, detail, ms });
+      items.push({ name, ok, detail, ms, via: r?.via, weak: r?.weak === true ? true : undefined });
     } catch (e) {
       items.push({ name, ok: false, detail: String(e instanceof Error ? e.message : e).slice(0, 80), ms: Date.now() - t0 });
     }
@@ -336,7 +338,10 @@ const DIAGNOSE_EXECUTOR = async () => {
   await run('vibrate', () => EXECUTORS.vibrate({ ms: 150 }));
   await run('toast', () => EXECUTORS.toast({ text: `自检探针 ${probe}` }));
   const pass = items.filter((i) => i.ok).length;
-  return { ok: true, data: { env, items, summary: `${pass}/${items.length} 项通过（写读闭环校验了剪贴板真实性）` } };
+  const weakCount = items.filter((i) => i.ok && i.weak).length;
+  const summary = `${pass}/${items.length} 项通过（写读闭环校验了剪贴板真实性）` +
+    (weakCount ? `，其中 ${weakCount} 项为弱成功（网页兜底，效果未验证）` : '');
+  return { ok: true, data: { env, items, summary } };
 };
 EXECUTORS.diagnose = DIAGNOSE_EXECUTOR;
 
@@ -858,9 +863,10 @@ async function runDiagnose(): Promise<string> {
   if (diagRunning) return '';
   diagRunning = true;
   try {
-    const r = (await DIAGNOSE_EXECUTOR()) as { data?: { items?: Array<{ name: string; ok: boolean; detail: string; ms: number }>; summary?: string } };
+    const r = (await DIAGNOSE_EXECUTOR()) as { data?: { items?: Array<{ name: string; ok: boolean; detail: string; ms: number; via?: string; weak?: boolean }>; summary?: string } };
     const items = r?.data?.items ?? [];
-    const lines = items.map((i) => `${i.ok ? '✓' : '✗'} ${i.name}（${i.ms}ms）${i.detail ? '：' + i.detail : ''}`);
+    const lines = items.map((i) =>
+      `${i.ok ? (i.weak ? '~' : '✓') : '✗'} ${i.name}（${i.ms}ms${i.via ? ` · ${i.via}` : ''}）${i.detail ? '：' + i.detail : ''}`);
     const out = [r?.data?.summary ?? '', ...lines].filter(Boolean).join('\n');
     return out || '自检未返回结果';
   } catch (e) {
@@ -883,24 +889,38 @@ const CAP_GRID: Array<{ action: string; label: string; args?: Record<string, unk
   { action: 'vibrate', label: '震动', args: { ms: 200 } },
   { action: 'toast', label: 'Toast', args: { text: '能力网格手点' } },
   { action: 'page.snap', label: '页面快照' },
+  { action: 'open.url', label: '打开链接', args: { url: 'https://example.com' } },
+  { action: 'share', label: '分享', args: { text: 'polaris 面板手点分享' } },
 ];
 
+/** 有参能力的输入字段定义（面板点开后可改参数再执行） */
+const CAP_FIELDS: Record<string, Array<{ key: string; label: string }>> = {
+  'clipboard.write': [{ key: 'text', label: '文本' }],
+  notify: [{ key: 'title', label: '标题' }, { key: 'body', label: '内容' }],
+  vibrate: [{ key: 'ms', label: '毫秒' }],
+  toast: [{ key: 'text', label: '文本' }],
+  'open.url': [{ key: 'url', label: '链接' }],
+  share: [{ key: 'text', label: '文本' }],
+};
+
 function CapabilityGrid() {
-  const [results, setResults] = useState<Record<string, { ok: boolean; detail: string; ms: number } | undefined>>({});
+  const [results, setResults] = useState<Record<string, { ok: boolean; detail: string; ms: number; via?: string; weak?: boolean; full?: string } | undefined>>({});
   const [running, setRunning] = useState<string | null>(null);
+  const [expanded, setExpanded] = useState<string | null>(null);
+  const [inputs, setInputs] = useState<Record<string, Record<string, string>>>({});
   const runOne = async (action: string, args?: Record<string, unknown>) => {
     if (running) return;
     setRunning(action);
     const t0 = Date.now();
     try {
-      const r = (await EXECUTORS[action]?.(args ?? {})) as { ok?: boolean; data?: unknown; error?: string } | undefined;
+      const r = (await EXECUTORS[action]?.(args ?? {})) as { ok?: boolean; data?: unknown; error?: string; via?: string; weak?: boolean } | undefined;
       const ms = Date.now() - t0;
       if (!r) setResults((m) => ({ ...m, [action]: { ok: false, detail: '无此执行器', ms } }));
       else {
         const detail = r.ok
           ? typeof r.data === 'object' && r.data ? JSON.stringify(r.data).slice(0, 120) : String(r.data ?? '').slice(0, 120)
           : String(r.error ?? '失败');
-        setResults((m) => ({ ...m, [action]: { ok: !!r.ok, detail, ms } }));
+        setResults((m) => ({ ...m, [action]: { ok: !!r.ok, detail, ms, via: r.via, weak: r.weak === true ? true : undefined, full: JSON.stringify(r, null, 2) } }));
       }
     } catch (e) {
       setResults((m) => ({ ...m, [action]: { ok: false, detail: String(e), ms: Date.now() - t0 } }));
@@ -908,23 +928,70 @@ function CapabilityGrid() {
       setRunning(null);
     }
   };
+  const buildArgs = (action: string): Record<string, unknown> | undefined => {
+    const fields = CAP_FIELDS[action];
+    const base = CAP_GRID.find((c) => c.action === action)?.args;
+    if (!fields) return base;
+    const custom = inputs[action];
+    const out: Record<string, unknown> = { ...(base ?? {}) };
+    for (const f of fields) {
+      const v = custom?.[f.key];
+      if (v !== undefined && v !== '') out[f.key] = f.key === 'ms' ? Number(v) : v;
+    }
+    return out;
+  };
   return (
     <div className="pa-capgrid" data-testid="pa-capgrid">
-      <div className="pa-capgrid-title">能力手点（与 AI 调用同一执行器）</div>
+      <div className="pa-capgrid-title">能力手点（与 AI 调用同一执行器 · 点格执行，点「⋯」改参数）</div>
       <div className="pa-capgrid-cells">
-        {CAP_GRID.map(({ action, label, args }) => {
+        {CAP_GRID.map(({ action, label }) => {
           const r = results[action];
+          const cls = running === action ? 'is-running' : r ? (r.ok ? (r.weak ? 'is-weak' : 'is-ok') : 'is-fail') : '';
           return (
-            <button
-              key={action}
-              className={`pa-cap ${running === action ? 'is-running' : r ? (r.ok ? 'is-ok' : 'is-fail') : ''}`}
-              onClick={() => void runOne(action, args)}
-              title={r ? `${r.detail}（${r.ms}ms）` : action}
-            >
-              <span className="pa-cap-dot" />
-              <span className="pa-cap-label">{label}</span>
-              <span className="pa-cap-sub">{running === action ? '…' : r ? (r.ok ? `${r.ms}ms` : '失败') : ''}</span>
-            </button>
+            <div key={action} className="pa-cap-wrap">
+              <button
+                className={`pa-cap ${cls}`}
+                onClick={() => void runOne(action, buildArgs(action))}
+                title={r ? `${r.detail}（${r.ms}ms${r.via ? ` · ${r.via}` : ''}）` : action}
+              >
+                <span className="pa-cap-dot" />
+                <span className="pa-cap-label">{label}</span>
+                <span className="pa-cap-sub">{running === action ? '…' : r ? (r.weak ? '弱' : r.ok ? `${r.ms}ms${r.via ? `·${r.via === 'native' ? '原' : '网'}` : ''}` : '失败') : ''}</span>
+              </button>
+              {(CAP_FIELDS[action] || r) && (
+                <button
+                  className="pa-cap-more"
+                  onClick={() => setExpanded(expanded === action ? null : action)}
+                  aria-label="参数与结果"
+                >⋯</button>
+              )}
+              {expanded === action && (
+                <div className="pa-cap-panel">
+                  {CAP_FIELDS[action]?.map((f) => (
+                    <label key={f.key} className="pa-cap-field">
+                      <span>{f.label}</span>
+                      <input
+                        type={f.key === 'ms' ? 'number' : 'text'}
+                        value={inputs[action]?.[f.key] ?? String(CAP_GRID.find((c) => c.action === action)?.args?.[f.key] ?? '')}
+                        onChange={(e) => setInputs((m) => ({ ...m, [action]: { ...(m[action] ?? {}), [f.key]: e.target.value } }))}
+                      />
+                    </label>
+                  ))}
+                  <button className="pa-cap-run" onClick={() => void runOne(action, buildArgs(action))} disabled={!!running}>
+                    {running === action ? '执行中…' : '执行'}
+                  </button>
+                  {r && (
+                    <>
+                      <pre className="pa-cap-result" data-testid="pa-cap-result">{r.full ?? JSON.stringify(r)}</pre>
+                      <button
+                        className="pa-cap-run"
+                        onClick={() => void runOne('clipboard.write', { text: r.full ?? JSON.stringify(r) })}
+                      >复制结果</button>
+                    </>
+                  )}
+                </div>
+              )}
+            </div>
           );
         })}
       </div>
