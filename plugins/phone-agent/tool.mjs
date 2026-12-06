@@ -16,8 +16,16 @@ export function registerPhoneTool(registry) {
         parameters: {
           type: 'object',
           properties: {
-            action: { type: 'string', description: 'clipboard.read / clipboard.write / notify / page.snap' },
-            text: { type: 'string' }, title: { type: 'string' }, body: { type: 'string' },
+            action: {
+              type: 'string',
+              description: '能力动作：clipboard.read / clipboard.write（参数 text）/ notify（title/body）/ page.snap / location / device.info / battery / network / screen.state / vibrate（ms）/ toast（text）/ open.url（url）/ share（text/title/url）/ alarm.set（hour/minute/label）/ timer.set（seconds/label）/ intent.send（action_/dataUri/extras）/ diagnose',
+            },
+            text: { type: 'string', description: '文本；alarm.set 等结构化动作可传 JSON 对象字符串（如 {"hour":15,"minute":2}），会解析合并' },
+            title: { type: 'string' }, body: { type: 'string' },
+            url: { type: 'string' }, ms: { type: 'number' },
+            hour: { type: 'number' }, minute: { type: 'number' },
+            seconds: { type: 'number' }, label: { type: 'string' },
+            action_: { type: 'string' }, dataUri: { type: 'string' }, extras: { type: 'object' },
             timeoutMs: { type: 'number' },
           },
           required: ['action'],
@@ -25,13 +33,19 @@ export function registerPhoneTool(registry) {
       },
     },
     async invoke({ args, signal, host }) {
+      const KEYS = ['text', 'title', 'body', 'url', 'ms', 'hour', 'minute', 'seconds', 'label', 'action_', 'dataUri', 'extras'];
+      const payload = {};
+      for (const k of KEYS) if (args[k] !== undefined) payload[k] = args[k];
+      // 约定：text 是合法 JSON 对象时，白名单键合并进 payload（结构化参数经 text 兜底透传）
+      if (typeof args.text === 'string' && args.text.trimStart().startsWith('{')) {
+        try {
+          const j = JSON.parse(args.text);
+          if (j && typeof j === 'object') for (const k of KEYS) if (j[k] !== undefined) payload[k] = j[k];
+        } catch { /* 非 JSON 文本照旧按纯文本透传 */ }
+      }
       const r = await host.callEndpoint('/api/phone/command', {
         action: String(args.action ?? ''),
-        payload: {
-          ...(args.text !== undefined ? { text: String(args.text) } : {}),
-          ...(args.title !== undefined ? { title: String(args.title) } : {}),
-          ...(args.body !== undefined ? { body: String(args.body) } : {}),
-        },
+        payload,
         timeoutMs: args.timeoutMs ? Number(args.timeoutMs) : undefined,
       }, signal);
       const j = r.json ?? {};
