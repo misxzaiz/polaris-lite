@@ -45,13 +45,22 @@ export function registerPanelSessionTools(registry) {
   async function resolveTarget(host, psid, signal, toolName) {
     const id = String(psid ?? '').trim();
     if (id) {
-      if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id)) {
-        return { ok: false, stderr: `[${toolName}] sessionId 格式不合法（须为 uuid）：${id}` };
+      if (/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id)) {
+        const r = await host.callEndpoint('/api/panel-session/get', { sessionId: id }, signal).catch(() => null);
+        const s = r?.json?.session ?? null;
+        if (!s) return { ok: false, stderr: `[${toolName}] 面板会话不存在：${id}` };
+        return { ok: true, session: s };
       }
-      const r = await host.callEndpoint('/api/panel-session/get', { sessionId: id }, signal).catch(() => null);
-      const s = r?.json?.session ?? null;
-      if (!s) return { ok: false, stderr: `[${toolName}] 面板会话不存在：${id}` };
-      return { ok: true, session: s };
+      // 非 uuid：容忍传面板 id（<kind>.<Component>，如 pocket-ledger.LedgerPanel）或纯 kind，
+      // 自动定位该类型最近的面板会话——AI 常把「面板 id」误当「会话 id」传，这里兜住。
+      const kind = id.includes('.') ? id.slice(0, id.indexOf('.')) : id;
+      const list = await host.callEndpoint('/api/panel-session/list', { limit: 50 }, signal).catch(() => null);
+      const items = list?.json?.sessions ?? [];
+      const hit = items.find((s) => s.kind === kind);
+      if (!hit) {
+        return { ok: false, stderr: `[${toolName}] 面板「${kind}」还没有已打开的会话：先用 panel_open 打开，或不传 sessionId 自动取最近会话` };
+      }
+      return { ok: true, session: hit };
     }
     // 兜底：取最近会话（可按 kind 过滤）
     const list = await host.callEndpoint('/api/panel-session/list', { limit: 20 }, signal).catch(() => null);
@@ -260,7 +269,7 @@ export function registerPanelSessionTools(registry) {
         parameters: {
           type: 'object',
           properties: {
-            sessionId: { type: 'string', description: '面板会话 id' },
+            sessionId: { type: 'string', description: '面板会话 id（panel_open 返回的 uuid）；不传=最近打开的面板会话。注意：这里不是面板 id（pocket-ledger.LedgerPanel），传面板 id 也会自动按类型定位会话' },
             action: { type: 'string', description: 'click | fill | select | keypress | scroll', enum: ['click', 'fill', 'select', 'keypress', 'scroll'] },
             target: {
               type: 'object',
