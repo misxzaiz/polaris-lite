@@ -349,8 +349,8 @@
 
 /* 铺满模式（常态）：面板内 absolute 铺满，盖住 tab 条/其他面板内容。
    fixed 被门禁禁用 → 借宿主 .shell-panel.fs 思路用面板内 absolute 铺满。
-   面板容器 .cap-panel 是 relative。文件入口（侧栏/下拉）在铺满态依旧可用。 */
+   面板容器 .cap-panel 是 relative。
+   侧栏显隐只归上方 @media (min-width:768px) 管（手机=下拉，宽屏=侧栏常驻），
+   铺满态不再强制 display，避免击穿断点导致手机端变左右结构。
+   文件下拉遮罩 .fb3-drop 本身由 {drop!=='none'} 条件渲染，无需 CSS 强制。 */
 .fb3-layout.fb3-full { position: absolute; inset: 0; height: auto; z-index: 45; border-radius: 0; min-height: 0; }
-.fb3-full .fb3-side { display: flex; }
-.fb3-full .fb3-filebtn { display: inline-block; }
-.fb3-full .fb3-drop { display: block; }
