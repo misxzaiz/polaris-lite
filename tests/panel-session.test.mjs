@@ -5,7 +5,7 @@
  * 1. create → get → update 的状态闭环 + version 递增；
  * 2. 跨会话继承：同一 sessionId 读回同一状态（中断会话后继续操作的前提）；
  * 3. 索引 list（按 kind 过滤、倒序）；
- * 4. 乐观锁 409 / 非法参数 400 / 未登录 401 / 禁用开关 503。
+ * 4. 乐观锁 409 / 非法参数 400 / 未登录 401。
  *
  * 测试反向验证纪律：本文件登记进 npm test；在旧代码上它应当失败（无 /api/panel-session/*）。
  */
@@ -18,12 +18,12 @@ import { createServer, request as httpRequest } from 'node:http';
 import { createKvAccess } from '../plugins/kv-store/server.mjs';
 import { createServerPart } from '../plugins/panel-session/server.mjs';
 
-/** Windows 下 sqlite WAL 句柄延迟释放：清理失败不判失败（目录在系统临时区，可留待系统清理） */
+/** Windows 下 sqlite WAL 句柄延迟释放：清理失败不判失败（目录在系统临时区） */
 function cleanupDir(dir) {
   try { rmSync(dir, { recursive: true, force: true }); } catch { /* EPERM 容忍 */ }
 }
 
-function makeHarness({ disabled = false, loggedOut = false } = {}) {
+function makeHarness({ loggedOut = false } = {}) {
   const dataDir = mkdtempSync(join(tmpdir(), 'panel-session-test-'));
   const kv = createKvAccess({ dataDir });
   const registry = { getService: (id) => (id === 'kv-store' ? kv : null), registerTool: () => {} };
@@ -31,18 +31,12 @@ function makeHarness({ disabled = false, loggedOut = false } = {}) {
     dataDir,
     registry,
     getSession: () => (loggedOut ? null : { user: 'tester' }),
-    ...(disabled ? {} : {}),
   });
   const server = createServer((req, res) => {
-    if (disabled) {
-      // 模拟禁用：直接用禁用分支（重新创建一个带 env 的实例不可行，这里直接断言 503 行为由 env 控制，
-      // 单测里以「handler 为 null」表达；真实 503 由手动冒烟覆盖）
-      res.statusCode = 503;
-      res.end(JSON.stringify({ ok: false, error: 'disabled' }));
-      return;
-    }
-    const url = new URL(req.url ?? '/', 'http://localhost');
-    void handler(req, res, url);
+    handler(req, res).catch(() => {
+      if (!res.headersSent) res.statusCode = 500;
+      res.end(JSON.stringify({ ok: false, error: 'handler threw' }));
+    });
   });
   return { server, dataDir };
 }
@@ -106,7 +100,10 @@ test('panel-session: 跨会话继承——同 id 可反复读回最新状态', a
     const created = await req(h.server, 'POST', '/api/panel-session/create', { kind: 'paint-board', state: { strokes: [{ type: 'text', text: 'a', color: '#000', width: 1 }] } });
     const sid = created.json.session.sessionId;
     // 模拟「中断后另一个会话」继续写
-    await req(h.server, 'POST', '/api/panel-session/update', { sessionId: sid, state: { strokes: [{ type: 'text', text: 'a', color: '#000', width: 1 }, { type: 'text', text: 'b', color: '#000', width: 1 }] } });
+    await req(h.server, 'POST', '/api/panel-session/update', { sessionId: sid, state: { strokes: [
+      { type: 'text', text: 'a', color: '#000', width: 1 },
+      { type: 'text', text: 'b', color: '#000', width: 1 },
+    ] } });
     const got = await req(h.server, 'GET', `/api/panel-session/get?sessionId=${sid}`);
     assert.equal(got.json.session.state.strokes.length, 2, '继承会话必须看到前一会话的全部笔迹');
     assert.equal(got.json.session.version, 2);

@@ -117,6 +117,7 @@ export function createServerPart(options = {}) {
     });
 
     try {
+      const url = new URL(req.url ?? '/', 'http://localhost');
       const path = url.pathname;
 
       if (req.method === 'POST' && path === '/api/panel-session/create') {
@@ -183,5 +184,10 @@ export function createServerPart(options = {}) {
     registerPanelSessionTools(options.registry);
   }
 
-  return handle;
+  // connect 风格中间件：只处理 /api/panel-session/*，其余放行（与 kv-store 同模式）
+  return async function panelSessionApi(req, res, next) {
+    const pathname = (req.url ?? '').split('?')[0];
+    if (!pathname.startsWith('/api/panel-session/')) return next?.();
+    return handle(req, res);
+  };
 }
