@@ -42,11 +42,19 @@ export function registerPanelSessionTools(registry) {
   /** 解析目标会话：显式 id → 校验存在；否则取「最近打开的面板会话」（list 按 updatedAt 倒序第一条）。
    *  2026-12-06 实测教训：open_panel 官方通道渲染面板但不创建 PanelSession，而 panel_get/panel_snapshot/
    *  panel_act 都要求 sessionId——AI 很容易拿不到 id。这里兜底：不传 sessionId 时自动定位最近会话。 */
+  // GET 语义端点：panel-session 服务端的 get/list 只认 GET，而 callEndpoint 只发
+  // POST——必须拼 query 走 GET（2026-12-07 实测修复「刚建的会话 snapshot 查不到」）
+  function qs(base, params) {
+    const u = new URLSearchParams();
+    for (const [k, v] of Object.entries(params || {})) if (v !== undefined && v !== null) u.set(k, String(v));
+    const q = u.toString();
+    return q ? base + "?" + q : base;
+  }
   async function resolveTarget(host, psid, signal, toolName) {
     const id = String(psid ?? '').trim();
     if (id) {
       if (/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id)) {
-        const r = await host.callEndpoint('/api/panel-session/get', { sessionId: id }, signal).catch(() => null);
+        const r = await host.callEndpoint(qs('/api/panel-session/get', { sessionId: id }), {}, signal).catch(() => null);
         const s = r?.json?.session ?? null;
         if (!s) return { ok: false, stderr: `[${toolName}] 面板会话不存在：${id}` };
         return { ok: true, session: s };
@@ -54,7 +62,7 @@ export function registerPanelSessionTools(registry) {
       // 非 uuid：容忍传面板 id（<kind>.<Component>，如 pocket-ledger.LedgerPanel）或纯 kind，
       // 自动定位该类型最近的面板会话——AI 常把「面板 id」误当「会话 id」传，这里兜住。
       const kind = id.includes('.') ? id.slice(0, id.indexOf('.')) : id;
-      const list = await host.callEndpoint('/api/panel-session/list', { limit: 50 }, signal).catch(() => null);
+      const list = await host.callEndpoint(qs('/api/panel-session/list', { limit: 50 }), {}, signal).catch(() => null);
       const items = list?.json?.sessions ?? [];
       const hit = items.find((s) => s.kind === kind);
       if (!hit) {
@@ -63,7 +71,7 @@ export function registerPanelSessionTools(registry) {
       return { ok: true, session: hit };
     }
     // 兜底：取最近会话（可按 kind 过滤）
-    const list = await host.callEndpoint('/api/panel-session/list', { limit: 20 }, signal).catch(() => null);
+    const list = await host.callEndpoint(qs('/api/panel-session/list', { limit: 20 }), {}, signal).catch(() => null);
     const items = list?.json?.sessions ?? [];
     if (!items.length) return { ok: false, stderr: `[${toolName}] 当前没有已打开的面板会话（先用 panel_open 打开）` };
     return { ok: true, session: items[0] };
@@ -76,7 +84,7 @@ export function registerPanelSessionTools(registry) {
     let last = null;
     while (Date.now() < deadline) {
       await new Promise((r) => setTimeout(r, 500));
-      const r = await host.callEndpoint('/api/panel-session/ops/result', { sessionId: psid, opId }, signal).catch(() => null);
+      const r = await host.callEndpoint(qs('/api/panel-session/ops/result', { sessionId: psid, opId }), {}, signal).catch(() => null);
       const res = r?.json?.result ?? null;
       if (res) return res;
       last = r?.json ?? null;
@@ -109,7 +117,7 @@ export function registerPanelSessionTools(registry) {
       if (psid) {
         // 恢复：读出来直接 artifact 内嵌（不动状态）。
         // 工具运行在服务端（无浏览器 fetch/cookie），一律走 callEndpoint（系统 Bearer）。
-        const r = await host.callEndpoint('/api/panel-session/get', { sessionId: psid }, signal).catch(() => null);
+        const r = await host.callEndpoint(qs('/api/panel-session/get', { sessionId: psid }), {}, signal).catch(() => null);
         const s = r?.json?.session ?? null;
         if (!s) return { ok: false, stdout: '', stderr: `[panel_open] 面板会话不存在：${psid}` };
         emitArtifact(host, run, s);
