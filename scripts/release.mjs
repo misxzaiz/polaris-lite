@@ -21,7 +21,7 @@
  * 注意：本脚本不碰 5000（开发环境随 dev:standalone 起停，不参与发版）。
  */
 import { spawnSync } from 'node:child_process';
-import { existsSync, readFileSync, writeFileSync, unlinkSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync, unlinkSync, statSync } from 'node:fs';
 import { resolve, join } from 'node:path';
 import { cleanEnv } from './sandbox-env.mjs';
 
@@ -41,6 +41,39 @@ const MSG = msgIdx >= 0 ? argv[msgIdx + 1] : null;
 
 const log = (s) => console.log('[release] ' + s);
 const die = (s) => { console.error('\n[release] ✗ ' + s); process.exit(1); };
+
+// ---------- env / 产物新鲜度探测（2026-12-06 三 agent 实测修正版）----------
+// deploy 先 startOrRestart 后写版本戳：uptime 比 stamp 早几秒属正常，
+// 原设计的 -2000ms 窗口每次发版必误报，改 60s 宽松窗。
+const PROBE_TTL = String(30 * 24 * 60 * 60 * 1000);
+function probeLive(raw) {
+  let list = [];
+  try { list = JSON.parse(raw); } catch { die('pm2 jlist 不是 JSON：' + String(raw).slice(0, 200)); }
+  const live = list.find((a) => a?.name === APP_9826);
+  if (!live) die('pm2 中找不到 ' + APP_9826 + '，env 终检无法进行');
+  let bad = false;
+  const ttl = String(live.pm2_env?.env?.PLITE_SESSION_TTL_MS ?? '');
+  const okTtl = ttl === PROBE_TTL;
+  if (!okTtl) bad = true;
+  log((okTtl ? '✓ ' : '✗ ') + 'PLITE_SESSION_TTL_MS = ' + ttl + (okTtl ? '' : '  期望 ' + PROBE_TTL));
+  const uptime = Number(live.pm2_env?.pm_uptime ?? 0);
+  let stampMs = 0;
+  try { stampMs = Date.parse(JSON.parse(readFileSync(STAMP_FILE, 'utf8')).time ?? ''); } catch { /* 缺失跳过 */ }
+  const okFresh = !stampMs || !uptime || uptime > stampMs - 60_000;
+  if (!okFresh) bad = true;
+  log((okFresh ? '✓ ' : '✗ ') + '9826 进程启动时间未早于版本戳 60s 以上'
+    + (stampMs && uptime ? '（差 ' + Math.round((stampMs - uptime) / 1000) + 's）' : '（数据缺失，跳过）'));
+  const pluginJs = join(DEST, 'public/plugins/phone-agent/plugin.js');
+  if (existsSync(pluginJs)) {
+    const mt = statSync(pluginJs).mtimeMs;
+    const okJs = !uptime || mt <= uptime + 5000;
+    if (!okJs) bad = true;
+    log((okJs ? '✓ ' : '✗ ') + '产物 plugin.js 不新于进程启动时间');
+  } else {
+    log('! plugin.js 不存在，跳过产物新鲜度检查');
+  }
+  return bad;
+}
 
 const run = (cmd, cwd, { capture = false, allowFail = false } = {}) => {
   const r = spawnSync(cmd, {
@@ -102,7 +135,10 @@ if (DRY) {
   log('9826 版本戳 : ' + (existsSync(STAMP_FILE)
     ? JSON.parse(readFileSync(STAMP_FILE, 'utf8')).sha.slice(0, 7)
     : '(无)'));
-  log('9825 进程   : ' + (run('npx pm2 jlist', SRC, { capture: true, allowFail: true }).includes(APP_9825) ? '仍在 pm2（应已下线！）' : '(已下线 ✓)'));
+  const pm2ListRaw = run('npx pm2 jlist', SRC, { capture: true, allowFail: true });
+  log('9825 进程   : ' + (pm2ListRaw.includes(APP_9825) ? '仍在 pm2（应已下线！）' : '(已下线 ✓)'));
+  log('── env / 产物探测（dry 只报告不拦截）──');
+  if (probeLive(pm2ListRaw)) log('! env/产物终检有 ✗ 项，发版后需处理');
   log('dry 检查通过，去掉 --dry 执行实际发版');
   process.exit(0);
 }
@@ -191,6 +227,11 @@ if (failed) die('一致性检查失败：9826 没发到 HEAD 同一 commit。处
 const pm2Raw = run('npx pm2 jlist', SRC, { capture: true, allowFail: true });
 if (pm2Raw.includes(APP_9825)) {
   die('检测到 ' + APP_9825 + ' 仍在 pm2——9825 已于 2026-11-30 下线且永不发布。请先 pm2 delete ' + APP_9825 + ' && pm2 save，再重跑发版。');
+}
+// ---------- 3.5 env / 产物终检（2026-12-06 新增）----------
+log('步骤 3.5/4：env 实际值 + 产物新鲜度终检');
+if (probeLive(pm2Raw)) {
+  die('env / 产物终检失败。保留断点状态：修复后重跑 npm run release，已完成的 push/deploy 会跳过。');
 }
 clearState(); // 全部就位：清除断点续跑状态（下次发版从零开始）
 

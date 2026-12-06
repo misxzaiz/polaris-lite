@@ -3,52 +3,291 @@ package com.polarislite.app;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
+import android.content.Intent;
+import android.net.ConnectivityManager;
+import android.net.NetworkCapabilities;
+import android.os.BatteryManager;
+import android.os.Build;
+import android.os.PowerManager;
+import android.os.VibrationEffect;
+import android.os.Vibrator;
+import android.os.VibratorManager;
+import android.util.DisplayMetrics;
 import android.webkit.JavascriptInterface;
+import android.webkit.WebView;
+import android.widget.Toast;
+
+import org.json.JSONObject;
 
 import java.security.SecureRandom;
+import java.util.HashMap;
+import java.util.Map;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
 
 /**
  * 原生能力桥（经 WebView.addJavascriptInterface 暴露为 window.PolarisNative）。
  *
- * 为什么需要（2026-12-06 实测）：安卓 WebView 对 navigator.clipboard.readText() 没有
- * 「clipboard-read」授权界面，Capacitor 的 WebChromeClient 也没有任何剪贴板授权路径，
- * 所以网页端恒为 "Read permission denied"；而且 AI 是远程下发指令，页面上没有用户手势。
- * 网页 API 无解，只能由原生 ClipboardManager 代读（应用在前台且有窗口焦点时系统允许）。
+ * 2026-12-06（0.3.x）：剪贴板代读/代写起步——安卓 WebView 对 navigator.clipboard
+ * 无授权界面、AI 远程下发无用户手势，网页 API 无解，只能原生 ClipboardManager 代办。
  *
- * 安全模型——桥对象对 WebView 内**所有 frame** 可见（包括页面里被嵌进来的跨源 iframe），
- * 所以不能「挂上去就人人可读」，这里两道闸：
- * 1) 主框架专属令牌：每次主文档开始加载时重新生成，仅在 onPageFinished 时用
- *    evaluateJavascript 注入**主框架**（它只跑主框架，子框架拿不到）。调用必须带上令牌。
- *    换页即换令牌，旧页/旧 iframe 手里的令牌立刻作废。
- * 2) 页面源白名单：主文档地址必须是当前电脑源（反代的 http://127.0.0.1:port/ 或直连源），
- *    引导页（https://localhost）与其他源一律拒绝。
+ * 2026-12-06（0.4.0 方案 A「能力包」）：升级为 dispatch 统一入口架构——
+ * JS 发 {method, args}，桥声明式转发给内部 handler 表。此后新增能力 = 壳内加一个
+ * handler（JS 侧零改动），插件侧热更即可用；APK 只在能力包整体扩容时才重打。
+ * 旧的 readClipboard/writeClipboard 签名保留（已装机版本在用），内部转 dispatch。
  *
- * 返回值约定：null = 未授权给本页 / 暂不可用（网页端据此退回网页 API 并给出原因）；
- * "" = 剪贴板确实为空。
+ * 安全模型（沿用，所有能力共享）——桥对象对 WebView 内**所有 frame** 可见：
+ * 1) 主框架专属令牌：每次主文档开始加载重新生成，仅 onPageFinished 时
+ *    evaluateJavascript 注入主框架。调用必须带令牌，换页即作废。
+ * 2) 页面源白名单：主文档地址必须是当前电脑源，其他源一律拒绝。
+ *
+ * 返回值约定（dispatch）：统一 JSON 字符串
+ *   {"ok":true,"data":...} / {"ok":false,"code":"...","error":"..."}
+ *   code ∈ no-token | not-allowed | bad-args | no-permission | api-error | unsupported
+ * 旧签名约定：null = 未授权/不可用（网页端退回网页 API 并给出原因）。
  */
 public class PolarisNative {
 
     public static final String JS_NAME = "PolarisNative";
     /** 令牌在页面里的全局变量名 */
     public static final String TOKEN_JS = "__pliteNativeToken";
-    /** 读剪贴板切回主线程的最长等待 */
-    private static final long READ_TIMEOUT_SECONDS = 2;
+    /** 统一切主线程执行的最长等待 */
+    private static final long MAIN_TIMEOUT_SECONDS = 2;
 
     private final MainActivity activity;
     /** 主框架专属令牌：每次主文档开始加载时重新生成 */
     private volatile String token = newToken();
     /** 主文档地址（仅主框架回调更新），用于页面源白名单 */
     private volatile String topUrl = "";
+    /** 能力 handler 表（method → 声明式转发），dispatch 按此路由 */
+    private final Map<String, Handler> handlers = new HashMap<>();
+
+    /** 能力处理器：入参 args JSON，出参结果 JSON；可抛异常（dispatch 统一捕获） */
+    private interface Handler {
+        JSONObject apply(JSONObject args) throws Exception;
+    }
 
     PolarisNative(MainActivity activity) {
         this.activity = activity;
+        registerHandlers();
     }
 
     private static String newToken() {
         return Long.toHexString(new SecureRandom().nextLong()) + Long.toHexString(System.nanoTime());
     }
+
+    // ------------------------------------------------------------------
+    // dispatch 统一入口（0.4.0+）
+    // ------------------------------------------------------------------
+
+    /**
+     * 能力统一入口。@JavascriptInterface 方法在 WebView 后台线程被调用。
+     * argsJson 可为 null / "{}"。返回统一 JSON 结果串。
+     */
+    @JavascriptInterface
+    public String dispatch(String providedToken, String method, String argsJson) {
+        if (providedToken == null || token.isEmpty() || !providedToken.equals(token)) {
+            return errS("no-token", "未授权给本页（令牌缺失或已过期）");
+        }
+        if (!pageAllowed()) return errS("not-allowed", "页面源不在白名单");
+        if (method == null) return errS("bad-args", "method required");
+        Handler h = handlers.get(method);
+        if (h == null) return errS("unsupported", "此版本壳不支持能力：" + method);
+        JSONObject args;
+        try {
+            args = argsJson == null || argsJson.isEmpty() ? new JSONObject() : new JSONObject(argsJson);
+        } catch (Exception e) {
+            return errS("bad-args", "argsJson 不是合法 JSON");
+        }
+        try {
+            JSONObject r = h.apply(args);
+            return r == null ? errS("api-error", "能力执行返回空") : r.toString();
+        } catch (SecurityException e) {
+            return errS("no-permission", e.getMessage());
+        } catch (Exception e) {
+            return errS("api-error", e == null ? "null" : e.toString());
+        }
+    }
+
+    /** err 的字符串版（dispatch 用） */
+    private static String errS(String code, String message) {
+        return err(code, message).toString();
+    }
+
+    // ------------------------------------------------------------------
+    // 能力包 handler（首批 6 项轻能力 + 剪贴板 2 项）
+    // ------------------------------------------------------------------
+
+    private void registerHandlers() {
+        // 剪贴板读/写（0.3.3/0.3.5 已有能力的 dispatch 化）
+        handlers.put("clipboard.read", args -> runOnMain(() -> {
+            try {
+                return okData(new JSONObject().put("text", readClipboardOnMain()));
+            } catch (Exception ex) {
+                return err("api-error", "读剪贴板失败:" + ex);
+            }
+        }));
+        handlers.put("clipboard.write", args -> {
+            String text = args.optString("text", "");
+            if (text.isEmpty()) return err("bad-args", "text required");
+            return runOnMain(() -> {
+                JSONObject r = writeClipboardOnMain(text);
+                return r == null ? err("api-error", "剪贴板写入失败") : ok("written");
+            });
+        });
+        // 震动。API 31+ VibratorManager / 旧机退回 Vibrator；无 args 时默认 200ms。
+        handlers.put("vibrate", args -> {
+            long ms = Math.max(0, Math.min(5_000, args.optLong("ms", 200)));
+            return runOnMain(() -> {
+                Vibrator v = getVibrator();
+                if (v == null || !v.hasVibrator()) return err("unsupported", "设备无震动器");
+                v.vibrate(VibrationEffect.createOneShot(ms, VibrationEffect.DEFAULT_AMPLITUDE));
+                return ok("vibrated");
+            });
+        });
+        // 电池：level(0-100) / charging / 温度等
+        handlers.put("battery", args -> {
+            android.os.BatteryManager bm =
+                (android.os.BatteryManager) activity.getSystemService(Context.BATTERY_SERVICE);
+            if (bm == null) return err("unsupported", "无 BatteryManager");
+            int level = bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY);
+            int charging = bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_STATUS);
+            JSONObject data = new JSONObject();
+            data.put("level", level); // 0-100，异常时为 Integer.MIN_VALUE
+            data.put("charging", charging == BatteryManager.BATTERY_STATUS_CHARGING
+                || charging == BatteryManager.BATTERY_STATUS_FULL);
+            return okData(data);
+        });
+        // 网络状态：类型 / 是否计量 / 在线
+        handlers.put("network", args -> {
+            ConnectivityManager cm =
+                (ConnectivityManager) activity.getSystemService(Context.CONNECTIVITY_SERVICE);
+            if (cm == null) return err("unsupported", "无 ConnectivityManager");
+            NetworkCapabilities nc = cm.getNetworkCapabilities(cm.getActiveNetwork());
+            JSONObject data = new JSONObject();
+            boolean online = nc != null && nc.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED);
+            data.put("online", online);
+            if (nc != null) {
+                String type = nc.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ? "wifi"
+                    : nc.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) ? "cellular"
+                    : nc.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) ? "ethernet" : "other";
+                data.put("type", type);
+                data.put("metered", !nc.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED));
+            }
+            return okData(data);
+        });
+        // 屏幕状态：亮/灭
+        handlers.put("screen.state", args -> {
+            PowerManager pm = (PowerManager) activity.getSystemService(Context.POWER_SERVICE);
+            if (pm == null) return err("unsupported", "无 PowerManager");
+            JSONObject data = new JSONObject();
+            data.put("interactive", pm.isInteractive());
+            return okData(data);
+        });
+        // 设备信息
+        handlers.put("device.info", args -> {
+            JSONObject data = new JSONObject();
+            data.put("model", Build.MODEL);
+            data.put("brand", Build.BRAND);
+            data.put("androidVersion", Build.VERSION.RELEASE);
+            data.put("sdkInt", Build.VERSION.SDK_INT);
+            DisplayMetrics dm = new DisplayMetrics();
+            WebView wv = activity.getBridge() != null ? activity.getBridge().getWebView() : null;
+            if (wv != null) {
+                wv.getDisplay().getRealMetrics(dm);
+                data.put("screenWidthPx", dm.widthPixels);
+                data.put("screenHeightPx", dm.heightPixels);
+                data.put("density", dm.densityDpi / 160f);
+            }
+            return okData(data);
+        });
+        // Toast（屏幕轻提示）
+        handlers.put("toast", args -> {
+            String text = args.optString("text", "");
+            if (text.isEmpty()) return err("bad-args", "text required");
+            return runOnMain(() -> {
+                Toast.makeText(activity, text, Toast.LENGTH_SHORT).show();
+                return ok("toasted");
+            });
+        });
+        // 打开外链/拨号/地图（scheme 白名单防 Intent 注入）
+        handlers.put("openUrl", args -> {
+            String url = args.optString("url", "");
+            if (url.isEmpty()) return err("bad-args", "url required");
+            String scheme = url.contains(":") ? url.substring(0, url.indexOf(':')).toLowerCase() : "";
+            if (!scheme.equals("http") && !scheme.equals("https") && !scheme.equals("tel")
+                && !scheme.equals("geo") && !scheme.equals("mailto")) {
+                return err("bad-args", "不允许的 scheme：" + scheme);
+            }
+            return runOnMain(() -> {
+                try {
+                    activity.startActivity(new Intent(Intent.ACTION_VIEW, android.net.Uri.parse(url)));
+                    return ok("opened");
+                } catch (SecurityException e) {
+                    return err("no-permission", "系统拒绝打开：" + e.getMessage());
+                }
+            });
+        });
+    }
+
+    private Vibrator getVibrator() {
+        if (Build.VERSION.SDK_INT >= 31) {
+            VibratorManager vm = (VibratorManager) activity.getSystemService(Context.VIBRATOR_MANAGER_SERVICE);
+            return vm == null ? null : vm.getDefaultVibrator();
+        }
+        return (Vibrator) activity.getSystemService(Context.VIBRATOR_SERVICE);
+    }
+
+    /** 在主线程执行并限时等待，超时/异常返回 api-error（绝不抛到 JS 侧） */
+    private JSONObject runOnMain(NativeJob fn) {
+        final FutureTask<JSONObject> task = new FutureTask<>(() -> fn.run());
+        activity.runOnUiThread(task);
+        try {
+            return task.get(MAIN_TIMEOUT_SECONDS, TimeUnit.SECONDS);
+        } catch (Exception e) {
+            return err("api-error", "主线程执行超时/异常：" + e);
+        }
+    }
+
+    /** 主线程执行的零参任务（方法引用用） */
+    private interface NativeJob {
+        JSONObject run();
+    }
+
+    // ------------------------------------------------------------------
+    // 旧签名（兼容已装机版本，内部转 dispatch 语义）
+    // ------------------------------------------------------------------
+
+    /** 读系统剪贴板文本（旧签名）。null = 未授权/不可用；"" = 空剪贴板。 */
+    @JavascriptInterface
+    public String readClipboard(String providedToken) {
+        if (providedToken == null || token.isEmpty() || !providedToken.equals(token)) return null;
+        if (!pageAllowed()) return null;
+        return runOnMainPlain(this::readClipboardOnMain);
+    }
+
+    /** 写系统剪贴板文本（旧签名）。"ok" / null。 */
+    @JavascriptInterface
+    public String writeClipboard(String providedToken, String text) {
+        if (providedToken == null || token.isEmpty() || !providedToken.equals(token)) return null;
+        if (!pageAllowed() || text == null) return null;
+        return runOnMainPlain(() -> writeClipboardOnMain(text) != null ? "ok" : null);
+    }
+
+    /** 旧签名的切主线程限时等待（字符串语义：null=不可用） */
+    private String runOnMainPlain(java.util.function.Supplier<String> fn) {
+        final FutureTask<String> task = new FutureTask<>(fn::get);
+        activity.runOnUiThread(task);
+        try {
+            return task.get(MAIN_TIMEOUT_SECONDS, TimeUnit.SECONDS);
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // 页面安全闸与底层实现
+    // ------------------------------------------------------------------
 
     /** 主文档开始加载：换令牌（旧页手里的令牌作废） */
     void onPageStarted(String url) {
@@ -62,57 +301,9 @@ public class PolarisNative {
         view.evaluateJavascript("window." + TOKEN_JS + "=" + quote(token) + ";", null);
     }
 
-    /** 读系统剪贴板文本。@JavascriptInterface 方法在 WebView 的后台线程被调用。 */
-    @JavascriptInterface
-    public String readClipboard(String providedToken) {
-        // 令牌用 equals 之前先判空与长度，避免把「令牌尚未生成」误当成匹配
-        if (providedToken == null || token.isEmpty() || !providedToken.equals(token)) return null;
-        if (!pageAllowed()) return null;
-        // ClipboardManager 的读取要求调用方是「有窗口焦点的应用」；统一切回主线程读，
-        // 后台线程限时等待，拿不到就按不可用处理（绝不抛到 JS 侧）。
-        final FutureTask<String> task = new FutureTask<>(this::readClipboardOnMain);
-        activity.runOnUiThread(task);
-        try {
-            return task.get(READ_TIMEOUT_SECONDS, TimeUnit.SECONDS);
-        } catch (Exception e) {
-            return null;
-        }
-    }
-
     private boolean pageAllowed() {
         String base = activity.pageOrigin();
         return base != null && !topUrl.isEmpty() && topUrl.startsWith(base);
-    }
-
-    /**
-     * 写系统剪贴板文本（与 readClipboard 同款两道闸）。
-     * 背景（2026-12-06 实测）：Android 15/16 收紧后，无用户手势的
-     * document.execCommand("copy") 也被系统拒绝——AI 远程下发的写指令
-     * 在网页侧无解，只能原生 ClipboardManager 代写。
-     * 返回 "ok" / null（null = 未授权或失败，网页端退回 copyText 兜底）。
-     */
-    @JavascriptInterface
-    public String writeClipboard(String providedToken, String text) {
-        if (providedToken == null || token.isEmpty() || !providedToken.equals(token)) return null;
-        if (!pageAllowed() || text == null) return null;
-        final String payload = text;
-        final FutureTask<Boolean> task = new FutureTask<>(() -> {
-            try {
-                ClipboardManager cm =
-                    (ClipboardManager) activity.getSystemService(Context.CLIPBOARD_SERVICE);
-                if (cm == null) return false;
-                cm.setPrimaryClip(ClipData.newPlainText("polaris", payload));
-                return true;
-            } catch (Exception e) {
-                return false;
-            }
-        });
-        activity.runOnUiThread(task);
-        try {
-            return Boolean.TRUE.equals(task.get(READ_TIMEOUT_SECONDS, TimeUnit.SECONDS)) ? "ok" : null;
-        } catch (Exception e) {
-            return null;
-        }
     }
 
     private String readClipboardOnMain() {
@@ -123,6 +314,41 @@ public class PolarisNative {
         CharSequence text = item.getText();
         if (text == null) text = item.coerceToText(activity);
         return text == null ? "" : text.toString();
+    }
+
+    /** 写剪贴板（主线程）。返回 ok-JSON 或 null（失败）——旧签名包装层负责转 "ok"/null */
+    private JSONObject writeClipboardOnMain(String text) {
+        try {
+            ClipboardManager cm = (ClipboardManager) activity.getSystemService(Context.CLIPBOARD_SERVICE);
+            if (cm == null) return null;
+            cm.setPrimaryClip(ClipData.newPlainText("polaris", text));
+            return ok("written");
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // JSON 辅助
+    // ------------------------------------------------------------------
+
+    private static JSONObject ok(String data) { return result(true, data, null, null, null); }
+
+    private static JSONObject okData(JSONObject data) { return result(true, data, null, null, null); }
+
+    static JSONObject err(String code, String message) {
+        return result(false, null, code, message, null);
+    }
+
+    private static JSONObject result(boolean ok, Object data, String code, String message, Object unused) {
+        JSONObject r = new JSONObject();
+        try {
+            r.put("ok", ok);
+            if (data != null) r.put("data", data);
+            if (code != null) r.put("code", code);
+            if (message != null) r.put("error", message);
+        } catch (Exception ignored) { /* JSONObject 内部不应抛 */ }
+        return r;
     }
 
     /** JS 字符串字面量转义（令牌是十六进制串，这里只是防御性处理） */
