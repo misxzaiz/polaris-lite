@@ -110,6 +110,9 @@ export const PLUGIN_LIST = [
   // chat-commands = 对话命令系统（'/' 命令浮窗：技能/MCP/面板/会话/文件/提示词自动识别
   // + 快捷片段表单补全 + 插件自定义命令 + /goal 命令族；panel order 37「命令」）
   { id: 'chat-commands', config: 'chat-commands/vite.config.ts', dist: 'chat-commands/dist', order: 51 },
+  // session-fab = 对话目录悬浮球（可拖动贴边、静置半隐藏、点击展开目录卡；
+  // overlay-global 容器贡献，纯前端，会话列表走 /api/chat/sessions 轮询）
+  { id: 'session-fab', config: 'session-fab/vite.config.ts', dist: 'session-fab/dist', order: 54 },
 ].sort((a, b) => a.order - b.order);
 
 /** 是否启用（缺省 true）——server-registry 用它过滤 server 半边 */

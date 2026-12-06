@@ -541,6 +541,11 @@
       "capabilities": [],
       "provides": [],
       "events": []
+    },
+    "session-fab": {
+      "capabilities": [],
+      "provides": [],
+      "events": []
     }
   }
 }
