@@ -240,6 +240,18 @@
         "auth-changed"
       ]
     },
+    "phone-track": {
+      "capabilities": [
+        "cap.kv"
+      ],
+      "provides": [
+        "cap.tool.track"
+      ],
+      "events": [
+        "tool-registered",
+        "track-changed"
+      ]
+    },
     "standalone-mode": {
       "capabilities": [
         "cap.meta"
