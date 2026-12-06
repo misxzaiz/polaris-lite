@@ -31,6 +31,7 @@ function makeHarness({ loggedOut = false } = {}) {
     dataDir,
     registry,
     getSession: () => (loggedOut ? null : { user: 'tester' }),
+    verifyTempToken: (t) => t === 'good-system-token',
   });
   const server = createServer((req, res) => {
     handler(req, res).catch(() => {
@@ -41,12 +42,12 @@ function makeHarness({ loggedOut = false } = {}) {
   return { server, dataDir };
 }
 
-function req(server, method, path, body) {
+function req(server, method, path, body, headers = {}) {
   return new Promise((resolveReq, rejectReq) => {
     const addr = server.address();
     const data = body === undefined ? null : JSON.stringify(body);
     const r = httpRequest(
-      { host: '127.0.0.1', port: addr.port, method, path, headers: data ? { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(data) } : {} },
+      { host: '127.0.0.1', port: addr.port, method, path, headers: { ...headers, ...(data ? { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(data) } : {}) } },
       (res) => {
         let buf = '';
         res.on('data', (c) => { buf += c; });
@@ -154,6 +155,17 @@ test('panel-session: 非法 kind 400 / 未知会话 404 / 乐观锁 409 / 未登
   try {
     const un = await req(h2.server, 'GET', '/api/panel-session/list');
     assert.equal(un.status, 401);
+
+    // 服务端编排 loopback（系统 Bearer）也能通过门禁（agent-runner 调用通道）
+    const sys = await req(h2.server, 'POST', '/api/panel-session/create', { kind: 'paint-board' }, { Authorization: 'Bearer good-system-token' });
+    assert.equal(sys.status, 200);
+    assert.ok(sys.json.session.sessionId);
+    const sysGet = await req(h2.server, 'GET', `/api/panel-session/get?sessionId=${sys.json.session.sessionId}`, undefined, { Authorization: 'Bearer good-system-token' });
+    assert.equal(sysGet.status, 200);
+
+    // 错误 Bearer 仍拒
+    const badTok = await req(h2.server, 'GET', '/api/panel-session/list', undefined, { Authorization: 'Bearer nope' });
+    assert.equal(badTok.status, 401);
   } finally {
     h2.server.close();
     cleanupDir(h2.dataDir);

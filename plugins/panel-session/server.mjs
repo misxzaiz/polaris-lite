@@ -54,6 +54,9 @@ export function createServerPart(options = {}) {
   }
 
   const getSession = options.getSession;
+  // 本地回环 Bearer（auth-session 临时凭证）：agent-runner 服务端编排 loopback 调用
+  // 走系统 token（与 html-preview 同一纪律）。会话 cookie 或有效 Bearer 二选一放行。
+  const verifyTempToken = options.verifyTempToken;
   // kv-store service 是**同步**接口（kv.get/kv.set 直连 sqlite，见 kv-store/server.mjs createKvAccess）；
   // 与 long-memory 等消费方一致，直接取 service 同步调用，不走 HTTP。
   const kv = options.registry?.getService?.('kv-store') ?? null;
@@ -91,9 +94,11 @@ export function createServerPart(options = {}) {
   }
 
   async function handle(req, res, url) {
-    // 会话 cookie 硬门禁（对齐 kv-store / html-preview）
+    // 会话 cookie 或本地回环 Bearer（agent-runner 系统凭证）二选一（对齐 html-preview）
+    const authHeader = String(req.headers?.authorization ?? '');
+    const bearerValid = !!(authHeader.startsWith('Bearer ') && verifyTempToken?.(authHeader.slice(7)));
     const session = getSession?.(req);
-    if (!session) {
+    if (!session && !bearerValid) {
       res.statusCode = 401;
       res.setHeader('Content-Type', 'application/json; charset=utf-8');
       res.end(JSON.stringify({ ok: false, error: 'unauthorized' }));
