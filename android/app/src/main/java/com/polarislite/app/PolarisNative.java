@@ -84,6 +84,37 @@ public class PolarisNative {
         return base != null && !topUrl.isEmpty() && topUrl.startsWith(base);
     }
 
+    /**
+     * 写系统剪贴板文本（与 readClipboard 同款两道闸）。
+     * 背景（2026-12-06 实测）：Android 15/16 收紧后，无用户手势的
+     * document.execCommand("copy") 也被系统拒绝——AI 远程下发的写指令
+     * 在网页侧无解，只能原生 ClipboardManager 代写。
+     * 返回 "ok" / null（null = 未授权或失败，网页端退回 copyText 兜底）。
+     */
+    @JavascriptInterface
+    public String writeClipboard(String providedToken, String text) {
+        if (providedToken == null || token.isEmpty() || !providedToken.equals(token)) return null;
+        if (!pageAllowed() || text == null) return null;
+        final String payload = text;
+        final FutureTask<Boolean> task = new FutureTask<>(() -> {
+            try {
+                ClipboardManager cm =
+                    (ClipboardManager) activity.getSystemService(Context.CLIPBOARD_SERVICE);
+                if (cm == null) return false;
+                cm.setPrimaryClip(ClipData.newPlainText("polaris", payload));
+                return true;
+            } catch (Exception e) {
+                return false;
+            }
+        });
+        activity.runOnUiThread(task);
+        try {
+            return Boolean.TRUE.equals(task.get(READ_TIMEOUT_SECONDS, TimeUnit.SECONDS)) ? "ok" : null;
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
     private String readClipboardOnMain() {
         ClipboardManager cm = (ClipboardManager) activity.getSystemService(Context.CLIPBOARD_SERVICE);
         if (cm == null || !cm.hasPrimaryClip()) return "";

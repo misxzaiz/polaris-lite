@@ -46,11 +46,27 @@ function readClipboardNatively(): string | null {
   }
 }
 
+/** 经安卓壳原生桥写剪贴板（APK ≥ 0.3.5）。返回 false = 桥不可用/未授权/失败。 */
+function writeClipboardNatively(text: string): boolean {
+  try {
+    const g = globalThis as unknown as {
+      PolarisNative?: { writeClipboard?: (token: unknown, text: string) => string | null };
+      __pliteNativeToken?: string;
+    };
+    if (!g.PolarisNative || typeof g.PolarisNative.writeClipboard !== 'function') return false;
+    if (!g.__pliteNativeToken) return false;
+    return g.PolarisNative.writeClipboard(g.__pliteNativeToken, text) === 'ok';
+  } catch {
+    return false;
+  }
+}
+
 const EXECUTORS: Record<string, Executor> = {
   'clipboard.read': async () => {
     // 原生桥优先；拿不到（旧 APK / 浏览器 / 未授权）再退回网页 API
     const nativeText = readClipboardNatively();
     if (nativeText !== null) return { ok: true, data: nativeText };
+    // Web 剪贴板读取要求页面聚焦（iOS 还要点授权弹窗）——不满足时结构化降级
     // Web 剪贴板读取要求页面聚焦（iOS 还要点授权弹窗）——不满足时结构化降级
     if (!navigator.clipboard?.readText) {
       return { ok: false, error: '此浏览器不支持剪贴板读取（需要 HTTPS 或较新浏览器）' };
@@ -69,6 +85,10 @@ const EXECUTORS: Record<string, Executor> = {
   'clipboard.write': async (p) => {
     const text = String(p?.text ?? '');
     if (!text) return { ok: false, error: 'text required' };
+    // 原生桥优先（APK ≥ 0.3.5）：Android 15/16 无用户手势连 execCommand('copy')
+    // 都拒，网页侧无解，只能 ClipboardManager 代写；桥不可用再退回 copyText
+    const nativeOk = writeClipboardNatively(text);
+    if (nativeOk) return { ok: true, data: 'written' };
     // Android WebView/明文 http 源无异步 Clipboard API：execCommand 兜底
     if (await copyText(text)) return { ok: true, data: 'written' };
     return { ok: false, error: '剪贴板写入被拒绝' };
