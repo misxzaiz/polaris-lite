@@ -113,9 +113,10 @@ export function useSessionSwipe() {
       // 多窗口语义（2026-12-07）：滑切在「当前打开的窗口（openIds）」之间进行，
       // 而不是在全部历史会话之间切——与 Polaris 的「打开的会话窗口」概念一致。
       // openIds 为空时回退旧口径（全部会话列表）。
-      const lane = st.openIds.length >= 2 ? st.openIds : st.sessions.map((s) => s.id);
-      const laneIdx = lane.indexOf(st.activeId);
-      const idx = laneIdx >= 0 ? laneIdx : st.sessions.findIndex((s) => s.id === st.activeId);
+      const lane: string[] = st.openIds.length >= 2 ? st.openIds : st.sessions.map((s) => s.id);
+      const curId = st.activeId ?? '';
+      const laneIdx = lane.indexOf(curId);
+      const idx = laneIdx >= 0 ? laneIdx : st.sessions.findIndex((s) => s.id === curId);
       if (idx < 0 || lane.length < 2) {
         gesture.current = null;
         pending.current = IDLE;
