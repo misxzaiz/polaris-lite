@@ -48,8 +48,7 @@ export const PLUGIN_LIST = [
   // 应用更新（App 刷新引导）：版本检查 + 24h 惰性提示；server 半边提供版本端点
   { id: 'app-updater', config: 'app-updater/vite.config.ts', dist: 'app-updater/dist', order: 22 },
   { id: 'phone-agent', config: 'phone-agent/vite.config.ts', dist: 'phone-agent/dist', order: 25 },
-  // 足迹手账：时间地点记录 + Leaflet 地图（AI 工具 cap.tool.track + panel 槽）
-  { id: 'phone-track', config: 'phone-track/vite.config.ts', dist: 'phone-track/dist', order: 25 },
+
   { id: 'standalone-mode', config: 'standalone-mode/vite.config.ts', dist: 'standalone-mode/dist', order: 26 },
   // CodeBuddy CLI 引擎（服务端半边 spawn adapter.cjs → codebuddy CLI）。
   // 与 real-engine 并存：两者注册不同 namespaced cap，默认引擎由 manifest 声明。
@@ -69,16 +68,12 @@ export const PLUGIN_LIST = [
   { id: 'transcript-share', config: 'transcript-share/vite.config.ts', dist: 'transcript-share/dist', order: 33 },
   // shell-chrome = 多面板 tab 条 chrome 的插件化实现（containers 契约首个消费者）
   { id: 'shell-chrome', config: 'shell-chrome/vite.config.ts', dist: 'shell-chrome/dist', order: 34 },
-  // pet-buddy = 全局桌宠 MVP：见夏 sprite 挂 overlay-root，可拖拽/点击打招呼/窄屏悬浮球
-  { id: 'pet-buddy', config: 'pet-buddy/vite.config.ts', dist: 'pet-buddy/dist', order: 35 },
   // workspace-layout = 工作区布局树插件化（layout-root 容器）
   { id: 'workspace-layout', config: 'workspace-layout/vite.config.ts', dist: 'workspace-layout/dist', order: 35 },
   // personal-hub = 个人空间（自 Polaris PersonalHub 迁移）：Supabase 直连的导航/书签/待办
   { id: 'personal-hub', config: 'personal-hub/vite.config.ts', dist: 'personal-hub/dist', order: 36 },
   // voice-radio = AI 无限语音电台（cap.ai.chat 段循环 + MiMo TTS 服务端代理）
   { id: 'voice-radio', config: 'voice-radio/vite.config.ts', dist: 'voice-radio/dist', order: 37 },
-  // moss-live = 人生旁白（MOSS-Live-1.0 实时语音：三导演人格 + WS 代理）
-  { id: 'moss-live', config: 'moss-live/vite.config.ts', dist: 'moss-live/dist', order: 41 },
   // starter-suggestions = 新会话开场建议池（cap.kv 持久化 + cap.tool.suggestions 供 AI 增改）
   { id: 'starter-suggestions', config: 'starter-suggestions/vite.config.ts', dist: 'starter-suggestions/dist', order: 38 },
   // translate = 翻译（百度翻译 server 代理 + cap.tool.translate 供 AI 调用 + panel）

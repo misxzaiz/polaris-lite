@@ -142,13 +142,6 @@ export async function createProdServer({ dist = resolve(process.cwd(), 'dist'), 
   server.headersTimeout = 15_000;
   server.requestTimeout = 300_000;
   server.keepAliveTimeout = 30_000;
-
-  // moss-live 实时语音代理的 WS 升级挂载（connect 中间件模型覆盖不到 upgrade 事件；
-  // 插件导出 attach，宿主只做「有没有这个插件」的探测装配，不 import 领域实现）
-  try {
-    const { attachMossLiveUpgrade } = await import('../plugins/moss-live/server.mjs');
-    attachMossLiveUpgrade(server, { getSession: host.auth.getSession });
-  } catch { /* 插件禁用/模块缺失：WS 升级路径自然 404（无其他升级处理器） */ }
   return server;
 }
 

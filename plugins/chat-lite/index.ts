@@ -22,7 +22,6 @@ import { notifyRootsChanged } from './workspace-prefs';
 import { setRunnerGlobalConsumer, startRunnerRun, resolveRunnerApproval, interruptRunnerRun, restoreRunnerRuns, probeRunner, resumeRunnerRun, setRunnerRestoreHandler, findRunningRun } from './runnerBridge';
 import { createLiveTurn, attachRunnerLive } from './liveTurn';
 import { setRunnerAttach } from './liveOverlay';
-import { installPetBridge } from './petBridge';
 import { requestFollowup, initFollowup } from './followupSuggest';
 
 /** 队列里还有待发消息：连续对话中不出建议（sendNextPending 已派发下一条） */
@@ -166,8 +165,6 @@ export const chatLitePlugin: LitePlugin = {
   },
   setup(api) {
     hostApi = api;
-    // 桌宠对话桥：把本插件的完整对话引擎暴露给 pet-buddy（就地对话复用，零重造）。
-    installPetBridge({ send: sendToSession, visibleText: assistantVisibleText });
     bindEngineCatalog(api);
     // 会话跳转意图（notification-center 等派发）：切到指定会话。sessionId 无效时 no-op。
     window.addEventListener(CHANNEL_SESSION_INTENT, (ev) => {

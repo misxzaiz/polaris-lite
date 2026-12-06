@@ -240,18 +240,6 @@
         "auth-changed"
       ]
     },
-    "phone-track": {
-      "capabilities": [
-        "cap.kv"
-      ],
-      "provides": [
-        "cap.tool.track"
-      ],
-      "events": [
-        "tool-registered",
-        "track-changed"
-      ]
-    },
     "standalone-mode": {
       "capabilities": [
         "cap.meta"
@@ -537,23 +525,7 @@
         "user.prompt"
       ]
     },
-    "pet-buddy": {
-      "capabilities": [
-        "cap.kv",
-        "cap.model.admin"
-      ],
-      "provides": [],
-      "events": [
-        "user.prompt",
-        "cap.ai.chat:event"
-      ]
-    },
     "relay-devkit-lite": {
-      "capabilities": [],
-      "provides": [],
-      "events": []
-    },
-    "moss-live": {
       "capabilities": [],
       "provides": [],
       "events": []
