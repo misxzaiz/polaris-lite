@@ -78,7 +78,15 @@ const buildAndRestart = ({ needCi = false } = {}) => {
   console.log('[deploy-9826] npm run build:plugins + npm run build ...');
   run('npm run build:plugins', DEST);
   run('npm run build', DEST);
-  run('npx pm2 restart ' + APP, DEST);
+  // 2026-12-06 修：pm2 restart <名字> 不会重读 ecosystem 的 env（实测改了配置里的
+  // PLITE_SESSION_TTL_MS，进程仍是旧值）——这就是「提交了 30 天会话修复却从未生效」的根因。
+  // 用 startOrRestart <配置> --only <app>：pm2 7 的 restartProcessId 把配置 env 合并到
+  // 进程现有 env 上（保留已有变量，且不夹带调用方 shell 环境——实测调用方 LEAK=yes 未进进程），
+  // 与 --update-env 不同（后者会把 251 个 AI 会话变量/令牌写进线上进程）。
+  // 必须用本体(SRC)的配置：clone 那份的 __dirname 指向 clone → PLITE_DATA_DIR 会变成
+  // clone 下的空目录，线上数据看起来「全丢」。配置里的 cwd 仍是绝对路径 DEST，代码目录不变。
+  const ECO = join(SRC, 'ecosystem.config.cjs');
+  run('npx pm2 startOrRestart "' + ECO + '" --only ' + APP, DEST);
   run('npx pm2 save', DEST);
 };
 
