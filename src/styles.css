@@ -622,10 +622,14 @@ body.ws-dragging-tab { cursor: grabbing; }
   inset: 0;
   z-index: 60;
   pointer-events: none;
-  /* 空态放行点击；子元素 pointer-events 默认 auto 即可接管。
-     2026-12-06 删除原 `> * { pointer-events: auto }` 覆盖规则：它反噬子元素自我
-     声明的 none（nc-region 容器 none + toast auto 的正确模式被覆盖成全可点，
-     空容器变成隐形挡板挡住右上按钮）。子元素默认 auto，该规则本就冗余。 */
+  /* 空态放行点击；pe 是继承属性，portal 子元素若无自我声明会继承本容器的 none
+     （2026-12-06 实测回归：会话菜单 mask 未声明 pe，菜单弹得出点不动）。
+     故恢复子元素兜底 auto，但豁免 data-overlay-persist 常驻件——它们自带
+     「容器 none + 局部 auto」的自管理模式（nc-region），一刀切 auto 会把空容器
+     反噬成隐形挡板（2026-12-06 已修，勿再整段删除本规则）。 */
+}
+.slot-overlay-root > :not([data-overlay-persist]) {
+  pointer-events: auto;
 }
 
 /* ===== overlay-global 容器宿主锚点 + 窄屏抽屉让位（2026-12-06） =====

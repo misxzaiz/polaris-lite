@@ -64,14 +64,25 @@ function dismissToast(id: string, collapseReset = true): void {
   const el = document.querySelector(`[data-toast-id="${id}"]`);
   if (el) {
     el.classList.add('leaving');
-    window.setTimeout(() => {
+    // 2026-12-06：双通道清理——timeout 为主，visibilitychange 兜底。
+    // WebView 切后台时 setTimeout 会被挂起，导致 leaving 卡片（已禁点但占位）
+    // 残留至回前台；回到前台立即补扫，超龄卡片立即出列。
+    const deadline = Date.now() + 200;
+    const sweep = (): void => {
+      if (!toasts.some((t) => t.id === id)) return;
       toasts = toasts.filter((t) => t.id !== id);
       if (collapseReset && toasts.length < MAX_VISIBLE && hiddenCount > 0) {
         const back = Math.min(hiddenCount, MAX_VISIBLE - toasts.length);
         hiddenCount -= back;
       }
       notifyToasts();
-    }, 200);
+    };
+    window.setTimeout(sweep, 200);
+    document.addEventListener('visibilitychange', function onVis(): void {
+      if (document.visibilityState !== 'visible') return;
+      document.removeEventListener('visibilitychange', onVis);
+      if (Date.now() >= deadline) sweep();
+    });
     return;
   }
   toasts = toasts.filter((t) => t.id !== id);

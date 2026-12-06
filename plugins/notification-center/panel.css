@@ -151,7 +151,11 @@
   box-shadow: 0 8px 24px rgba(var(--border-rgb), 0.14), 0 2px 6px rgba(var(--border-rgb), 0.06);
   animation: nc-toast-in 0.28s cubic-bezier(0.2, 0.9, 0.3, 1.15) both;
 }
-.nc-toast.leaving { animation: nc-toast-out 0.2s ease-in both; }
+.nc-toast.leaving { animation: nc-toast-out 0.2s ease-in both; pointer-events: none; }
+/* 2026-12-06：退场中的 toast 不再拦截点击——leaving 只是视觉退场动画，
+   此前 pe:auto 的透明卡片在动画中断/定时器挂起（WebView 后台）时会永久残留挡住
+   面板右上按钮。退场即禁点，与动画是否跑完解耦。 */
+.nc-toast.leaving :is(.ncp-ico, .ncp-t, .ncp-d, .nc-close, .nc-life) { pointer-events: none; }
 @keyframes nc-toast-in { from { opacity: 0; transform: translateY(-8px) scale(0.98); } to { opacity: 1; transform: none; } }
 @keyframes nc-toast-out { to { opacity: 0; transform: translateY(-6px) scale(0.98); } }
 .nc-toast .ncp-ico { margin-top: 0; }
