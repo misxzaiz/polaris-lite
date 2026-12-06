@@ -264,6 +264,10 @@
 .fb3-err { color: var(--plite-danger); font-size: 12px; padding: 6px 10px; word-break: break-all; }
 
 .fb3-content { flex: 1; min-height: 0; overflow: auto; display: flex; flex-direction: column; }
+/* 渲染预览容器：撑满内容区（否则 iframe/md 高度塌陷成一条） */
+.fb3-render { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.fb3-render > .fb3-frame { flex: 1; min-height: 0; }
+.fb3-render > .fb3-md { flex: 1 0 auto; min-height: 0; }
 .fb3-src {
   margin: 0; padding: 12px; white-space: pre-wrap; word-break: break-all;
   font-family: 'JetBrains Mono', Consolas, monospace; font-size: 12px; line-height: 1.6;
