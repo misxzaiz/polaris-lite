@@ -346,6 +346,16 @@ public class PolarisNative {
         // ---- 原生定位（0.4.3）：不依赖 WebView 授权链，详见 getLocationNative ----
         handlers.put("location", args -> getLocationNative());
 
+        // ---- 无障碍读屏（0.4.4 一期）：读任意应用界面元素树，首验=时钟闹钟列表 ----
+        handlers.put("screen.read", args -> {
+            PolarisAccessService svc = PolarisAccessService.getInstance();
+            if (svc == null) {
+                return err("no-service", "无障碍读屏服务未开启（请到系统设置-无障碍打开 Polaris Lite 的服务）");
+            }
+            int maxNodes = args.optInt("maxNodes", 1200);
+            return svc.dumpScreen(maxNodes);
+        });
+
         // ---- 闹钟语义封装（不依赖白名单下发，直连 AlarmClock intents） ----
         handlers.put("setAlarm", args -> {
             int hour = args.optInt("hour", -1);
@@ -416,14 +426,15 @@ public class PolarisNative {
         return fine == PackageManager.PERMISSION_GRANTED || coarse == PackageManager.PERMISSION_GRANTED;
     }
 
-    /** 原生读位置：优先最后已知（秒回），否则现取一次（GPS+网络双通道，限时） */
+    /** 原生读位置：缓存仅在 90s 内新鲜时直用（2026-12-06 修复：旧版无脑用最后已知位置，
+     *  实测两次调用相隔 10 分钟仍返回同一旧点、时间戳不更新——人在移动时误差数公里）。
+     *  缓存过期/缺失 → 现取一次（GPS+网络双通道，限时 10s），仍失败才回退最新缓存。 */
     JSONObject getLocationNative() {
         if (!hasLocationPermission()) {
             return err("no-permission", "无定位权限（请在系统设置允许位置权限）");
         }
         LocationManager lm = (LocationManager) activity.getSystemService(Context.LOCATION_SERVICE);
         if (lm == null) return err("unsupported", "无 LocationManager");
-        // ① 最后已知位置（可能来自其他 App 的定位缓存，秒回、省电）
         Location best = null;
         for (String provider : new String[]{LocationManager.GPS_PROVIDER, LocationManager.NETWORK_PROVIDER, LocationManager.PASSIVE_PROVIDER}) {
             try {
@@ -431,9 +442,12 @@ public class PolarisNative {
                 if (l != null && (best == null || l.getTime() > best.getTime())) best = l;
             } catch (SecurityException ignored) { /* 权限被单独收回，继续试其他 provider */ }
         }
-        if (best == null) {
-            // ② 无缓存：现取一次，GPS 与网络双 provider 取先到/更新者，限时 10s
-            best = requestFreshLocation(lm, 10_000);
+        long now = System.currentTimeMillis();
+        boolean cacheFresh = best != null && now - best.getTime() < 90_000;
+        if (!cacheFresh) {
+            // ① 缓存缺失或超过 90s：现取一次，GPS 与网络双 provider 取先到/更新者，限时 10s
+            Location fresh = requestFreshLocation(lm, 10_000);
+            if (fresh != null) best = fresh;
         }
         if (best == null) return err("api-error", "暂无定位数据（GPS 信号弱，可稍后重试或到开阔处）");
         JSONObject data = new JSONObject();

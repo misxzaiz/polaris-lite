@@ -187,6 +187,30 @@ const EXECUTORS: Record<string, Executor> = {
       meta: { url: window.location.href },
     };
   },
+  // ---- 无障碍读屏（0.4.4 一期 MVP）：读任意应用的界面元素树 ----
+  // 原理：壳里 PolarisAccessService（系统级无障碍服务）缓存当前活动窗口元素树，
+  // AI 调本动作 → dispatch 到原生 → 服务遍历输出 JSON（文本/按钮/ID/坐标）。
+  // 前提：用户已在系统设置-无障碍打开 Polaris Lite 服务（一次授权长期有效）。
+  // 未开授权时返回明确提示（no-service），让 AI 引导用户去开。
+  'screen.read': async (p) => {
+    const maxNodes = Number(p?.maxNodes) > 0 ? Math.min(Number(p.maxNodes), 4000) : 1200;
+    const r = nativeDispatch('screen.read', { maxNodes });
+    if (r?.ok) {
+      const d = r.data ?? {};
+      return {
+        ok: true,
+        data: d,
+        via: 'native',
+        meta: { url: window.location.href },
+      };
+    }
+    return {
+      ok: false,
+      error: r
+        ? `读屏失败：${r.error ?? r.code}`
+        : '此环境不支持无障碍读屏（需 APK ≥ 0.4.4 且在手机设置-无障碍里打开 Polaris Lite 服务）',
+    };
+  },
   // ---- 能力包（0.4.0 方案 A）：dispatch 桥优先，旧壳/浏览器走网页兜底 ----
   'device.info': async () => {
     const r = nativeDispatch('device.info');
@@ -421,7 +445,7 @@ const DESCRIPTOR = {
       action: {
         type: 'string',
         enum: [...DECLARED_CAPS()],
-        description: '能力动作：clipboard.read（读手机剪贴板）/ clipboard.write（写手机剪贴板，参数 text）/ notify（发手机通知，参数 title/body）/ page.snap（手机当前页面文本）/ location（手机GPS定位，返回经纬度）/ device.info（设备信息：型号/系统/屏幕）/ battery（电池电量与充电状态）/ network（网络状态：类型/在线）/ screen.state（屏幕亮灭）/ vibrate（震动，参数 ms 默认200）/ toast（屏幕轻提示，参数 text）/ open.url（打开外链/拨号/地图，参数 url，scheme 限 http/https/tel/geo/mailto）/ share（系统分享，参数 text/title/url）/ alarm.set（创建系统闹钟，参数 hour(0-23)/minute(0-59)/label，App 被杀也响，进系统时钟可管理）/ timer.set（创建倒计时，参数 seconds/label）/ intent.send（受控通用 Intent 转发，参数 action/dataUri/extras——action 须在壳侧白名单：闹钟、相机、文件选择、设置页、分享、拨号盘等）/ allowlist.set（热更 Intent action 白名单，参数 actions 数组——白名单外的 action 想用就先加进来，存本机并推原生桥，APK ≥ 0.4.2 生效）/ allowlist.get（查看当前 Intent 白名单与来源）/ diagnose（自检：逐项实测全部能力并返回 pass/fail 清单，验证手机端点是否可用时优先用它，一次调用胜过逐个试）',
+        description: '能力动作：clipboard.read（读手机剪贴板）/ clipboard.write（写手机剪贴板，参数 text）/ notify（发手机通知，参数 title/body）/ page.snap（手机当前页面文本）/ location（手机GPS定位，返回经纬度）/ screen.read（无障碍读屏：读手机当前打开的任意应用的界面元素树——文本/按钮/ID/坐标。需手机已在系统设置-无障碍里开启 Polaris Lite 服务；未开启返回 no-service 提示，让用户去开启即可。适用场景：读系统时钟的闹钟列表、读其他 App 页面文字。返回元素含 text/desc/clickable/id/cls/rect/d（深度），maxNodes 可调默认 1200）/ device.info（设备信息：型号/系统/屏幕）/ battery（电池电量与充电状态）/ network（网络状态：类型/在线）/ screen.state（屏幕亮灭）/ vibrate（震动，参数 ms 默认200）/ toast（屏幕轻提示，参数 text）/ open.url（打开外链/拨号/地图，参数 url，scheme 限 http/https/tel/geo/mailto）/ share（系统分享，参数 text/title/url）/ alarm.set（创建系统闹钟，参数 hour(0-23)/minute(0-59)/label，App 被杀也响，进系统时钟可管理）/ timer.set（创建倒计时，参数 seconds/label）/ intent.send（受控通用 Intent 转发，参数 action/dataUri/extras——action 须在壳侧白名单：闹钟、相机、文件选择、设置页、分享、拨号盘等）/ allowlist.set（热更 Intent action 白名单，参数 actions 数组——白名单外的 action 想用就先加进来，存本机并推原生桥，APK ≥ 0.4.2 生效）/ allowlist.get（查看当前 Intent 白名单与来源）/ diagnose（自检：逐项实测全部能力并返回 pass/fail 清单，验证手机端点是否可用时优先用它，一次调用胜过逐个试）',
       },
       text: { type: 'string', description: 'clipboard.write / toast / share 要用的文本' },
       title: { type: 'string', description: 'notify 通知标题 / share 分享标题' },
