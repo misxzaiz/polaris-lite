@@ -1,6 +1,5 @@
 import { createPluginConfig } from '../shared.plugin-config';
 
-// panel-session 是纯服务端插件（server.mjs + AI 工具），无 UI 界面。
-// 清单校验要求每个插件有唯一 config/dist；这里产出一个空 bundle 占位，
-// 使 registry.json 正常登记（前端加载空插件零开销）。
-export default createPluginConfig('panel-session', './index.ts', 'dist');
+// panel-session：服务端会话层（server.mjs + AI 工具）+ 前端通用兜底渲染器
+// （PanelSessionCard：panel_open 的产物按 kind 解析插件 panel 组件嵌入对话）。
+export default createPluginConfig('panel-session', './index.tsx', 'dist');

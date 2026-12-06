@@ -12,12 +12,28 @@
  */
 export function registerPanelSessionTools(registry) {
   /** artifact 事件统一构造：s = panel session 对象 */
+  /** kind → rendererType（panels.json 面板 id）。
+   *  已是 `<plugin>.<Component>` 形态（含 '.'）则原样用；纯 kind（如 'pocket-ledger'、
+   *  'paint-board'）按'<kind>.<Kind>Panel' 约定补组件名，与各插件 panel 槽
+   *  contribution 命名一致（LedgerPanel/PaintBoardPanel/...）。 */
+  function panelRendererType(kind) {
+    const k = String(kind ?? '').trim();
+    if (!k) return k;
+    if (k.includes('.')) return k;
+    const comp = k.charAt(0).toUpperCase() + k.slice(1) + 'Panel';
+    return `${k}.${comp}`;
+  }
+
   function emitArtifact(host, run, s) {
     host.emit(run, 'artifact.created', {
       sessionId: run.sessionId,
       messageId: run.assistantId,
       callId: `ps-${s.sessionId}`,
-      rendererType: `panel-session.${s.kind}`,
+      // rendererType = `<kind>.<Panel>`（panels.json 面板 id）：chat-lite 的
+      // 通用面板兜底（EmbeddedPanel）按它经宿主解析桥渲染真面板——记账/文件/
+      // 画板等任意 panel 槽插件零注册即可被 panel_open 内嵌。
+      // 兼容旧 kind 直发（如 'paint-board' → 'paint-board.PaintBoardPanel'）。
+      rendererType: panelRendererType(s.kind),
       title: s.title ?? s.kind,
       data: { panelSessionId: s.sessionId, kind: s.kind, version: s.version },
     });
