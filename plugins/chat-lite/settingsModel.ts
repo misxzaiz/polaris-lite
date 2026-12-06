@@ -64,23 +64,33 @@ export function useEnginesList(dep?: unknown): AiEngineInfo[] {
   return engines;
 }
 
-/** 会话设置核心数据：会话身份 / 模型引用 / 新会话默认 / 工作区 / 待发队列 */
-export function useSessionSettingsCore() {
-  const activeId = useSessionStore((s) => s.activeId);
+/** 会话设置核心数据：会话身份 / 模型引用 / 新会话默认 / 工作区 / 待发队列。
+ *  多窗口参数化（2026-12-07）：可选 sessionId 显式指定会话（多窗口输入区用）；
+ *  缺省回退 activeId——存量调用（右栏设置面板等）零改动。 */
+export function useSessionSettingsCore(sessionId?: string) {
+  const activeId = useSessionStore((s) => (sessionId !== undefined ? sessionId : s.activeId));
   /** 会话标题：未设置（「新会话」）时回退用户第一句，与侧栏 displayTitle 同口径 */
   const sessionTitle = useSessionStore((s) => {
-    const cur = s.sessions.find((x) => x.id === s.activeId);
+    const id = sessionId !== undefined ? sessionId : s.activeId;
+    const cur = s.sessions.find((x) => x.id === id);
     if (!cur) return '会话设置';
     return cur.title !== '新会话' ? cur.title : (cur.messages[0]?.content?.slice(0, 18) ?? '新会话');
   });
   /** 当前会话绑定的工作区（file-browser 登记的根；null=跟随全局默认） */
-  const sessionWorkspaceId = useSessionStore((s) => s.sessions.find((x) => x.id === s.activeId)?.workspaceId ?? null);
+  const sessionWorkspaceId = useSessionStore((s) => {
+    const id = sessionId !== undefined ? sessionId : s.activeId;
+    return s.sessions.find((x) => x.id === id)?.workspaceId ?? null;
+  });
   /** 关联只读目录（可读不可写，命令仍在主目录执行） */
-  const sessionLinkedIds = useSessionStore(
-    (s) => s.sessions.find((x) => x.id === s.activeId)?.linkedWorkspaceIds ?? [],
-  );
+  const sessionLinkedIds = useSessionStore((s) => {
+    const id = sessionId !== undefined ? sessionId : s.activeId;
+    return s.sessions.find((x) => x.id === id)?.linkedWorkspaceIds ?? [];
+  });
   /** 会话级模型引用（引擎 / 供应商 / 模型 / 自带变体统一一组 id） */
-  const sessionModelRef = useSessionStore((s) => s.sessions.find((x) => x.id === s.activeId)?.modelRef);
+  const sessionModelRef = useSessionStore((s) => {
+    const id = sessionId !== undefined ? sessionId : s.activeId;
+    return s.sessions.find((x) => x.id === id)?.modelRef;
+  });
   const sessionProviderId = sessionModelRef?.providerId;
   const sessionModelId = sessionModelRef?.modelId;
   const sessionEngineId = sessionModelRef?.engineId;
@@ -90,7 +100,7 @@ export function useSessionSettingsCore() {
   const setSessionLinkedWorkspaces = useSessionStore((s) => s.setSessionLinkedWorkspaces);
   const createSession = useSessionStore((s) => s.createSession);
   /** 待发队列（流式预输入；串行派发） */
-  const queueItems = useSessionStore((s) => (s.activeId ? (s.pending[s.activeId] ?? []) : []));
+  const queueItems = useSessionStore((s) => (activeId ? (s.pending[activeId] ?? []) : []));
 
   /** 新会话默认配置（「记住当前配置」写入；createSession 读取注入） */
   const [sessionDefaults, setSessionDefaults] = useState<SessionDefaults>(() => loadSessionDefaults());
@@ -166,14 +176,15 @@ export const THINKING_OPTIONS: { value: ThinkingLevel; label: string; desc: stri
 
 /** 会话级思考档位（浮层与右栏设置面板共用同一 hook，防两份实现漂移）。
  *  'auto'=跟随模型能力表默认；无会话时切换为空操作（不发动作，避免误建会话）。 */
-export function useSessionThinking(): {
+export function useSessionThinking(sessionId?: string): {
   thinking: ThinkingLevel;
   setThinking: (level: ThinkingLevel) => void;
 } {
-  const activeId = useSessionStore((s) => s.activeId);
-  const thinking = useSessionStore((s) => (
-    s.sessions.find((x) => x.id === s.activeId)?.thinking ?? 'auto'
-  ));
+  const activeId = useSessionStore((s) => (sessionId !== undefined ? sessionId : s.activeId));
+  const thinking = useSessionStore((s) => {
+    const id = sessionId !== undefined ? sessionId : s.activeId;
+    return s.sessions.find((x) => x.id === id)?.thinking ?? 'auto';
+  });
   const setSessionThinking = useSessionStore((s) => s.setSessionThinking);
   const setThinking = useCallback((level: ThinkingLevel) => {
     if (activeId) setSessionThinking(activeId, level);

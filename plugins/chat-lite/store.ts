@@ -130,6 +130,9 @@ export function sortSessions<T extends { createdAt: number; pinned?: boolean }>(
   });
 }
 
+/** 多窗口：同屏打开窗口上限（超出从尾部挤出；「上限」只约束前台窗口数，会话不删） */
+export const OPEN_WINDOW_LIMIT = 6;
+
 /** 触摸会话：刷新 lastActiveAt 并标记脏（所有会话内容变更的唯一入口） */
 function touch(s: ChatSessionShape & { messages: StoreMessage[] }): ChatSessionShape & { messages: StoreMessage[] } {
   return { ...s, lastActiveAt: Date.now() };
@@ -138,6 +141,10 @@ function touch(s: ChatSessionShape & { messages: StoreMessage[] }): ChatSessionS
 interface SessionState {
   sessions: (ChatSessionShape & { messages: StoreMessage[] })[];
   activeId: string | null;
+  /** 当前打开的会话窗口（多窗口 2026-12-07）：有序、无重复；openIds[0] === activeId。
+   *  历史会话（sessions）与「打开的窗口」（openIds）是两个概念——侧栏是目录，
+   *  这里只放真正开在前台的窗口；关闭窗口（closeWindow）不删会话数据。 */
+  openIds: string[];
   /** 待发队列：sessionId → 队列（内存态，不落盘） */
   pending: Record<string, PendingSend[]>;
   /** 服务端同步版本表（sessionId → version；0/缺省 = 服务端还没有） */
@@ -154,6 +161,12 @@ interface SessionState {
   runningLoops: Record<string, LoopRunState>;
   createSession: (title?: string, extra?: { kind?: 'pet'; petId?: string; memoryScope?: string }) => string;
   setActive: (id: string) => void;
+  /** 多窗口：打开一个会话窗口（已在列表则仅置前；历史会话加入前台）。会话数据不动。 */
+  openWindow: (id: string) => void;
+  /** 多窗口：关闭窗口（只从 openIds 移除，不删会话；关闭的是 openIds[0] 时顺次顶替）。 */
+  closeWindow: (id: string) => void;
+  /** 多窗口：把某窗口设为「当前窗格」（openIds 内移到首位；不在列表则先打开） */
+  focusWindow: (id: string) => void;
   renameSession: (id: string, title: string) => void;
   /** 置顶/取消置顶（置顶组常驻列表顶部；随会话 JSON 上云，多端一致） */
   togglePinSession: (id: string) => void;
@@ -330,7 +343,12 @@ function applyServerSnapshot(snap: SessionSnapshot): void {
     const activeId = st.activeId && sessions.some(s => s.id === st.activeId)
       ? st.activeId
       : userSessions[0]?.id ?? null;
-    return { sessions, activeId };
+    // 多窗口对账（2026-12-07）：openIds 只剔除已消失的会话；activeId 兜底变化时
+    // 保持「openIds[0]===activeId」不变式（旧首位被删则由下一个顶替）。
+    const openIds = st.activeId === activeId
+      ? st.openIds.filter(x => sessions.some(s => s.id === x))
+      : [activeId, ...st.openIds.filter(x => x !== activeId && sessions.some(s => s.id === x))].slice(0, OPEN_WINDOW_LIMIT);
+    return { sessions, activeId, openIds };
   });
 }
 
@@ -339,9 +357,13 @@ function applyTombstone(id: string): void {
   if (!st.sessions.some(s => s.id === id)) return;
   delete versions[id];
   dirty.delete(id);
+  // 多窗口：墓碑（服务端确认已删）同样从打开列表剔除
+  const openIds = st.openIds.filter(x => x !== id);
+  saveOpenIdsHint(openIds);
   useSessionStore.setState({
     sessions: st.sessions.filter(s => s.id !== id),
-    activeId: st.activeId === id ? (st.sessions.find(s => s.id !== id)?.id ?? null) : st.activeId,
+    openIds,
+    activeId: st.activeId === id ? (openIds[0] ?? st.sessions.find(s => s.id !== id)?.id ?? null) : st.activeId,
   });
 }
 
@@ -403,9 +425,30 @@ function saveActiveHint(id: string | null): void {
   } catch { /* 隐私模式忽略 */ }
 }
 
+/** 多窗口打开列表的本机持久化键（与 activeId 同级 UI 态，不入会话数据/不上云） */
+const OPEN_IDS_KEY = 'chat-lite.open-sessions';
+function loadOpenIdsHint(): string[] {
+  try {
+    const raw = localStorage.getItem(OPEN_IDS_KEY);
+    if (!raw) return [];
+    const arr = JSON.parse(raw) as unknown;
+    if (!Array.isArray(arr)) return [];
+    return arr.filter((x): x is string => typeof x === 'string').slice(0, 12);
+  } catch {
+    return [];
+  }
+}
+function saveOpenIdsHint(ids: string[]): void {
+  try {
+    if (ids.length > 0) localStorage.setItem(OPEN_IDS_KEY, JSON.stringify(ids));
+    else localStorage.removeItem(OPEN_IDS_KEY);
+  } catch { /* 隐私模式忽略 */ }
+}
+
 export const useSessionStore = create<SessionState>((set, get) => ({
   sessions: initial.sessions,
   activeId: initial.activeId,
+  openIds: [],
   pending: {},
   versions: {},
   dirty: new Set<string>(),
@@ -486,11 +529,42 @@ export const useSessionStore = create<SessionState>((set, get) => ({
   },
 
   setActive: (id) => {
-    set({ activeId: id });
+    // 多窗口语义（2026-12-07）：setActive = 打开并聚焦该窗口。已打开则移到首位，
+    // 未打开则头插（超上限从尾部挤出）。activeId 恒等于 openIds[0]。
+    set((st) => {
+      const openIds = [id, ...st.openIds.filter((x) => x !== id)].slice(0, OPEN_WINDOW_LIMIT);
+      saveOpenIdsHint(openIds);
+      return { activeId: id, openIds };
+    });
     saveActiveHint(id); // 本机 UI 态：刷新后恢复正开着的会话
     scheduleSync();
     // 跨设备实时查看：目标会话在执行中（服务端 running 表）→ 建立 live overlay 订阅
     void openLiveIfNeeded(id).catch(() => undefined);
+  },
+
+  openWindow: (id) => {
+    // 打开窗口：已在打开列表则仅聚焦（移到首位）；否则头插打开。
+    // 不做 pet/house 过滤——调用方（侧栏/意图广播）已按可见列表过滤。
+    const st0 = get();
+    if (st0.activeId === id) return;
+    st0.setActive(id);
+  },
+
+  closeWindow: (id) => {
+    // 关闭窗口：只从 openIds 移除（会话数据/服务端档不动）；关掉的是当前窗口时
+    // 顺次由 openIds[1] 顶替为活跃（保持「openIds[0]===activeId」不变式）。
+    set((st) => {
+      if (!st.openIds.includes(id)) return {};
+      const openIds = st.openIds.filter((x) => x !== id);
+      const activeId = st.activeId === id ? (openIds[0] ?? null) : st.activeId;
+      saveOpenIdsHint(openIds);
+      if (activeId !== st.activeId && activeId) saveActiveHint(activeId);
+      return { openIds, activeId };
+    });
+  },
+
+  focusWindow: (id) => {
+    get().setActive(id);
   },
 
   renameSession: (id, title) => {
@@ -568,12 +642,17 @@ export const useSessionStore = create<SessionState>((set, get) => ({
       const { [id]: _dropped, ...pending } = st.pending;
       const { [id]: _v, ...versionsRest } = st.versions;
       const { [id]: _c, ...conflictsRest } = st.conflicts;
+      // 多窗口：被删会话同步从打开列表剔除（关闭≠删除的反向兜底：删除=真没了）
+      const openIds = st.openIds.filter((x) => x !== id);
+      const activeId = st.activeId === id ? (openIds[0] ?? sessions[0]?.id ?? null) : st.activeId;
+      saveOpenIdsHint(openIds);
       return {
         sessions,
         pending,
         versions: versionsRest,
         conflicts: conflictsRest,
-        activeId: st.activeId === id ? (sessions[0]?.id ?? null) : st.activeId,
+        openIds,
+        activeId,
       };
     });
     if (get().activeId) saveActiveHint(get().activeId); // 删的是正开会话：提示键同步前移
@@ -908,9 +987,19 @@ void (async () => {
     const hint = loadActiveHint();
     const hinted = hint ? userSessions.find((s) => s.id === hint) : undefined;
     const restoredActive = hinted?.id ?? userSessions[0]?.id ?? null;
+    // 多窗口恢复（2026-12-07）：本机打开列表键优先；逐项过滤掉已不存在/不可见的
+    // 会话（house-*/pet），并保证 restoredActive 在列表首位——两键不一致时以
+    // activeId 为准（它是旧版就有的权威），openIds 只做「还开着哪些窗口」的恢复。
+    const openHint = loadOpenIdsHint()
+      .filter((id) => userSessions.some((s) => s.id === id))
+      .filter((id) => id !== restoredActive);
+    const restoredOpenIds = restoredActive
+      ? [restoredActive, ...openHint].slice(0, OPEN_WINDOW_LIMIT)
+      : [];
     useSessionStore.setState({
       sessions,
       activeId: restoredActive,
+      openIds: restoredOpenIds,
     });
   }
   bootstrapSync();

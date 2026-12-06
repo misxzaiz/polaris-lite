@@ -395,9 +395,11 @@ function EditBox({ editing, setEditing, onConfirm }: {
   );
 }
 
-export function MessageStream() {
-  const activeId = useSessionStore((s) => s.activeId);
-  const session = useSessionStore((s) => s.sessions.find((x) => x.id === s.activeId));
+export function MessageStream({ sessionId }: { sessionId?: string } = {}) {
+  // 多窗口参数化（2026-12-07）：显式传 sessionId 渲染指定会话（多窗口窗格用）；
+  // 不传时回退 activeId——存量单窗口调用（SlotOutlet stream 槽）零改动。
+  const activeId = useSessionStore((s) => (sessionId !== undefined ? sessionId : s.activeId));
+  const session = useSessionStore((s) => s.sessions.find((x) => x.id === (sessionId !== undefined ? sessionId : s.activeId)));
   const bottomRef = useRef<HTMLDivElement>(null);
   const streamRef = useRef<HTMLDivElement>(null);
   const conversationRef = useRef<HTMLDivElement>(null);

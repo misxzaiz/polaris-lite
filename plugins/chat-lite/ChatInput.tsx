@@ -77,7 +77,10 @@ function saveDraft(sessionId: string, text: string): void {
   } catch { /* 静默 */ }
 }
 
-export function ChatInput() {
+export function ChatInput({ sessionId }: { sessionId?: string } = {}) {
+  // 多窗口参数化（2026-12-07）：显式传 sessionId 服务于指定会话窗口；缺省回退
+  // activeId（存量单窗口挂载零改动）。发送/队列/设置全部按本会话寻址。
+  const targetId = sessionId;
   // 信任模式徽标（完全信任 = yolo）：数据层在 settingsModel（右栏「设置」面板同源）
   const { trustMode, trustTitle, trustLabel, toggleTrust, refreshTrust } = useTrustMode();
 
@@ -106,9 +109,10 @@ export function ChatInput() {
   const draftTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const interruptTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  const streaming = useSessionStore((s) =>
-    s.sessions.find((x) => x.id === s.activeId)?.messages.some((m) => m.streaming),
-  );
+  const streaming = useSessionStore((s) => {
+    const id = targetId !== undefined ? targetId : s.activeId;
+    return s.sessions.find((x) => x.id === id)?.messages.some((m) => m.streaming);
+  });
 
   // ---- @ 联想（house 聊天室成员）：打 @ 唤起浮层，输入过滤，↑↓选，Enter补全，Esc关 ----
   //  成员表拉自 /api/house/prepare 同源的 state 接口（characters 字段）；house 禁用/
@@ -169,7 +173,7 @@ export function ChatInput() {
     sessionWorkspaceId, wsLabel, wsMissing, sessionLinkedIds,
     setSessionWorkspace, setSessionLinkedWorkspaces, createSession,
     queueItems, queueLen,
-  } = useSessionSettingsCore();
+  } = useSessionSettingsCore(targetId);
   /** 引擎目录：只来自 cap.ai.engine（插件声明）。面板打开时刷新一次，新增引擎无需改这里。 */
   const engines = useEnginesList(assistantOpen);
 
@@ -404,8 +408,8 @@ ${path}` : path));
     if (!hasContent || tooLong) return;
     const carryAttachments = attachments;
     if (streaming) {
-      // 流式中有草稿 → 入队（附件随队列项完整保留，不再压成文本）
-      enqueuePending(t, carryAttachments);
+      // 流式中有草稿 → 入队（附件随队列项完整保留，不再压成文本）；多窗口按目标会话入队
+      enqueuePending(t, carryAttachments, targetId);
       setText('');
       setAttachments([]);
       setHistoryIndex(null);
@@ -417,14 +421,14 @@ ${path}` : path));
     setAttachments([]);
     setHistoryIndex(null);
     writeDraftNow('');
-    void sendUserMessage(t, carryAttachments);
+    void sendUserMessage(t, carryAttachments, targetId);
     void refreshTrust(); // 会话内配置可能被审批卡/面板改动：发送时同步徽标
   };
 
   const doInterrupt = () => {
     if (interrupting) return;
     setInterrupting(true);
-    interruptChat();
+    interruptChat(targetId);
     // 5s 兜底：引擎 done 事件未到也解除（正常路径由 streaming 变 false 即解除）
     if (interruptTimer.current) clearTimeout(interruptTimer.current);
     interruptTimer.current = setTimeout(() => setInterrupting(false), 5000);
@@ -654,10 +658,10 @@ ${path}` : path));
             onToggleTrust={() => void toggleTrust()}
             queueLen={queueLen}
             queueItems={queueItems}
-            onClearPending={clearPending}
-            onSendPendingNow={sendPendingNow}
+            onClearPending={() => clearPending(targetId)}
+            onSendPendingNow={(itemId) => sendPendingNow(itemId, targetId)}
             onEditPending={editPending}
-            onRemovePendingItem={removePendingItem}
+            onRemovePendingItem={(itemId) => removePendingItem(itemId, targetId)}
             barRef={barRef}
             popRef={panelPopRef}
             wsPopRef={popRef}

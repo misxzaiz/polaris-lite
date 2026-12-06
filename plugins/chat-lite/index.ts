@@ -18,6 +18,7 @@ import { SessionSidebar } from './SessionSidebar';
 import { MessageStream } from './MessageStream';
 import { ChatInput } from './ChatInput';
 import { ChatSettingsPanel } from './ChatSettingsPanel';
+import { MultiWindow } from './MultiWindow';
 import { notifyRootsChanged } from './workspace-prefs';
 import { setRunnerGlobalConsumer, startRunnerRun, resolveRunnerApproval, interruptRunnerRun, restoreRunnerRuns, probeRunner, resumeRunnerRun, setRunnerRestoreHandler, findRunningRun } from './runnerBridge';
 import { createLiveTurn, attachRunnerLive } from './liveTurn';
@@ -160,6 +161,11 @@ export const chatLitePlugin: LitePlugin = {
         // 右栏「设置」面板：会话设置的全量视图 + 展示分区编辑器本体（浮层是快捷入口，
         // 分区显隐可配置；被隐藏的功能在这里永远找得回来）。order 35 紧挨通知(34)。
         { slot: 'panel', component: 'ChatSettingsPanel', order: 35, title: '设置' },
+      ],
+      // 多窗口视图（2026-12-07）：可被工作区树摆放到任意锚点；openIds 驱动，
+      // 每窗 = MessageStream(sessionId) + ChatInput(sessionId)，宽度拖拽可配置。
+      views: [
+        { viewType: 'chat-lite.multi-window', component: 'MultiWindow', title: '多窗口' },
       ],
     },
   },
@@ -386,12 +392,13 @@ export const chatLitePlugin: LitePlugin = {
 // StreamEnvelope 已上移 plugins/chat-lite/runnerTypes.ts（runnerBridge 与本文件共用同一形状；
 // 服务端 agent-runner 的 SSE 事件同构，渲染层零改动）。
 
-/** 由 ChatInput / 快捷建议 / 队列泵调用：向当前活跃会话发送用户消息并触发流式回复。 */
-export async function sendUserMessage(text: string, attachments?: Attachment[]): Promise<void> {
+/** 由 ChatInput / 快捷建议 / 队列泵调用：向当前活跃会话发送用户消息并触发流式回复。
+ *  多窗口（2026-12-07）：可选 sessionId 指定目标会话（多窗口输入区用）；缺省=当前活跃。 */
+export async function sendUserMessage(text: string, attachments?: Attachment[], sessionId?: string): Promise<void> {
   const store = useSessionStore.getState();
-  let sessionId = store.activeId;
-  if (!sessionId) sessionId = store.createSession();
-  return sendToSession(sessionId, text, attachments);
+  let sid = sessionId ?? store.activeId;
+  if (!sid) sid = store.createSession();
+  return sendToSession(sid, text, attachments);
 }
 
 /* ---------------- 聊天室模式（house v4：成员回复走正常编排管线） ---------------- */
@@ -873,27 +880,27 @@ export async function regenerateLast(sessionId: string): Promise<void> {
 }
 
 /** 中断当前会话在途流；loop 存在时中断整个编排（引擎流+工具+审批），否则直接打断引擎 */
-export function interruptChat(): void {
+export function interruptChat(sessionId?: string): void {
   const api = hostApi;
-  const sessionId = useSessionStore.getState().activeId;
-  if (!api || !sessionId) return;
+  const sid = sessionId ?? useSessionStore.getState().activeId;
+  if (!api || !sid) return;
   // 在途 assistant 消息 id：loop 用它立即回执 message.done{interrupted}（UI 即刻收敛）
   const streamingMsg = useSessionStore
     .getState()
-    .sessions.find((s) => s.id === sessionId)
+    .sessions.find((s) => s.id === sid)
     ?.messages.find((m) => !isToolCard(m) && m.streaming);
   const messageId = streamingMsg?.id;
 
   const doInterrupt = async (): Promise<{ ok: boolean; data?: { found?: boolean } }> => {
     // 服务端编排通道：中断 run（服务端 abort 上游流 + 挂起审批 deny 收敛）
-    if (await interruptRunnerRun(sessionId)) return { ok: true, data: { found: true } };
+    if (await interruptRunnerRun(sid)) return { ok: true, data: { found: true } };
     // 无服务端 run：直接打断引擎直通流（standalone/非工具引擎）
-    const engineId = useSessionStore.getState().sessions.find((s) => s.id === sessionId)?.modelRef?.engineId;
+    const engineId = useSessionStore.getState().sessions.find((s) => s.id === sid)?.modelRef?.engineId;
     return api.dispatch<{ found?: boolean }>({
       target: 'cap.ai.chat.interrupt',
       action: 'interrupt',
       // engineId 决定中断哪个引擎的 running 表；缺省时核心扇出到所有已注册引擎
-      payload: { sessionId, ...(messageId ? { messageId } : {}), ...(engineId ? { engineId } : {}) },
+      payload: { sessionId: sid, ...(messageId ? { messageId } : {}), ...(engineId ? { engineId } : {}) },
     });
   };
 
@@ -904,9 +911,9 @@ export function interruptChat(): void {
       if (!res.ok || res.data?.found === false) {
         const cur = useSessionStore.getState();
         cur.sessions
-          .find((s) => s.id === sessionId)
+          .find((s) => s.id === sid)
           ?.messages.filter((m) => !isToolCard(m) && m.streaming)
-          .forEach((m) => cur.updateMessage(sessionId, m.id, { streaming: false }));
+          .forEach((m) => cur.updateMessage(sid, m.id, { streaming: false }));
         sendNextPending();
       }
     })
@@ -953,10 +960,11 @@ export function resolveApproval(callId: string, decision: 'once' | 'always' | 't
 
 // ===== 待发送队列（流式预输入）：流结束后自动逐条发送，附件随队列项完整保留 =====
 
-/** 入队一条待发消息（流式中的 Enter / 「排队」按钮） */
-export function enqueuePending(text: string, attachments: Attachment[] = []): void {
+/** 入队一条待发消息（流式中的 Enter / 「排队」按钮）。
+ *  多窗口（2026-12-07）：可选 sessionId 指定目标会话；缺省=当前活跃。 */
+export function enqueuePending(text: string, attachments: Attachment[] = [], sessionId?: string): void {
   const st = useSessionStore.getState();
-  const sid = st.activeId;
+  const sid = sessionId ?? st.activeId;
   if (!sid || (!text.trim() && attachments.length === 0)) return;
   st.enqueue(sid, {
     id: `q-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
@@ -982,23 +990,24 @@ export function flushPendingAll(): void {
   sendNextPending();
 }
 
-/** 删除指定队列项 */
-export function removePendingItem(itemId: string): void {
+/** 删除指定队列项。多窗口（2026-12-07）：可选 sessionId 指定会话。 */
+export function removePendingItem(itemId: string, sessionId?: string): void {
   const st = useSessionStore.getState();
-  if (st.activeId) st.removePending(st.activeId, itemId);
+  const sid = sessionId ?? st.activeId;
+  if (sid) st.removePending(sid, itemId);
 }
 
 /** 立即发送指定队列项：先中断当前在途流（停止生成），再从队列摘除该项直发。
- *  其余队列项仍按新流的 settle 串行派发。 */
-export function sendPendingNow(itemId: string): void {
+ *  其余队列项仍按新流的 settle 串行派发。多窗口：可选 sessionId 指定会话。 */
+export function sendPendingNow(itemId: string, sessionId?: string): void {
   const st = useSessionStore.getState();
-  const sid = st.activeId;
+  const sid = sessionId ?? st.activeId;
   if (!sid) return;
   const item = (st.pending[sid] ?? []).find((it) => it.id === itemId);
   if (!item) return;
   st.removePending(sid, itemId);
-  interruptChat();
-  void sendUserMessage(item.text, item.attachments);
+  interruptChat(sessionId);
+  void sendUserMessage(item.text, item.attachments, sessionId);
 }
 
 /** 编辑队列项：从队列摘除并回填输入框（用户改完再发送/排队；附件保留随队列出栈的语义改为随编辑回填） */
@@ -1012,12 +1021,14 @@ export function editPending(itemId: string): void {
   requestCompose(item.text);
 }
 
-/** 清空当前会话待发队列 */
-export function clearPending(): void {
+/** 清空指定会话待发队列。多窗口（2026-12-07）：可选 sessionId。 */
+export function clearPending(sessionId?: string): void {
   const st = useSessionStore.getState();
-  if (st.activeId) st.clearPending(st.activeId);
+  const sid = sessionId ?? st.activeId;
+  if (sid) st.clearPending(sid);
 }
 
-export const chatComponents = { SessionSidebar, MessageStream, ChatInput, ChatSettingsPanel };
+export const chatComponents = { SessionSidebar, MessageStream, ChatInput, ChatSettingsPanel, MultiWindow };
+export { MultiWindow };
 
 export default chatLitePlugin;
