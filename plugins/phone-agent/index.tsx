@@ -309,7 +309,7 @@ const EXECUTORS: Record<string, Executor> = {
   'intent.send': async (p) => {
     const action = String(p?.action_ ?? p?.action ?? '');
     if (!action) return { ok: false, error: 'action required' };
-    const payload: Record<string, unknown> = {};
+    const payload: Record<string, unknown> = { action };
     if (p?.dataUri) payload.dataUri = String(p.dataUri);
     if (p?.extras && typeof p.extras === 'object') payload.extras = p.extras;
     const r = nativeDispatch('sendIntent', payload);
