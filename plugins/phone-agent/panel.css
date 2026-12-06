@@ -39,3 +39,29 @@
 .pa-ghost:hover { background: var(--bg-hover) !important; color: var(--text) !important; }
 .pa-danger { border-color: var(--plite-danger) !important; color: var(--plite-danger) !important; }
 .pa-danger:hover { background: rgba(214, 69, 69, 0.15) !important; color: var(--plite-danger) !important; }
+
+/* ---- 能力网格（0.4.0 方案 A）：手机端两列，桌面 4 列 ---- */
+.pa-capgrid { margin-top: 10px; }
+.pa-capgrid-title { font-size: 12px; opacity: 0.75; margin-bottom: 6px; }
+.pa-capgrid-cells {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 8px;
+}
+@media (min-width: 640px) {
+  .pa-capgrid-cells { grid-template-columns: repeat(4, 1fr); }
+}
+.pa-cap {
+  display: flex; flex-direction: column; align-items: center; gap: 2px;
+  padding: 10px 6px; border-radius: 10px; border: 1px solid rgba(128,128,128,.25);
+  background: rgba(128,128,128,.06); cursor: pointer; min-height: 58px;
+  font-size: 13px; -webkit-tap-highlight-color: transparent; touch-action: manipulation;
+}
+.pa-cap:active { transform: scale(.96); }
+.pa-cap-dot { width: 8px; height: 8px; border-radius: 50%; background: #999; }
+.pa-cap.is-ok .pa-cap-dot { background: #22c55e; }
+.pa-cap.is-fail .pa-cap-dot { background: #ef4444; }
+.pa-cap.is-running .pa-cap-dot { background: #f59e0b; animation: pa-cap-pulse 1s infinite; }
+@keyframes pa-cap-pulse { 50% { opacity: .3; } }
+.pa-cap-label { font-weight: 600; }
+.pa-cap-sub { font-size: 11px; opacity: .7; }

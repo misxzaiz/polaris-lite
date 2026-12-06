@@ -61,6 +61,30 @@ function writeClipboardNatively(text: string): boolean {
   }
 }
 
+/**
+ * 经安卓壳能力包 dispatch 统一入口调用原生能力（APK ≥ 0.4.0）。
+ * 壳侧返回统一 JSON：{"ok":true,"data":...} / {"ok":false,"code":"...","error":"..."}。
+ * 桥不可用（旧 APK / 浏览器）返回 null——调用方走各自的网页 API 兜底。
+ */
+function nativeDispatch(method: string, args?: Record<string, unknown>): {
+  ok: boolean; data?: unknown; code?: string; error?: string;
+} | null {
+  try {
+    const g = globalThis as unknown as {
+      PolarisNative?: { dispatch?: (token: unknown, method: string, argsJson: string) => string | null };
+      __pliteNativeToken?: string;
+    };
+    if (!g.PolarisNative || typeof g.PolarisNative.dispatch !== 'function') return null;
+    if (!g.__pliteNativeToken) return null;
+    const raw = g.PolarisNative.dispatch(
+      g.__pliteNativeToken, method, JSON.stringify(args ?? {}));
+    if (typeof raw !== 'string' || !raw) return null;
+    return JSON.parse(raw) as { ok: boolean; data?: unknown; code?: string; error?: string };
+  } catch {
+    return null;
+  }
+}
+
 const EXECUTORS: Record<string, Executor> = {
   'clipboard.read': async () => {
     // 原生桥优先；拿不到（旧 APK / 浏览器 / 未授权）再退回网页 API
@@ -155,6 +179,109 @@ const EXECUTORS: Record<string, Executor> = {
       meta: { url: window.location.href },
     };
   },
+  // ---- 能力包（0.4.0 方案 A）：dispatch 桥优先，旧壳/浏览器走网页兜底 ----
+  'device.info': async () => {
+    const r = nativeDispatch('device.info');
+    if (r?.ok) return { ok: true, data: r.data, via: 'native' };
+    // 网页兜底：能拿多少给多少
+    return {
+      ok: true,
+      via: 'web',
+      data: {
+        platform: navigator.platform,
+        userAgent: navigator.userAgent,
+        language: navigator.language,
+        screen: `${screen.width}x${screen.height}`,
+        dpr: window.devicePixelRatio,
+        standalone: window.matchMedia('(display-mode: standalone)').matches,
+      },
+    };
+  },
+  battery: async () => {
+    const r = nativeDispatch('battery');
+    if (r?.ok) return { ok: true, data: r.data, via: 'native' };
+    const nav = navigator as Navigator & {
+      getBattery?: () => Promise<{ level: number; charging: boolean }>;
+    };
+    if (nav.getBattery) {
+      const b = await nav.getBattery();
+      return { ok: true, data: { level: Math.round(b.level * 100), charging: b.charging }, via: 'web' };
+    }
+    return { ok: false, error: '此环境不支持电池信息（旧 APK 或浏览器无 Battery API）' };
+  },
+  network: async () => {
+    const r = nativeDispatch('network');
+    if (r?.ok) return { ok: true, data: r.data, via: 'native' };
+    const conn = (navigator as Navigator & { connection?: { effectiveType?: string; type?: string } }).connection;
+    return {
+      ok: true,
+      via: 'web',
+      data: { online: navigator.onLine, effectiveType: conn?.effectiveType ?? 'unknown' },
+    };
+  },
+  'screen.state': async () => {
+    const r = nativeDispatch('screen.state');
+    if (r?.ok) return { ok: true, data: r.data, via: 'native' };
+    return {
+      ok: true,
+      via: 'web',
+      data: { visible: document.visibilityState === 'visible' },
+    };
+  },
+  vibrate: async (p) => {
+    const ms = Math.max(0, Math.min(5000, Number(p?.ms ?? 200)));
+    const r = nativeDispatch('vibrate', { ms });
+    if (r?.ok) return { ok: true, data: 'vibrated', via: 'native' };
+    if (typeof navigator.vibrate === 'function' && navigator.vibrate(ms)) {
+      return { ok: true, data: 'vibrated', via: 'web' };
+    }
+    return { ok: false, error: '此环境不支持震动（旧 APK 且浏览器无 Vibration API）' };
+  },
+  toast: async (p) => {
+    const text = String(p?.text ?? '');
+    if (!text) return { ok: false, error: 'text required' };
+    const r = nativeDispatch('toast', { text });
+    if (r?.ok) return { ok: true, data: 'toasted', via: 'native' };
+    // 网页兜底：宿主应用内 toast
+    try {
+      if (hostApiRef) {
+        const rr = await hostApiRef.dispatch({
+          target: 'cap.ui.notify',
+          action: 'notify',
+          payload: { title: text, body: '', level: 'info', source: 'phone-agent' },
+        });
+        if (rr?.ok) return { ok: true, data: 'toasted', via: 'web' };
+      }
+    } catch { /* 落到失败 */ }
+    return { ok: false, error: '此环境不支持 Toast' };
+  },
+  'open.url': async (p) => {
+    const url = String(p?.url ?? '');
+    if (!url) return { ok: false, error: 'url required' };
+    const r = nativeDispatch('openUrl', { url });
+    if (r?.ok) return { ok: true, data: 'opened', via: 'native' };
+    // 网页兜底：window.open（浏览器/旧 APK）
+    window.open(url, '_blank');
+    return { ok: true, data: 'opened', via: 'web' };
+  },
+  share: async (p) => {
+    const text = String(p?.text ?? '');
+    const title = String(p?.title ?? '');
+    const url = String(p?.url ?? '');
+    if (!text && !url) return { ok: false, error: 'text 或 url 至少一项' };
+    const nav = navigator as Navigator & {
+      share?: (d: { title?: string; text?: string; url?: string }) => Promise<void>;
+    };
+    if (nav.share) {
+      try {
+        await nav.share({ title: title || undefined, text: text || undefined, url: url || undefined });
+        return { ok: true, data: 'shared', via: 'web' };
+      } catch {
+        return { ok: false, error: '分享被取消或失败' };
+      }
+    }
+    return { ok: false, error: '此环境不支持系统分享（无 Web Share API）' };
+  },
 };
 
 const DECLARED_CAPS = () => Object.keys(EXECUTORS);
@@ -202,6 +329,12 @@ const DIAGNOSE_EXECUTOR = async () => {
   await run('notify', () => EXECUTORS.notify({ title: '自检通知', body: `诊断探针 ${probe}——收到即通知链路正常` }));
   await run('page.snap', () => EXECUTORS['page.snap']({}));
   await run('location', () => EXECUTORS.location({}));
+  await run('device.info', () => EXECUTORS['device.info']({}));
+  await run('battery', () => EXECUTORS.battery({}));
+  await run('network', () => EXECUTORS.network({}));
+  await run('screen.state', () => EXECUTORS['screen.state']({}));
+  await run('vibrate', () => EXECUTORS.vibrate({ ms: 150 }));
+  await run('toast', () => EXECUTORS.toast({ text: `自检探针 ${probe}` }));
   const pass = items.filter((i) => i.ok).length;
   return { ok: true, data: { env, items, summary: `${pass}/${items.length} 项通过（写读闭环校验了剪贴板真实性）` } };
 };
@@ -212,7 +345,7 @@ const DESCRIPTOR = {
   cap: 'cap.tool.phone',
   name: 'phone',
   description:
-    '访问用户的手机端点：读/写手机剪贴板、发手机通知、抓取手机当前页面文本、获取手机GPS定位。' +
+    '访问用户的手机端点：读/写手机剪贴板、发通知、抓页面文本、GPS定位、震动、设备/电池/网络/屏幕状态、打开外链、系统分享等。' +
     '手机必须在线（App 处于打开状态）且用户已在手机上确认允许访问；离线或未确认会返回明确错误，' +
     '请把错误转述给用户而不是重试。系统截屏/读相册受平台限制暂不可用。定位（location）返回经纬度：' +
     '需手机上弹窗允许定位权限；若返回「需安全上下文」错误，说明手机是用浏览器走 http 访问的，' +
@@ -223,11 +356,13 @@ const DESCRIPTOR = {
       action: {
         type: 'string',
         enum: [...DECLARED_CAPS()],
-        description: '能力动作：clipboard.read（读手机剪贴板）/ clipboard.write（写手机剪贴板，参数 text）/ notify（发手机通知，参数 title/body）/ page.snap（手机当前页面文本）/ location（手机GPS定位，返回经纬度）/ diagnose（自检：逐项实测全部能力并返回 pass/fail 清单，验证手机端点是否可用时优先用它，一次调用胜过逐个试）',
+        description: '能力动作：clipboard.read（读手机剪贴板）/ clipboard.write（写手机剪贴板，参数 text）/ notify（发手机通知，参数 title/body）/ page.snap（手机当前页面文本）/ location（手机GPS定位，返回经纬度）/ device.info（设备信息：型号/系统/屏幕）/ battery（电池电量与充电状态）/ network（网络状态：类型/在线）/ screen.state（屏幕亮灭）/ vibrate（震动，参数 ms 默认200）/ toast（屏幕轻提示，参数 text）/ open.url（打开外链/拨号/地图，参数 url，scheme 限 http/https/tel/geo/mailto）/ share（系统分享，参数 text/title/url）/ diagnose（自检：逐项实测全部能力并返回 pass/fail 清单，验证手机端点是否可用时优先用它，一次调用胜过逐个试）',
       },
-      text: { type: 'string', description: 'clipboard.write 要写入的文本' },
-      title: { type: 'string', description: 'notify 通知标题' },
+      text: { type: 'string', description: 'clipboard.write / toast / share 要用的文本' },
+      title: { type: 'string', description: 'notify 通知标题 / share 分享标题' },
       body: { type: 'string', description: 'notify 通知正文' },
+      url: { type: 'string', description: 'open.url 要打开的地址 / share 要分享的链接' },
+      ms: { type: 'number', description: 'vibrate 震动毫秒数（默认 200，上限 5000）' },
       timeoutMs: { type: 'number', description: '超时毫秒，默认 30000' },
     },
     required: ['action'],
@@ -735,6 +870,68 @@ async function runDiagnose(): Promise<string> {
   }
 }
 
+/** 能力网格（0.4.0 方案 A）：面板手动逐项触发——与 AI 远程下发共用同一份 EXECUTORS */
+const CAP_GRID: Array<{ action: string; label: string; args?: Record<string, unknown> }> = [
+  { action: 'clipboard.read', label: '读剪贴板' },
+  { action: 'clipboard.write', label: '写剪贴板', args: { text: 'polaris 面板手点' } },
+  { action: 'notify', label: '通知', args: { title: 'Polaris', body: '能力网格手点测试' } },
+  { action: 'location', label: '定位' },
+  { action: 'device.info', label: '设备' },
+  { action: 'battery', label: '电池' },
+  { action: 'network', label: '网络' },
+  { action: 'screen.state', label: '屏幕' },
+  { action: 'vibrate', label: '震动', args: { ms: 200 } },
+  { action: 'toast', label: 'Toast', args: { text: '能力网格手点' } },
+  { action: 'page.snap', label: '页面快照' },
+];
+
+function CapabilityGrid() {
+  const [results, setResults] = useState<Record<string, { ok: boolean; detail: string; ms: number } | undefined>>({});
+  const [running, setRunning] = useState<string | null>(null);
+  const runOne = async (action: string, args?: Record<string, unknown>) => {
+    if (running) return;
+    setRunning(action);
+    const t0 = Date.now();
+    try {
+      const r = (await EXECUTORS[action]?.(args ?? {})) as { ok?: boolean; data?: unknown; error?: string } | undefined;
+      const ms = Date.now() - t0;
+      if (!r) setResults((m) => ({ ...m, [action]: { ok: false, detail: '无此执行器', ms } }));
+      else {
+        const detail = r.ok
+          ? typeof r.data === 'object' && r.data ? JSON.stringify(r.data).slice(0, 120) : String(r.data ?? '').slice(0, 120)
+          : String(r.error ?? '失败');
+        setResults((m) => ({ ...m, [action]: { ok: !!r.ok, detail, ms } }));
+      }
+    } catch (e) {
+      setResults((m) => ({ ...m, [action]: { ok: false, detail: String(e), ms: Date.now() - t0 } }));
+    } finally {
+      setRunning(null);
+    }
+  };
+  return (
+    <div className="pa-capgrid" data-testid="pa-capgrid">
+      <div className="pa-capgrid-title">能力手点（与 AI 调用同一执行器）</div>
+      <div className="pa-capgrid-cells">
+        {CAP_GRID.map(({ action, label, args }) => {
+          const r = results[action];
+          return (
+            <button
+              key={action}
+              className={`pa-cap ${running === action ? 'is-running' : r ? (r.ok ? 'is-ok' : 'is-fail') : ''}`}
+              onClick={() => void runOne(action, args)}
+              title={r ? `${r.detail}（${r.ms}ms）` : action}
+            >
+              <span className="pa-cap-dot" />
+              <span className="pa-cap-label">{label}</span>
+              <span className="pa-cap-sub">{running === action ? '…' : r ? (r.ok ? `${r.ms}ms` : '失败') : ''}</span>
+            </button>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
 export function PhoneAgentPanel() {
   const [state, setState] = useState<PhoneChannelState | null>(channelState);
   const [, forceTick] = useState(0);
@@ -770,6 +967,7 @@ export function PhoneAgentPanel() {
         <div className="pa-consented">
           <div className="pa-ok">已允许 · 设备 {state.deviceId.slice(0, 10)}{state.online ? ' · 在线' : ' · 离线'}</div>
           <button className="pa-btn" onClick={() => void runDiagnose()}>{diagRunning ? '自检中…' : '手动自检（本机实测）'}</button>
+          <CapabilityGrid />
           <button className="pa-btn pa-danger" onClick={() => void consent(false)}>取消允许</button>
         </div>
       ) : state ? (

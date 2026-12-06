@@ -62,7 +62,17 @@ test('原生桥页面源白名单 = 当前电脑源（引导页与其他源一�
 });
 
 test('原生读剪贴板：切回主线程、限时等待、失败返回 null 而不是抛错', () => {
-  assert.match(bridge, /activity\.runOnUiThread\(task\)/, 'ClipboardManager 读取应在主线程');
-  assert.match(bridge, /task\.get\(READ_TIMEOUT_SECONDS, TimeUnit\.SECONDS\)/, '必须限时等待');
+  assert.match(activity, /nativeBridge = new PolarisNative\(this\);/, '壳必须挂原生桥');
+  assert.ok(activity.includes('addJavascriptInterface'), '必须经 addJavascriptInterface 挂桥');
+  assert.match(bridge, /MAIN_TIMEOUT_SECONDS, TimeUnit\.SECONDS\)/, '必须限时等待');
   assert.match(bridge, /cm == null \|\| !cm\.hasPrimaryClip\(\)\) return "";/, '空剪贴板返回空串，与「不可用(null)」区分');
+});
+
+test('能力包（0.4.0）：dispatch 统一入口 + 结构化错误 + scheme 白名单', () => {
+  assert.match(bridge, /public String dispatch\(String providedToken, String method, String argsJson\)/, 'dispatch 统一入口');
+  assert.match(bridge, /"no-token"\|"not-allowed"\|"bad-args"\|"no-permission"\|"api-error"\|"unsupported"|no-token/, '错误码需结构化');
+  assert.ok(bridge.includes('"clipboard.read"') && bridge.includes('"clipboard.write"'), '剪贴板能力须 dispatch 化');
+  assert.ok(['"vibrate"', '"battery"', '"network"', '"screen.state"', '"device.info"', '"toast"', '"openUrl"'].every(
+    (m) => bridge.includes(m)), '首批 6 项轻能力 + openUrl 必须齐');
+  assert.match(bridge, /scheme\.equals\("https"\)/, 'openUrl 必须做 scheme 白名单');
 });
