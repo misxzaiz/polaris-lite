@@ -18,8 +18,7 @@
         "cap.ai.engine",
         "cap.meta",
         "cap.hook.bridge",
-        "cap.auth",
-        "cap.ui.layout"
+        "cap.auth"
       ],
       "provides": [],
       "events": [
@@ -184,16 +183,6 @@
       "provides": [
         "cap.kv"
       ],
-      "events": []
-    },
-    "panel-session": {
-      "capabilities": [],
-      "provides": [],
-      "events": []
-    },
-    "paint-board": {
-      "capabilities": [],
-      "provides": [],
       "events": []
     },
     "plugin-manager": {
@@ -538,11 +527,6 @@
       ]
     },
     "relay-devkit-lite": {
-      "capabilities": [],
-      "provides": [],
-      "events": []
-    },
-    "session-fab": {
       "capabilities": [],
       "provides": [],
       "events": []

@@ -92,7 +92,7 @@ export function SessionSidebar() {
   const syncStatus = useSessionStore((s) => s.syncStatus);
   const bootstrap = useSessionStore((s) => s.bootstrap);
   const runningLoops = useSessionStore((s) => s.runningLoops);
-  const openWindow = useSessionStore((s) => s.openWindow);
+  const setActive = useSessionStore((s) => s.setActive);
   const createSession = useSessionStore((s) => s.createSession);
   const deleteSession = useSessionStore((s) => s.deleteSession);
   const renameSession = useSessionStore((s) => s.renameSession);
@@ -246,7 +246,7 @@ export function SessionSidebar() {
   const onRowPointerUp = () => clearPress();
   const onRowClick = (id: string) => {
     if (Date.now() < longPressedUntil.current) return; // 长按松手随行的 click 不切会话
-    openWindow(id); // 2026-12-07 多窗口：点会话 = 打开成前台窗口（openWindow 内部联动 activeId/focusWindow）
+    setActive(id);
   };
 
   const renderRow = (s: (typeof sessions)[number]) => {

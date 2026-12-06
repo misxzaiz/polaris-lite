@@ -12,7 +12,7 @@
  *   与 renderBlocks 的 owner 映射口径分叉致组序号漂移，groups[漂移号] 越界读
  *   items → 整页白屏；含多次自动续写的长工具轮次会话打开即崩）。
  */
-import { Component, createElement } from 'react';
+import { Component } from 'react';
 import { Fragment, useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
@@ -407,22 +407,6 @@ function ArtifactSlot({ card }: { card: ArtifactCardData }): React.ReactNode {
     | undefined;
   const Renderer = card.rendererType ? registry?.[card.rendererType] : undefined;
   if (Renderer) return <Renderer callId={card.callId} title={card.title} data={card.data} />;
-
-  // 通配前缀兜底（panel-session 通用化二期）：渲染器注册表里键形如
-  // '__wildcard__<prefix>' 时，rendererType 以该前缀开头即交给它渲染。
-  // 用途：panel-session 插件用 '__wildcard__panel-session.' 接住所有
-  // panel-session.<kind> 产物（专用渲染器仍在上面的精确表优先）。
-  if (card.rendererType && registry) {
-    for (const [key, wildcardRenderer] of Object.entries(registry)) {
-      if (key.startsWith('__wildcard__') && card.rendererType.startsWith(key.slice('__wildcard__'.length))) {
-        return createElement(wildcardRenderer, {
-          callId: card.callId,
-          title: card.title,
-          data: card.data,
-        });
-      }
-    }
-  }
 
   // 通用面板兜底（2026-11-29 open_panel 通用化；11-29 下午升级三档动作）：
   // rendererType 形如 `<pluginId>.<component>`（panels.json 面板 id）时，经宿主组件

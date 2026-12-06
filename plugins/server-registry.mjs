@@ -28,8 +28,6 @@ const RAW_SERVER_PLUGINS = [
   { id: 'html-preview', entry: './html-preview/server.mjs' },
   { id: 'browser-lite', entry: './browser-lite/server.mjs' },
   { id: 'kv-store', entry: './kv-store/server.mjs' },
-  // panel-session：AI 可实时操作面板的通用状态层（PanelSession；2026-12-06 可行性验证立项）
-  { id: 'panel-session', entry: './panel-session/server.mjs' },
   // system-prompt：会话级自定义提示词 service（agent-runner seedShadow 消费；无 HTTP 路由）
   { id: 'system-prompt', entry: './system-prompt/server.mjs' },
   // long-memory：长期记忆（service 注入 runner + memory 工具 + /api/long-memory/*）

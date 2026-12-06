@@ -137,19 +137,6 @@ export function summarizeToolCall(name: string, argsJson: string): ToolCallSumma
     };
   }
 
-  // panel_act：面板通用操作（点击/选择/输入）。display 带动作与目标（如
-  // 「panel_act select 筛选类型=支出」），approvalKey 锚定到动作级（panel_act click），
-  // 与 browser 同款「同动作不重复弹审批」语义。
-  if (name === 'panel_act') {
-    const act = action || '(?)';
-    const t = (a.target && typeof a.target === 'object') ? (a.target as Record<string, unknown>) : {};
-    const targetDesc = str(a.label) || str(t.label) || str(t.ref) || str(t.name) || '';
-    return {
-      display: capStr(`panel_act ${act}${targetDesc ? ` ${targetDesc}` : ''}${a.value !== undefined ? ` → ${str(a.value)}` : ''}`),
-      approvalKey: `panel_act ${act}`,
-    };
-  }
-
   // MCP（mcp-bridge 聚合注册，名字形如 mcp__<server>__<tool>）
   if (name.startsWith('mcp__')) {
     return {
