@@ -307,7 +307,7 @@ const EXECUTORS: Record<string, Executor> = {
   },
   // ---- 0.4.1：受控通用 Intent 转发（action 白名单在壳侧，新 Intent 能力 = 纯热更） ----
   'intent.send': async (p) => {
-    const action = String(p?.action ?? '');
+    const action = String(p?.action_ ?? p?.action ?? '');
     if (!action) return { ok: false, error: 'action required' };
     const payload: Record<string, unknown> = {};
     if (p?.dataUri) payload.dataUri = String(p.dataUri);
