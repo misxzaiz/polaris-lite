@@ -112,6 +112,10 @@ function ToastHost(): JSX.Element | null {
     };
   }, [force]);
   if (!root) return null;
+  // 2026-12-06 空态不渲染：toasts 空 + 无折叠数时容器彻底离开 DOM。
+  // 此前空容器常驻 overlay-root，pointer-events:none 被宿主已删的 `> *{pointer-events:auto}`
+  // 覆盖规则反噬成 auto，变成右上角隐形挡板（挡住面板抽屉的 ⟳/⛶/✕ 按钮区）。
+  if (toasts.length === 0 && hiddenCount === 0) return null;
   return createPortal(
     <div className="nc-region" role="region" aria-label="通知" data-overlay-persist>
       {toasts.map((t) => (

@@ -622,9 +622,10 @@ body.ws-dragging-tab { cursor: grabbing; }
   inset: 0;
   z-index: 60;
   pointer-events: none;
-}
-.slot-overlay-root > * {
-  pointer-events: auto;
+  /* 空态放行点击；子元素 pointer-events 默认 auto 即可接管。
+     2026-12-06 删除原 `> * { pointer-events: auto }` 覆盖规则：它反噬子元素自我
+     声明的 none（nc-region 容器 none + toast auto 的正确模式被覆盖成全可点，
+     空容器变成隐形挡板挡住右上按钮）。子元素默认 auto，该规则本就冗余。 */
 }
 
 /* ===== overlay-global 容器宿主锚点 + 窄屏抽屉让位（2026-12-06） =====
@@ -649,17 +650,12 @@ body.ws-dragging-tab { cursor: grabbing; }
   padding-right: 11px;
 }
 /* 窄屏抽屉打开时，常驻挂件（桌宠等）让位：淡出 + 禁点，关抽屉立即恢复。
-   仅作用于 overlay-global 容器；toast 走 .slot-overlay-root 独立浮层根，
-   不在此列——通知始终可见。桌面端不受影响。 */
+   仅作用于 overlay-global 容器（桌宠收纳球等常驻件）；overlay-root 里的按需
+   弹层（会话 ⋮ 菜单 / 附件菜单 / 工作区选择器等）2026-12-06 起不再让位——
+   此前 `> :not([data-overlay-persist])` 误杀开抽屉后弹出的菜单（z-71 本就盖过
+   抽屉 40，无需让位），且常驻通知已改空态不渲染，遮挡源只剩 overlay-global。 */
 @media (max-width: 768px), (hover: none) and (pointer: coarse) {
   .polaris-lite-shell.drawer-open .slot-overlay-global > * {
-    opacity: 0;
-    pointer-events: none;
-    transition: opacity 0.18s ease;
-  }
-  /* overlay-root 的 portal 浮层同理让位（z-index 60 压抽屉 40 的主力来源）；
-     带 data-overlay-persist 的常驻通知（nc-region / au-toast）豁免——通知必须始终可见 */
-  .polaris-lite-shell.drawer-open .slot-overlay-root > :not([data-overlay-persist]) {
     opacity: 0;
     pointer-events: none;
     transition: opacity 0.18s ease;
