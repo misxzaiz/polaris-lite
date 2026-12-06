@@ -344,13 +344,13 @@
   .fb3-side { display: flex; }
   .fb3-filebtn { display: none; }
   .fb3-drop { display: none !important; }
-  .fb3-layout { height: calc(100vh - 190px); }
+  .fb3-layout.fb3-full { height: auto; }
 }
 
-/* 伪全屏：面板内铺满（Android WebView 无 requestFullscreen；同 html-preview 思路）。
+/* 铺满模式（常态）：面板内 absolute 铺满，盖住 tab 条/其他面板内容。
    fixed 被门禁禁用 → 借宿主 .shell-panel.fs 思路用面板内 absolute 铺满。
-   面板容器 .cap-panel 是 relative，铺满它即可盖住 tab 条/其他面板内容。 */
-.fb3-layout.fb3-full { position: absolute; inset: 0; height: auto; z-index: 45; border-radius: 0; }
-.fb3-full .fb3-side { display: none; }
-.fb3-full .fb3-filebtn { display: none; }
-.fb3-full .fb3-drop { display: none !important; }
+   面板容器 .cap-panel 是 relative。文件入口（侧栏/下拉）在铺满态依旧可用。 */
+.fb3-layout.fb3-full { position: absolute; inset: 0; height: auto; z-index: 45; border-radius: 0; min-height: 0; }
+.fb3-full .fb3-side { display: flex; }
+.fb3-full .fb3-filebtn { display: inline-block; }
+.fb3-full .fb3-drop { display: block; }

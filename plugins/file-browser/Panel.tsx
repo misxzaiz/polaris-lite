@@ -114,8 +114,6 @@ export function FileBrowserPanel() {
   const [confirmDlg, setConfirmDlg] = useState<{ title: string; text: string; fn: () => void } | null>(null);
   // 手机端下拉面板
   const [drop, setDrop] = useState<'none' | 'file' | 'mgmt'>('none');
-  // 伪全屏（Android WebView 无 requestFullscreen；仿 html-preview 用 CSS 覆盖）
-  const [full, setFull] = useState(false);
   const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const showToast = useCallback((t: string) => {
@@ -219,14 +217,6 @@ export function FileBrowserPanel() {
     window.addEventListener('file-browser:open', onOpen);
     return () => window.removeEventListener('file-browser:open', onOpen);
   }, [tabs, openTab]);
-
-  // ---- 伪全屏：Esc 退出 ----
-  useEffect(() => {
-    if (!full) return;
-    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') setFull(false); };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [full]);
 
   // ---- 状态持久化：重开面板恢复上次现场（tabs/激活项/入口/工作区/树展开）----
   // 只存轻量定位信息（path/mode/abs/rel/rootId/name），内容重进时按 path 重拉。
@@ -434,7 +424,7 @@ export function FileBrowserPanel() {
 
   return (
     <div className="cap-panel file-browser" data-testid="file-browser">
-      <div className={`fb3-layout ${full ? 'fb3-full' : ''}`}>
+      <div className="fb3-layout fb3-full">
         {/* ===== 侧栏（宽屏常驻）===== */}
         <aside className="fb3-side">
           <div className="fb3-tabs2">
@@ -477,9 +467,6 @@ export function FileBrowserPanel() {
                 </div>
                 <span className="fb3-sp" />
                 <button className="fb3-icon" title="手动刷新" disabled={busy} onClick={() => void refreshTab()}><SvgIcon d="M21 12a9 9 0 11-3-6.7M21 3v6h-6" /></button>
-                <button className="fb3-icon" title={full ? '退出全屏' : '全屏预览'} onClick={() => setFull((v) => !v)}>{full
-                  ? <SvgIcon d="M9 3H7a4 4 0 00-4 4v2M15 3h2a4 4 0 014 4v2M9 21H7a4 4 0 01-4-4v-2M15 21h2a4 4 0 004-4v-2" />
-                  : <SvgIcon d="M4 9V6a2 2 0 012-2h3M20 9V6a2 2 0 00-2-2h-3M4 15v3a2 2 0 002 2h3M20 15v3a2 2 0 01-2 2h-3" />}</button>
                 <button className="fb3-icon" title="关闭" onClick={() => closeTab(active)}><SvgIcon d="M6 6l12 12M18 6L6 18" /></button>
               </div>
               {err && <div className="fb3-err">{err}</div>}
