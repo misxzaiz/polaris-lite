@@ -40,3 +40,17 @@ test('ecosystem 配置必须声明 30 天会话 TTL（修复才有意义）', ()
   assert.match(ecoSrc, /PLITE_SESSION_TTL_MS:\s*String\(30\s*\*\s*24\s*\*\s*60\s*\*\s*60\s*\*\s*1000\)/,
     '30 天 TTL 必须写在配置里，且格式为毫秒字符串');
 });
+
+test('npm ci 必须显式 --include=dev（否则 NODE_ENV=production 跳过 vite 致插件构建失败）', () => {
+  // 只抓实际命令字符串（'npm ci ...'），排除注释与 console.log 里的字样
+  const ci = deploySrc.match(/'npm ci [^']*'/g) ?? [];
+  assert.ok(ci.length >= 1, '部署脚本应包含 npm ci 重装依赖');
+  assert.ok(ci.every((c) => /--include=dev/.test(c)),
+    '每条 npm ci 都要带 --include=dev：部署 worker 的 NODE_ENV=production 会让 npm ci 跳过 devDependencies，vite 缺失后 build:plugins 全部失败，新插件无遗留 dist 会 fail-fast 中止部署');
+});
+
+test('损坏探测必须同时检查 vite（否则半装状态不自愈，部署再次失败）', () => {
+  const fn = deploySrc.match(/const broken =[\s\S]{0,400}?;\n/)?.[0] ?? '';
+  assert.match(fn, /'react'/, '必须探测运行期依赖 react');
+  assert.match(fn, /'vite'/, '必须探测构建期依赖 vite，NODE_ENV=production 半装时 react 在而 vite 不在');
+});

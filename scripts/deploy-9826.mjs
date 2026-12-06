@@ -59,12 +59,21 @@ const buildAndRestart = ({ needCi = false } = {}) => {
   // Windows：npm ci 要删 node_modules，运行中的 9826 进程锁着 DLL（如 sharp 的 libvips）
   // → EPERM unlink → 退出码 -4048，所以 npm ci 前必须先 pm2 stop。
   // 另：npm ci 中途失败会把 node_modules 删到半截（process 还活着但包残缺），
-  // 用 react 目录缺失探测损坏，下次部署自动触发完整重装。
-  const broken = existsSync(join(DEST, 'node_modules')) && !existsSync(join(DEST, 'node_modules', 'react'));
+  // 用运行期(react)与构建期(vite)两个关键包探测损坏，下次部署自动触发完整重装。
+  // 2026-12-06：NODE_ENV=production 导致只装了 dependencies 时 react 在、vite 不在，
+  // 旧探测漏判 → build:plugins 全部失败；加 vite 探测后能自愈这类「半装」状态。
+  const nm = join(DEST, 'node_modules');
+  const broken = existsSync(nm)
+    && (!existsSync(join(nm, 'react')) || !existsSync(join(nm, 'vite')));
   if (needCi || broken || !existsSync(join(DEST, 'node_modules'))) {
     console.log('[deploy-9826] 重装依赖 → 先停 ' + APP + ' 再 npm ci（规避 DLL 文件锁 EPERM）');
     run('npx pm2 stop ' + APP, DEST);
-    if (!runSoft('npm ci --no-audit --no-fund', DEST)) {
+    // 2026-12-06 修：部署 worker 的 NODE_ENV=production 会让 npm ci 跳过 devDependencies，
+    // 而 vite 在 devDependencies 里——实测 clone 重装后 vite 缺失，58 个插件构建全部
+    // Cannot find module vite/bin/vite.js，老插件靠遗留 dist 蒙混过关，新插件 phone-track
+    // 没有遗留产物被 fail-fast 拦下，部署 exit 1，9826 被 stop 后没拉起一直停机。
+    // 实测 NODE_ENV=production 下加 --include=dev 能装上 vite（见 tests/deploy-9826-env.test.mjs）。
+    if (!runSoft('npm ci --include=dev --no-audit --no-fund', DEST)) {
       // 以前这里用 finally 无条件 pm2 start：npm ci 把 node_modules 删到半截后
       // 拉起残缺进程 → 启动即崩 → PM2 反复重试（曾累积 66 次重启）。
       // 现在失败就保持停机，把问题暴露在部署日志里。
