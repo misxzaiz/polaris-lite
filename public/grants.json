@@ -111,7 +111,8 @@
       "events": [
         "tool-registered",
         "workspace-changed",
-        "workspace-renamed"
+        "workspace-renamed",
+        "artifact.created"
       ]
     },
     "ai-events": {
@@ -182,6 +183,16 @@
       "provides": [
         "cap.kv"
       ],
+      "events": []
+    },
+    "panel-session": {
+      "capabilities": [],
+      "provides": [],
+      "events": []
+    },
+    "paint-board": {
+      "capabilities": [],
+      "provides": [],
       "events": []
     },
     "plugin-manager": {

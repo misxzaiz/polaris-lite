@@ -102,6 +102,8 @@ export const PLUGIN_LIST = [
   { id: 'media-push', config: 'media-push/vite.config.ts', dist: 'media-push/dist', order: 45 },
   // media-inbox：附件收件箱管理面板（对话附件落盘 media/inbox 的查看/预览/删除/清理）
   { id: 'media-inbox', config: 'media-inbox/vite.config.ts', dist: 'media-inbox/dist', order: 50 },
+  // paint-board：PanelSession 画板试点（AI 可实时操作面板的第一个能力插件，2026-12-06）
+  { id: 'paint-board', config: 'paint-board/vite.config.ts', dist: 'paint-board/dist', order: 52 },
   // chat-commands = 对话命令系统（'/' 命令浮窗：技能/MCP/面板/会话/文件/提示词自动识别
   // + 快捷片段表单补全 + 插件自定义命令 + /goal 命令族；panel order 37「命令」）
   { id: 'chat-commands', config: 'chat-commands/vite.config.ts', dist: 'chat-commands/dist', order: 51 },
