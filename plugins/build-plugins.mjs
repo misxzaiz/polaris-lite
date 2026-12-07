@@ -970,16 +970,18 @@ try {
       const pluginDir = resolve(pluginsRoot, 'chat-lite');
       const entryFile = resolve(pluginDir, 'FloatingOrbs.tsx');
       let src = readFileSync(entryFile, 'utf8');
-      if (src.includes('const BUILTIN_PANELS')) {
-        // 上一轮已注入过：先摘除旧注入行（可能位于 FALLBACK_PANELS 之后导致 TDZ），统一重插到声明前
-        src = src.replace(/const BUILTIN_PANELS: \{ id: string; title: string; order: number \}\[\] = \[[^\n]+\];\n\n?/, '');
+      // 注入为 globalThis 挂载（幂等）：与文件内静态清单 BUILTIN_PANELS 解耦，
+      // 不再往源码里插 const 声明——此前注入行与 declare/const 同名冲突触发 TS2451，
+      // 正是 deploy-9826 退出码 2 的根因。文件内保留静态清单为缺省值。
+      const anchor = '/* ── 单球 ──';
+      const marker = 'globalThis as Record<string, unknown>).BUILTIN_PANELS';
+      if (!src.includes(anchor)) throw new Error('注入锚点（单球注释）不存在，FloatingOrbs 结构可能已变更');
+      if (!src.includes(marker)) {
+        const inject = `;(globalThis as Record<string, unknown>).BUILTIN_PANELS = ${JSON.stringify(
+          (panelsJson.panels ?? []).map(({ id, title, order }) => ({ id, title, order })),
+        )};\n\n${anchor}`;
+        writeFileSync(entryFile, src.replace(anchor, inject));
       }
-      const anchor = '/** 构建期内置的面板清单（build-plugins.mjs 注入）：打开功能菜单零请求直接渲染 */\ndeclare const BUILTIN_PANELS: PanelEntry[] | undefined;\n';
-      const inject = `const BUILTIN_PANELS: { id: string; title: string; order: number }[] = ${JSON.stringify(
-        (panelsJson.panels ?? []).map(({ id, title, order }) => ({ id, title, order })),
-      )};\n`;
-      if (!src.includes(anchor)) throw new Error('注入锚点（declare 行）不存在，FloatingOrbs 结构可能已变更');
-      writeFileSync(entryFile, src.replace(anchor, anchor + inject));
     } catch (e) {
       console.warn(`⚠ chat-lite 面板清单内置注入失败（不影响构建）：${e?.message ?? e}`);
     }
