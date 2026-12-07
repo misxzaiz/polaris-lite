@@ -56,17 +56,22 @@
   border-radius: 16px; box-shadow: 0 10px 30px rgba(0, 0, 0, 0.15);
   overflow: hidden; animation: forb-in 0.16s ease;
 }
-/* 面板跟随球侧弹出：球在右 → 面板贴右缘（右 8px），球在左 → 贴左缘 */
-.forb-pop.pop-right { right: 8px; }
-.forb-pop.pop-left { left: 8px; }
+/* 面板跟随球侧弹出：球在右 → 面板贴右缘（右侧让出球位 56px = 8 + 42 + 6），
+ * 球贴在面板边一侧外 6px（手绘图定稿：球在面板外、不压面板） */
+.forb-pop.pop-right { right: 56px; }
+.forb-pop.pop-left { left: 56px; }
+/* 面板垂直居中于屏幕，球心对齐面板垂直中央（JS 把球 y 钉到 50vh） */
+.forb-pop.forb-dir, .forb-pop.forb-act { top: 50%; transform: translateY(-50%); }
+.forb-pop.forb-dir { height: min(540px, 74vh); display: flex; flex-direction: column; }
+.forb-pop.forb-dir .forb-list { flex: 1; max-height: none; }
+.forb-pop.forb-act { height: min(480px, 66vh); display: flex; flex-direction: column; }
+.forb-pop.forb-act .forb-act-scroll { flex: 1; max-height: none; }
 /* 手机端：目录面板约 3/4 屏宽（留出正文与球的呼吸感），不再近全屏 */
 @media (max-width: 767px) {
-  .forb-pop.pop-right { right: 8px; left: auto; width: min(78vw, 300px); }
-  .forb-pop.pop-left { left: 8px; right: auto; width: min(78vw, 300px); }
-}
-/* 面板展开时球向屏外收纳 18px（“让位”），面板不再被球压住、也不遮按钮 */
-.forb-ball.panel-open.at-right { transform: translateX(18px); }
-.forb-ball.panel-open.at-left { transform: translateX(-18px); }
+  .forb-pop.pop-right { right: 56px; left: auto; width: min(78vw, 300px); }
+  .forb-pop.pop-left { left: 56px; right: auto; width: min(78vw, 300px); }
+}/* ── 面板展开：球贴在面板边一侧（间隔 6px），球心≈面板垂直中央 ──
+ * JS 直接算出 x/y（含 tuck 关闭），不再依赖 CSS transform 让位。 */
 .forb-ball.panel-open.tucked { opacity: 1; }
 /* 面板展开时的全屏遮罩：压暗正文、聚焦面板（点击收起）；低于球/面板层级 */
 .forb-scrim {
@@ -134,26 +139,25 @@
 .forb-act-row:last-child { border-bottom: none; }
 .forb-act-row:active { background: var(--bg, #f6f1e7); }
 
-/* ── 会话动作单 ── */
+/* ── 会话动作单（2026-12-07 修订：不再从底部升起，跟随 ⋮/长按锚点弹出） ── */
 .forb-mask { position: absolute; inset: 0; z-index: 70; background: rgba(0, 0, 0, 0.35); }
 .forb-sheet {
-  position: absolute; left: 0; right: 0; bottom: 0; z-index: 71;
-  background: var(--bg-panel, #fffdf8); border-radius: 18px 18px 0 0;
-  border-top: 1px solid var(--border-strong, #e9e2d3);
-  padding: 10px 12px calc(12px + env(safe-area-inset-bottom, 0px));
-  max-width: 560px; margin: 0 auto;
-  animation: forb-up 0.2s ease;
+  position: absolute; z-index: 71;
+  background: var(--bg-panel, #fffdf8); border-radius: 14px;
+  border: 1px solid var(--border-strong, #e9e2d3);
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.2);
+  padding: 8px 10px 10px;
+  animation: forb-in 0.16s ease;
 }
-@keyframes forb-up { from { transform: translateY(100%); } to { transform: translateY(0); } }
-.forb-sheet-title { font-size: 12px; font-weight: 600; padding: 2px 2px 8px; color: var(--text, #33302a); }
+.forb-sheet-title { font-size: 12px; font-weight: 600; padding: 2px 2px 6px; color: var(--text, #33302a); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .forb-sheet-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 4px; }
-.forb-cell { display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 8px 2px; border: none; background: none; cursor: pointer; border-radius: 11px; }
+.forb-cell { display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 6px 2px; border: none; background: none; cursor: pointer; border-radius: 11px; }
 .forb-cell:active { background: var(--bg, #f6f1e7); }
 .forb-cell-ic { width: 36px; height: 36px; border-radius: 11px; background: var(--bg-weak, #f4efe3); display: flex; align-items: center; justify-content: center; font-size: 16px; color: var(--text, #33302a); }
 .forb-cell-lb { font-size: 10px; color: var(--text, #33302a); }
 .forb-cell.danger .forb-cell-lb { color: var(--danger, #d9534f); }
 .forb-cell.danger .forb-cell-ic { background: #fdecec; }
-.forb-sheet-cancel { width: 100%; margin-top: 8px; border: 1px solid var(--border, #e9e2d3); background: var(--bg-panel, #fff); border-radius: 10px; padding: 8px; font-size: 12px; cursor: pointer; color: var(--text-sub, #8a857a); }
+.forb-sheet-cancel { width: 100%; margin-top: 6px; border: 1px solid var(--border, #e9e2d3); background: var(--bg-panel, #fff); border-radius: 10px; padding: 6px; font-size: 12px; cursor: pointer; color: var(--text-sub, #8a857a); }
 
 /* ── 重命名对话框 ── */
 .forb-dlg { position: absolute; inset: 0; z-index: 72; display: flex; align-items: center; justify-content: center; }

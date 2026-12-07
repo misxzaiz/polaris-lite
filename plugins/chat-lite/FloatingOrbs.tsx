@@ -180,6 +180,8 @@ function useFabDrag(key: string, ballRef: React.RefObject<HTMLDivElement | null>
 
 function SessionActionSheet(props: {
   sessionId: string | null;
+  /** 触发位置（⋮ 按钮或长按点的视口坐标）：菜单贴它弹出，不再从屏幕底部升 */
+  anchor?: { x: number; y: number } | null;
   onClose: () => void;
   onRename: (id: string) => void;
   onWorkspace: (id: string) => void;
@@ -191,10 +193,15 @@ function SessionActionSheet(props: {
   if (!props.sessionId || !s) return null;
   const title = s.title !== '新会话' ? s.title : (s.messages?.[0]?.content?.slice(0, 18) ?? '新会话');
   const act = (fn: () => void) => () => { fn(); props.onClose(); };
+  // 锚点定位：菜单中心贴触发点，触边内收（视口坐标 → overlay absolute）
+  const AW = 208; const AH = 236; // 近似尺寸，用于夹取
+  const ax = Math.min(Math.max(props.anchor?.x ?? window.innerWidth / 2, AW / 2 + 8), window.innerWidth - AW / 2 - 8);
+  const ay = Math.min(Math.max(props.anchor?.y ?? window.innerHeight / 2, AH / 2 + 70), window.innerHeight - AH / 2 - 96);
   return createPortal(
     <>
       <div className="forb-mask" onClick={props.onClose} />
-      <div className="forb-sheet" role="menu" aria-label="会话操作">
+      <div className="forb-sheet forb-sheet-float" role="menu" aria-label="会话操作"
+        style={{ left: ax - AW / 2, top: ay - AH / 2, width: AW }}>
         <div className="forb-sheet-title">{title}</div>
         <div className="forb-sheet-grid">
           <button type="button" className="forb-cell" onClick={act(() => togglePin(s.id))}>
@@ -233,7 +240,7 @@ function DirectoryPanel(props: { onClose: () => void; ballY: number; onLeft: boo
     return v === 20 || v === 50 ? v : PAGE_DEFAULT;
   });
   const [page, setPage] = useState(1);
-  const [menuFor, setMenuFor] = useState<string | null>(null);
+  const [menuFor, setMenuFor] = useState<{ id: string; anchor: { x: number; y: number } } | null>(null);
   const [renaming, setRenaming] = useState<{ id: string; value: string } | null>(null);
   const [wsFor, setWsFor] = useState<string | null>(null);
   const setSessionWorkspace = useSessionStore((s) => s.setSessionWorkspace);
@@ -241,6 +248,7 @@ function DirectoryPanel(props: { onClose: () => void; ballY: number; onLeft: boo
   const listRef = useRef<HTMLDivElement | null>(null);
   const pressTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const pressFired = useRef(false);
+  const pressPt = useRef<{ x: number; y: number } | null>(null);
 
   useEffect(() => { setPage(1); }, [q, size]);
 
@@ -290,7 +298,8 @@ function DirectoryPanel(props: { onClose: () => void; ballY: number; onLeft: boo
         onPointerDown={(e) => {
           if ((e.target as HTMLElement).closest('.forb-kebab')) return;
           pressFired.current = false;
-          pressTimer.current = setTimeout(() => { pressFired.current = true; setMenuFor(s.id); if (navigator.vibrate) try { navigator.vibrate(12); } catch { /* 忽略 */ } }, PRESS_MS);
+          pressPt.current = { x: e.clientX, y: e.clientY };
+          pressTimer.current = setTimeout(() => { pressFired.current = true; setMenuFor({ id: s.id, anchor: { x: pressPt.current?.x ?? window.innerWidth / 2, y: pressPt.current?.y ?? window.innerHeight / 2 } }); if (navigator.vibrate) try { navigator.vibrate(12); } catch { /* 忽略 */ } }, PRESS_MS);
         }}
         onPointerUp={() => { if (pressTimer.current) { clearTimeout(pressTimer.current); pressTimer.current = null; } }}
         onPointerLeave={() => { if (pressTimer.current) { clearTimeout(pressTimer.current); pressTimer.current = null; } }}
@@ -300,7 +309,7 @@ function DirectoryPanel(props: { onClose: () => void; ballY: number; onLeft: boo
         {s.pinned && <span className="forb-pin-tag">置顶</span>}
         <span className="forb-item-count">{s.messages?.length ?? 0}</span>
         <button type="button" className="forb-kebab" aria-label={`会话操作 ${title}`}
-          onClick={(e) => { e.stopPropagation(); setMenuFor(s.id); }}>⋮</button>
+          onClick={(e) => { e.stopPropagation(); const r = (e.currentTarget as HTMLElement).getBoundingClientRect(); setMenuFor({ id: s.id, anchor: { x: r.left - 8, y: r.top + r.height / 2 } }); }}>⋮</button>
       </div>
     );
   };
@@ -335,10 +344,11 @@ function DirectoryPanel(props: { onClose: () => void; ballY: number; onLeft: boo
       </div>
       {menuFor && (
         <SessionActionSheet
-          sessionId={menuFor}
+          sessionId={menuFor.id}
+          anchor={menuFor.anchor}
           onClose={() => setMenuFor(null)}
-          onRename={(id) => setRenaming({ id, value: titleOf(id) })}
-          onWorkspace={(id) => { setWsFor(id); }}
+          onRename={(id) => { setRenaming({ id, value: titleOf(id) }); setMenuFor(null); }}
+          onWorkspace={(id) => { setWsFor(id); setMenuFor(null); }}
         />
       )}
       {wsFor && (
@@ -412,15 +422,19 @@ function Orb(props: {
   const drag = useFabDrag(props.kind, ref, () => undefined, props.kind === 'act' ? 1 : 0);
   const { pos } = drag;
   const onLeft = pos.x <= window.innerWidth / 2;
-  // 面板展开时球外移让位（CSS .panel-open），与拖拽 transform 合并
-  const shiftX = props.open ? (onLeft ? -18 : 18) : 0;
+  // 面板展开时球贴在面板边一侧、与面板边留 6px、球心对齐面板垂直中央（手绘图定稿）：
+  // 面板让出球位贴边弹出（CSS right/left:56px）→ 面板边 = 56；
+  // 球在面板「外侧」：球心 x = 面板边 ∓ (6 + BALL/2)
+  // 面板垂直居中（CSS top:50%）→ 球心 y 钉到视口中央
+  const PANEL_GAP = 6;
+  const bx = props.open ? (onLeft ? 56 - PANEL_GAP - BALL / 2 : window.innerWidth - 56 + PANEL_GAP + BALL / 2) : pos.x;
+  const by = props.open ? window.innerHeight / 2 : pos.y;
   const style: React.CSSProperties = {
-    left: pos.x - BALL / 2,
-    top: pos.y - BALL / 2,
+    left: bx - BALL / 2,
+    top: by - BALL / 2,
     width: BALL,
     height: BALL,
-    ...(drag.tucked ? { transform: `translateX(${onLeft ? -TUCK_RATIO * BALL : TUCK_RATIO * BALL}px)` } : {}),
-    ...(shiftX ? { transform: `translateX(${shiftX}px)` } : {}),
+    ...(props.open ? {} : drag.tucked ? { transform: `translateX(${onLeft ? -TUCK_RATIO * BALL : TUCK_RATIO * BALL}px)` } : {}),
   };
   return (
     <>
@@ -439,7 +453,7 @@ function Orb(props: {
         <span className="forb-ic">{props.kind === 'dir' ? '💬' : '＋'}</span>
         {props.kind === 'dir' && <span className="forb-dot" />}
       </div>
-      {props.open && props.children(pos.y, onLeft)}
+      {props.open && props.children(by, onLeft)}
     </>
   );
 }
