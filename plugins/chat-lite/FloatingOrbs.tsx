@@ -108,7 +108,15 @@ export function panelGeom(
   const top = ball.y - panelH / 2;
   const minTop = TOP_SAFE;
   const maxTop = vh - bottomSafe - panelH;
-  return { x: Math.min(Math.max(left, EDGE_PAD), Math.max(EDGE_PAD, vw - EDGE_PAD - panelW)), y: Math.min(Math.max(top, minTop), Math.max(minTop, maxTop)) };
+  const clampedY = Math.min(Math.max(top, minTop), Math.max(minTop, maxTop));
+  // 防重叠（2026-12-07 功能面板在右缘被球压入面板 → 面板必须整体落在球外侧）：
+  // 球在右半屏 → 面板右缘 ≤ 球左缘-gap，放不下则整体左推（面板可更靠内，不压球）；
+  // 球在左半屏 → 面板左缘 ≥ 球右缘+gap，放不下则整体右推。
+  const maxX = vw - EDGE_PAD - panelW;
+  const x = ball.x > vw / 2
+    ? Math.min(left, ballLeft - gap - panelW)
+    : Math.max(left, ballRight + gap);
+  return { x: Math.min(Math.max(x, EDGE_PAD), Math.max(EDGE_PAD, maxX)), y: clampedY };
 }
 
 /** 会话过滤（排除桌宠/小屋会话）+ 搜索 */
@@ -551,15 +559,17 @@ export function FloatingOrbs() {
           <div className={`forb-pop forb-act${onLeft ? ' pop-left' : ' pop-right'}`} style={panelStyle(anchor, 190, Math.min(480, window.innerHeight * 0.66))} role="dialog" aria-label="快捷功能">
             <div className="forb-pop-head"><b>快捷功能</b><span className="forb-hd-info">{panels.length + actActions.length} 项</span></div>
             <div className="forb-act-scroll">
-              {actActions.map((it) => (
-                <button key={it.key} type="button" className="forb-act-row" onClick={it.run}>{it.label}</button>
-              ))}
+              <div className="forb-act-grid">
+                {actActions.map((it) => (
+                  <button key={it.key} type="button" className="forb-act-cell" onClick={it.run}>{it.label}</button>
+                ))}
+                {panels.map((p) => (
+                  <button key={p.id} type="button" className="forb-act-cell" onClick={() => { openPanel(p.title); setOpenAct(false); }}>
+                    {p.title}
+                  </button>
+                ))}
+              </div>
               {panels.length === 0 && <div className="forb-empty">面板清单加载中…</div>}
-              {panels.map((p) => (
-                <button key={p.id} type="button" className="forb-act-row" onClick={() => { openPanel(p.title); setOpenAct(false); }}>
-                  {p.title}
-                </button>
-              ))}
             </div>
           </div>
         )}

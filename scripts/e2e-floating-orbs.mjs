@@ -95,10 +95,19 @@ await poke('.forb-ball.forb-act');
 await new Promise(r=>setTimeout(r,900));
 const actOpen = await page.$('.forb-pop.forb-act');
 const dirGone = await page.$('.forb-pop.forb-dir');
-const actRows = actOpen? await actOpen.$$eval('.forb-act-row', els=>els.length):0;
-check('功能菜单展开且目录收起（互斥）', Boolean(actOpen)&&!dirGone, `rows=${actRows}`);
-check('全展开 ≥11 项', actRows>=11, `rows=${actRows}`);
-await page.evaluate(()=>document.querySelector('.forb-act-row').click());
+const actCells = actOpen? await actOpen.$$eval('.forb-act-cell', els=>els.length):0;
+const gridCols = actOpen? await actOpen.$eval('.forb-act-grid', el=>getComputedStyle(el).gridTemplateColumns.split(' ').length):0;
+check('功能菜单展开且目录收起（互斥）', Boolean(actOpen)&&!dirGone, `cells=${actCells}`);
+check('全展开 ≥11 项且一行三格', actCells>=11&&gridCols===3, `cells=${actCells} cols=${gridCols}`);
+// 防重叠：球在右缘时功能面板不得与球相交
+const noOverlap = await page.evaluate(()=>{
+  const b=document.querySelector('.forb-ball.forb-act'); const p=document.querySelector('.forb-pop.forb-act');
+  if(!b||!p) return false;
+  const br=b.getBoundingClientRect(), pr=p.getBoundingClientRect();
+  return pr.right <= br.left + 0.5 || pr.left >= br.right - 0.5;
+});
+check('面板不压球（防重叠）', noOverlap);
+await page.evaluate(()=>document.querySelector('.forb-act-cell').click());
 await new Promise(r=>setTimeout(r,300));
 
 await browser.close();

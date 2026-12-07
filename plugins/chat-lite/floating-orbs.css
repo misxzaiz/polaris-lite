@@ -66,10 +66,10 @@
 .forb-pop.forb-dir .forb-list { flex: 1; max-height: none; }
 .forb-pop.forb-act { height: min(480px, 66vh); display: flex; flex-direction: column; }
 .forb-pop.forb-act .forb-act-scroll { flex: 1; max-height: none; }
-/* 手机端：目录面板约 3/4 屏宽；位置全部由 panelGeom 内联给定 */
+/* 手机端：目录面板约 3/4 屏宽；功能面板保持 190px（与 panelGeom 的 panelW 一致，防重叠计算才准）；位置全部由 panelGeom 内联给定 */
 @media (max-width: 767px) {
-  .forb-pop.pop-right { right: auto; left: auto; width: min(78vw, 300px); }
-  .forb-pop.pop-left { left: auto; right: auto; width: min(78vw, 300px); }
+  .forb-pop.pop-right:not(.forb-act) { right: auto; left: auto; width: min(78vw, 300px); }
+  .forb-pop.pop-left:not(.forb-act) { left: auto; right: auto; width: min(78vw, 300px); }
 }/* ── 面板展开：球贴在面板边一侧（间隔 6px），球心≈面板垂直中央 ──
  * JS 直接算出 x/y（含 tuck 关闭），不再依赖 CSS transform 让位。 */
 .forb-ball.panel-open.tucked { opacity: 1; }
@@ -128,16 +128,20 @@
 .forb-empty { padding: 16px; text-align: center; font-size: 12px; color: var(--text-sub, #8a857a); }
 .forb-foot { padding: 6px 10px; font-size: 10px; color: var(--text-sub, #8a857a); text-align: center; border-top: 1px solid var(--border, #f0e9da); background: var(--bg-weak, #faf7ef); }
 
-/* ── 功能菜单（无图标纯文字行，不分常用/更多） ── */
+/* ── 功能菜单（一行三格纯文字，2026-12-07 修订：网格铺开避免长列表下拉） ── */
 .forb-act-scroll { max-height: 46vh; overflow-y: auto; overscroll-behavior: contain; }
-.forb-act-row {
-  display: block; width: 100%; text-align: left;
-  padding: 11px 14px; border: none; background: none; cursor: pointer;
-  font-size: 13px; color: var(--text, #33302a);
-  border-bottom: 1px solid var(--border, #f2ede1);
+.forb-act-grid {
+  display: grid; grid-template-columns: repeat(3, 1fr);
+  gap: 6px; padding: 8px;
 }
-.forb-act-row:last-child { border-bottom: none; }
-.forb-act-row:active { background: var(--bg, #f6f1e7); }
+.forb-act-cell {
+  display: flex; align-items: center; justify-content: center;
+  min-height: 44px; padding: 8px 6px; border: none; border-radius: 10px;
+  background: var(--bg, #f6f1e7); cursor: pointer;
+  font-size: 12px; line-height: 1.25; color: var(--text, #33302a);
+  text-align: center; word-break: break-all;
+}
+.forb-act-cell:active { background: var(--accent-weak, #efe7d6); }
 
 /* ── 会话动作单（2026-12-07 修订：不再从底部升起，跟随 ⋮/长按锚点弹出） ── */
 .forb-mask { position: absolute; inset: 0; z-index: 70; background: rgba(0, 0, 0, 0.35); }

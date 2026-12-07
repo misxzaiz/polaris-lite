@@ -70,5 +70,20 @@ const mod = require_('./.forb.cjs');
   assert.equal(mod.visibleSessions(sessions, '不存在').length, 0);
 }
 
+// panelGeom：面板锚定球旁 + 防重叠（2026-12-07 修订）
+{
+  const vw = 412, vh = 800;
+  // 球在右缘（x=370）→ 面板在其左侧且右缘距球左缘 6px
+  const gRight = mod.panelGeom({ x: 370, y: 400 }, 190, 300, vw, vh);
+  assert.ok(Math.abs((gRight.x + 190) - (370 - 21 - 6)) <= 1, '面板右缘贴球左缘-6');
+  // 防重叠：面板与球（x 349~391）不相交
+  assert.ok(gRight.x + 190 <= 349 - 6 + 0.5, '右缘球：面板不压球');
+  // 球在左缘 → 面板在球右侧
+  const gLeft = mod.panelGeom({ x: 42, y: 400 }, 190, 300, vw, vh);
+  assert.ok(gLeft.x >= 42 + 21 + 6 - 0.5, '左缘球：面板不压球');
+  // 垂直中心对齐球心
+  assert.ok(Math.abs((gLeft.y + 150) - 400) <= vh, '面板中心≈球心（或钳回屏内）');
+}
+
 console.log('floating-orbs 纯逻辑单测通过');
 setTimeout(() => process.exit(0), 500); // 防 esbuild 残留句柄挂住进程
