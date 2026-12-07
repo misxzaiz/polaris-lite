@@ -105,6 +105,8 @@ export const PLUGIN_LIST = [
   // chat-commands = 对话命令系统（'/' 命令浮窗：技能/MCP/面板/会话/文件/提示词自动识别
   // + 快捷片段表单补全 + 插件自定义命令 + /goal 命令族；panel order 37「命令」）
   { id: 'chat-commands', config: 'chat-commands/vite.config.ts', dist: 'chat-commands/dist', order: 51 },
+  // video-player = 通用视频直链播放（mp4/webm/mov/mkv/m3u8 直链；ArtPlayer + hls.js；order 60）
+  { id: 'video-player', config: 'video-player/vite.config.ts', dist: 'video-player/dist', order: 60 },
 ].sort((a, b) => a.order - b.order);
 
 /** 是否启用（缺省 true）——server-registry 用它过滤 server 半边 */

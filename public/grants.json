@@ -514,6 +514,11 @@
       "capabilities": [],
       "provides": [],
       "events": []
+    },
+    "video-player": {
+      "capabilities": [],
+      "provides": [],
+      "events": []
     }
   }
 }
