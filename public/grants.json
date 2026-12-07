@@ -168,16 +168,6 @@
         "ledger-changed"
       ]
     },
-    "browser-lite": {
-      "capabilities": [],
-      "provides": [
-        "cap.tool.browser"
-      ],
-      "events": [
-        "tool-registered",
-        "artifact.created"
-      ]
-    },
     "kv-store": {
       "capabilities": [],
       "provides": [

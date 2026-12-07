@@ -99,29 +99,29 @@ test('plugin-admin：list 返回 registry 清单；setEnabled 往返改写并 bu
     const listed = await call('/api/plugin-admin/list');
     assert.equal(listed.status, 200);
     assert.ok(Array.isArray(listed.json.plugins) && listed.json.plugins.length > 0);
-    const target = listed.json.plugins.find((p) => p.id === 'browser-lite');
-    assert.ok(target, 'browser-lite 应在清单中');
+    const target = listed.json.plugins.find((p) => p.id === 'cron-agent');
+    assert.ok(target, 'cron-agent 应在清单中');
     const origEnabled = target.enabled;
     const origModule = target.module;
 
-    const flip = await call('/api/plugin-admin/set-enabled', { id: 'browser-lite', enabled: !origEnabled });
+    const flip = await call('/api/plugin-admin/set-enabled', { id: 'cron-agent', enabled: !origEnabled });
     assert.equal(flip.status, 200);
     assert.equal(flip.json.changed, true);
     assert.equal(flip.json.applied, false, '变更在下次加载（刷新/重启）才生效');
 
-    const after = JSON.parse(readFileSync(registryFile, 'utf8')).plugins.find((p) => p.id === 'browser-lite');
+    const after = JSON.parse(readFileSync(registryFile, 'utf8')).plugins.find((p) => p.id === 'cron-agent');
     assert.equal(after.enabled, !origEnabled);
     if (origModule.includes('?v=')) {
       assert.match(after.module, /\?v=[0-9a-f]{8}$/, '写盘后 module 仍带内容 hash 版本号');
     }
 
     // 幂等：重复设置同值 changed=false
-    const again = await call('/api/plugin-admin/set-enabled', { id: 'browser-lite', enabled: !origEnabled });
+    const again = await call('/api/plugin-admin/set-enabled', { id: 'cron-agent', enabled: !origEnabled });
     assert.equal(again.json.changed, false);
 
     // 复原
-    await call('/api/plugin-admin/set-enabled', { id: 'browser-lite', enabled: origEnabled });
-    const restored = JSON.parse(readFileSync(registryFile, 'utf8')).plugins.find((p) => p.id === 'browser-lite');
+    await call('/api/plugin-admin/set-enabled', { id: 'cron-agent', enabled: origEnabled });
+    const restored = JSON.parse(readFileSync(registryFile, 'utf8')).plugins.find((p) => p.id === 'cron-agent');
     assert.equal(restored.enabled, origEnabled);
   } finally {
     writeFileSync(registryFile, original);
@@ -133,7 +133,7 @@ test('plugin-admin：未知 id 404；非法参数 400；不存在的端点 404',
   const missing = await call('/api/plugin-admin/set-enabled', { id: 'definitely-not-a-plugin', enabled: false });
   assert.equal(missing.status, 404);
 
-  const bad = await call('/api/plugin-admin/set-enabled', { id: 'browser-lite', enabled: 'yes' });
+  const bad = await call('/api/plugin-admin/set-enabled', { id: 'cron-agent', enabled: 'yes' });
   assert.equal(bad.status, 400);
 
   const nf = await call('/api/plugin-admin/nope');

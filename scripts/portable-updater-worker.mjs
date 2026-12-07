@@ -205,7 +205,7 @@ async function main() {
     patchJob({ phase });
     const newDir = resolve(srcDir, '.new');
     rmSync(newDir, { recursive: true, force: true });
-    run('node', [join(buildDir, 'scripts', 'make-portable.mjs'), '--out', newDir, '--no-browser'], { cwd: buildDir, timeout: 300_000 });
+    run('node', [join(buildDir, 'scripts', 'make-portable.mjs'), '--out', newDir], { cwd: buildDir, timeout: 300_000 });
     log('[updater] make-portable 完成');
 
     // 7. 备份旧包 + 切换覆盖

@@ -26,7 +26,6 @@ const RAW_SERVER_PLUGINS = [
   { id: 'agent-bash', entry: './agent-bash/server.mjs' },
   { id: 'agent-files', entry: './agent-files/server.mjs' },
   { id: 'html-preview', entry: './html-preview/server.mjs' },
-  { id: 'browser-lite', entry: './browser-lite/server.mjs' },
   { id: 'kv-store', entry: './kv-store/server.mjs' },
   // system-prompt：会话级自定义提示词 service（agent-runner seedShadow 消费；无 HTTP 路由）
   { id: 'system-prompt', entry: './system-prompt/server.mjs' },

@@ -83,7 +83,7 @@ test('A3: hookArgsOf 语义——完整保留 tool_input 字段（与 agent-loop
 // ---------------------------------------------------------------------------
 // summarizeToolCall（tool-summary.ts）：工具卡单行摘要 + 审批前缀键。
 // 背景（2026-11-21 用户反馈「不知道 AI 操作了什么」）：此前 command 只取 parsed.command
-//（仅 bash 有），browser 等语义工具的卡片摘要恒空白。
+//（仅 bash 有），语义工具的卡片摘要恒空白。
 // ---------------------------------------------------------------------------
 
 test('T1: bash——display/approvalKey 都是原始命令（「总是允许该前缀」历史语义零变化）', () => {
@@ -96,41 +96,6 @@ test('T2: bash——空命令降级为工具名，approvalKey 空串（不误配
   const s = summarizeToolCall('bash', '{}');
   assert.equal(s.display, 'bash');
   assert.equal(s.approvalKey, '');
-});
-
-test('T3: browser——navigate/click/fill/screenshot 摘要带动作细节', () => {
-  const nav = summarizeToolCall('browser', JSON.stringify({ action: 'navigate', url: 'https://example.com/page' }));
-  assert.equal(nav.display, 'browser navigate → https://example.com/page');
-  assert.equal(nav.approvalKey, 'browser navigate');
-
-  const click = summarizeToolCall('browser', JSON.stringify({ action: 'click', label: '登录' }));
-  assert.equal(click.display, 'browser click "登录"');
-  assert.equal(click.approvalKey, 'browser click');
-
-  const clickSel = summarizeToolCall('browser', JSON.stringify({ action: 'click', selector: '.btn-primary' }));
-  assert.equal(clickSel.display, 'browser click [.btn-primary]');
-
-  const fill = summarizeToolCall('browser', JSON.stringify({ action: 'fill', selector: '[name=q]', value: 'hello world' }));
-  assert.equal(fill.display, 'browser fill [[name=q]] ← "hello world"');
-
-  const shot = summarizeToolCall('browser', JSON.stringify({ action: 'screenshot', fullPage: true }));
-  assert.equal(shot.display, 'browser screenshot (整页)');
-  assert.equal(shot.approvalKey, 'browser screenshot');
-});
-
-test('T4: browser——approvalKey 锚定动作级：同动作不同参数 → 同键（URL 变化不重复弹审批）', () => {
-  const a = summarizeToolCall('browser', JSON.stringify({ action: 'navigate', url: 'https://a.com' }));
-  const b = summarizeToolCall('browser', JSON.stringify({ action: 'navigate', url: 'https://b.com/x?y=1' }));
-  assert.equal(a.approvalKey, b.approvalKey);
-  assert.notEqual(a.display, b.display);
-});
-
-test('T5: browser——scroll/search/press_key/tabs 细节形态', () => {
-  assert.equal(summarizeToolCall('browser', JSON.stringify({ action: 'scroll', amount: 600 })).display, 'browser scroll ↓600');
-  assert.equal(summarizeToolCall('browser', JSON.stringify({ action: 'scroll', amount: 300, direction: 'up' })).display, 'browser scroll ↑300');
-  assert.equal(summarizeToolCall('browser', JSON.stringify({ action: 'search', query: 'polaris', engine: 'bing' })).display, 'browser search "polaris" @bing');
-  assert.equal(summarizeToolCall('browser', JSON.stringify({ action: 'press_key', keys: 'Enter' })).display, 'browser press_key Enter');
-  assert.equal(summarizeToolCall('browser', JSON.stringify({ action: 'tabs' })).display, 'browser tabs');
 });
 
 test('T6: MCP——display 用去前缀短名 + 参数预览，approvalKey 用完整工具名', () => {
@@ -161,15 +126,14 @@ test('T8: render/interactive/read_skill——无 action 字段的家族各自取
   assert.equal(sk.approvalKey, 'read_skill');
 });
 
-test('T9: 非法 JSON / 空参数——降级不抛错；browser 缺动作显式标注 (?)（键不会误配真实动作）', () => {
-  assert.deepEqual(summarizeToolCall('browser', 'not json'), { display: 'browser (?)', approvalKey: 'browser (?)' });
+test('T9: 非法 JSON / 空参数——降级不抛错', () => {
   assert.deepEqual(summarizeToolCall('ledger', ''), { display: 'ledger', approvalKey: 'ledger' });
 });
 
-test('T10: 超长 URL——display 截断到上限内并以 … 结尾', () => {
-  const long = `https://example.com/${'x'.repeat(300)}`;
-  const s = summarizeToolCall('browser', JSON.stringify({ action: 'navigate', url: long }));
+test('T10: 超长参数——display 截断到上限内并以 … 结尾', () => {
+  const long = `/a/${'x'.repeat(300)}.txt`;
+  const s = summarizeToolCall('files', JSON.stringify({ action: 'read', path: long }));
   assert.ok(s.display.length <= 121);
   assert.ok(s.display.endsWith('…'));
-  assert.equal(s.approvalKey, 'browser navigate'); // 键不受截断影响
+  assert.equal(s.approvalKey, 'files read'); // 键不受截断影响
 });

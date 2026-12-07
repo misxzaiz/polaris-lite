@@ -1,8 +1,14 @@
 /** FloatingOrbs e2e 实测（puppeteer-core 直连 5000；跑完即退）。
  *  覆盖：双球渲染/拖拽吸附/半隐藏/目录分页与搜索/长按菜单/功能面板展开互斥。 */
 import { createRequire } from 'node:module';
-const require_ = createRequire(process.cwd() + '/plugins/browser-lite/package.json');
-const puppeteer = require_('puppeteer-core');
+/** puppeteer-core 动态探测：根 node_modules 优先，回退全局 npm 缓存旁路（browser-lite 已移除） */
+async function loadPuppeteer() {
+  try { return (await import('puppeteer-core')).default; } catch { /* 根依赖未装 */ }
+  const { execSync } = await import('node:child_process');
+  const root = execSync('npm root -g', { encoding: 'utf8' }).trim();
+  return (await import(`file:///${root.replace(/\/g, '/')}/puppeteer-core/lib/esm/puppeteer/puppeteer.core.js`)).default;
+}
+const puppeteer = await loadPuppeteer();
 
 const BASE = 'http://127.0.0.1:5000';
 const results = [];

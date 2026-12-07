@@ -1,7 +1,13 @@
 // 最终完整 e2e：拖拽保存位置 → 重载校验记忆 → 面板/菜单全交互
 import { createRequire } from 'node:module';
-const require_ = createRequire(process.cwd() + '/plugins/browser-lite/package.json');
-const puppeteer = require_('puppeteer-core');
+/** puppeteer-core 动态探测：根 node_modules 优先，回退全局 npm 缓存旁路（browser-lite 已移除） */
+async function loadPuppeteer() {
+  try { return (await import('puppeteer-core')).default; } catch { /* 根依赖未装 */ }
+  const { execSync } = await import('node:child_process');
+  const root = execSync('npm root -g', { encoding: 'utf8' }).trim();
+  return (await import(`file:///${root.replace(/\/g, '/')}/puppeteer-core/lib/esm/puppeteer/puppeteer.core.js`)).default;
+}
+const puppeteer = await loadPuppeteer();
 const fs = await import('node:fs');
 const chromePath = ['C:/Program Files/Google/Chrome/Application/chrome.exe','C:/Program Files (x86)/Google/Chrome/Application/chrome.exe'].find(p=>fs.existsSync(p));
 const browser = await puppeteer.launch({ executablePath: chromePath, headless: 'new', args: ['--no-sandbox'] });

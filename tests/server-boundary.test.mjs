@@ -29,7 +29,7 @@ const serverDir = resolve(root, 'server');
 const DOMAIN_ENDPOINTS = [
   '/api/fs/', '/api/tool/', '/api/files-write/',
   '/api/agent/', '/api/preview/', '/api/share/', '/api/kv/',
-  '/api/browser/', '/api/mcp/', '/api/skills/', '/api/hooks/',
+  '/api/mcp/', '/api/skills/', '/api/hooks/',
   '/api/git/', '/api/market/', '/api/phone/', '/api/translate/',
   '/api/voice-radio/', '/api/chat/', '/api/plugin-admin/',
   '/api/compat/', '/api/app-updater/', '/api/codebuddy/',
@@ -95,7 +95,7 @@ test('服务端工具由各插件自注册：runner 不再硬编码工具表', (
     const names = host.registry.listTools().map((t) => t.name).sort();
     // 每个领域工具由它的宿主插件注册（禁用该插件 → 该工具消失，模型也看不到）。
     for (const expected of [
-      'bash', 'files', 'files_write', 'render', 'browser', 'read_skill',
+      'bash', 'files', 'files_write', 'render', 'read_skill',
       'interactive', 'ledger', 'translate', 'suggestions', 'transcript', 'phone',
       'market_list', 'market_install', 'market_uninstall',
     ]) {

@@ -4,18 +4,16 @@
  *
  * 背景：polaris-lite 运行时只需要 Node ≥20 + 极少外部依赖：
  *   - 服务端（server/*.mjs + 全部插件 server.mjs）只用 Node 内置模块；
- *   - 根依赖运行时只用 undici（AI 中继）；
- *   - browser-lite 私有依赖 puppeteer-core 装在 plugins/browser-lite/node_modules（相对解析，位置不可挪）。
+ *   - 根依赖运行时只用 undici（AI 中继）。
  * 因此无需在新机器上 clone / npm install / build——把「dist + server + plugins(server 半边)
- * + undici + browser-lite 依赖」打进一个目录即可直接 `node server/prod-server.mjs` 运行。
+ * + undici」打进一个目录即可直接 `node server/prod-server.mjs` 运行。
  *
- * 打包内容（--browser-lite 开启时）：
+ * 打包内容：
  *   dist/                                 前端 + 插件 UI 产物 + grants（整体拷，防版本错位）
  *   server/                               宿主服务端 8 个 .mjs
  *   plugins/server-registry.mjs           服务端插件清单
  *   plugins/relay-hosts.json              上游白名单（upstream-policy 读取）
  *   plugins/<id>/server.mjs 等            各插件 server 半边（按依赖闭包收集）
- *   plugins/browser-lite/node_modules     puppeteer-core（裁剪非运行时目录）
  *   node_modules/undici                   根运行时依赖（裁剪 docs/types）
  *   package.json / package-lock.json      供 createRequire 解析 undici
  *   start.cmd / start.sh / README.md      启动脚本与说明
@@ -25,7 +23,6 @@
  *   node scripts/make-portable.mjs                # 打包到 polaris-lite-portable/
  *   node scripts/make-portable.mjs --out D:/tmp/p # 指定输出目录
  *   node scripts/make-portable.mjs --zip          # 额外生成同名 zip（需系统 zip/PowerShell）
- *   node scripts/make-portable.mjs --no-browser   # 精简包：不带 browser-lite（~25MB）
  */
 import {
   cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync,
@@ -43,7 +40,6 @@ const opt = (name, def) => {
   return v && !v.startsWith('--') ? v : true;
 };
 
-const withBrowser = !args.includes('--no-browser');
 const outDir = resolve(String(opt('out', 'polaris-lite-portable')));
 const wantZip = args.includes('--zip');
 
@@ -56,11 +52,6 @@ if (!existsSync(join(repoRoot, 'node_modules', 'undici', 'package.json'))) {
   console.error('[portable] 缺少 node_modules/undici —— 请先 npm install');
   process.exit(1);
 }
-if (withBrowser && !existsSync(join(repoRoot, 'plugins', 'browser-lite', 'node_modules', 'puppeteer-core'))) {
-  console.error('[portable] browser-lite 依赖缺失：请在 plugins/browser-lite/ 执行 npm install，或改用 --no-browser');
-  process.exit(1);
-}
-
 // ── 输出目录准备 ─────────────────────────────────────────────────────────
 rmSync(outDir, { recursive: true, force: true });
 mkdirSync(outDir, { recursive: true });
@@ -134,21 +125,8 @@ for (const dep of DEP_IDS) {
   console.log(`[portable] 跨插件依赖收包：${dep} (${files.length} 个 .cjs/.mjs)`);
 }
 
-// ── 4. browser-lite 私有依赖（puppeteer-core，位置不可挪：相对 import.meta 解析）
-if (withBrowser) {
-  const nm = join(repoRoot, 'plugins', 'browser-lite', 'node_modules');
-  cp(nm, 'plugins/browser-lite/node_modules');
-  // 裁剪非运行时内容（保留 package.json / lib 等）
-  const prune = ['.bin', 'docs', 'types', '*.md'];
-  for (const name of readdirSync(join(outDir, 'plugins/browser-lite/node_modules'))) {
-    for (const p of prune) {
-      rmSync(join(outDir, 'plugins/browser-lite/node_modules', name, p), { recursive: true, force: true });
-    }
-  }
-}
-
-// ── 4'. 根运行时依赖 undici（必需，与 browser-lite 无关）
-// server/relay-core.mjs 顶层 import 'undici'；--no-browser 也必须带上，
+// ── 4'. 根运行时依赖 undici（必需）
+// server/relay-core.mjs 顶层 import 'undici'，必须带上，
 // 否则包里起服务直接 ERR_MODULE_NOT_FOUND（2026-11-26 实测发现并修正）。
 cp(join(repoRoot, 'node_modules', 'undici'), 'node_modules/undici');
 for (const p of ['docs', 'types', 'scripts']) {
@@ -219,7 +197,6 @@ writeFileSync(join(outDir, 'README.md'), `# polaris-lite 便携包 v${ver}
 ## 说明
 
 - 数据（含会话、供应商 API key）全部落在本目录 \`.polaris-lite/\`，随目录走、删目录即清空；
-- 浏览器控制（browser-lite）复用本机已装的 Chrome/Edge，无需下载内核；
 - 局域网访问：防火墙放行 PORT 后，其他设备访问 \`http://<本机IP>:PORT\`；
 - 升级：重新生成便携包整体替换（不要只覆盖部分文件，grants/插件必须成套）。
 `);
@@ -239,7 +216,7 @@ function dirSize(p) {
 }
 const mb = (n) => `${(n / 1024 / 1024).toFixed(1)}MB`;
 console.log(`[portable] 输出目录 ${outDir}`);
-console.log(`[portable] 共 ${copied.length} 项，总大小 ${mb(dirSize(outDir))}（browser-lite: ${withBrowser ? '含' : '不含'}）`);
+console.log(`[portable] 共 ${copied.length} 项，总大小 ${mb(dirSize(outDir))}`);
 
 // ── 可选 zip ────────────────────────────────────────────────────────────
 if (wantZip) {

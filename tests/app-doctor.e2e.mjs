@@ -5,8 +5,14 @@
  * 运行前提：npm run dev:standalone 已起（5000），PLITE_SID 注入会话 cookie。
  */
 import { createRequire } from 'node:module';
-const require_ = createRequire(process.cwd() + '/plugins/browser-lite/package.json');
-const puppeteer = require_('puppeteer-core');
+/** puppeteer-core 动态探测：根 node_modules 优先，回退全局 npm 缓存旁路（browser-lite 已移除） */
+async function loadPuppeteer() {
+  try { return (await import('puppeteer-core')).default; } catch { /* 根依赖未装 */ }
+  const { execSync } = await import('node:child_process');
+  const root = execSync('npm root -g', { encoding: 'utf8' }).trim();
+  return (await import(`file:///${root.replace(/\/g, '/')}/puppeteer-core/lib/esm/puppeteer/puppeteer.core.js`)).default;
+}
+const puppeteer = await loadPuppeteer();
 
 const BASE = 'http://127.0.0.1:5000';
 const results = [];
