@@ -412,18 +412,21 @@ function Orb(props: {
   const drag = useFabDrag(props.kind, ref, () => undefined, props.kind === 'act' ? 1 : 0);
   const { pos } = drag;
   const onLeft = pos.x <= window.innerWidth / 2;
+  // 面板展开时球外移让位（CSS .panel-open），与拖拽 transform 合并
+  const shiftX = props.open ? (onLeft ? -18 : 18) : 0;
   const style: React.CSSProperties = {
     left: pos.x - BALL / 2,
     top: pos.y - BALL / 2,
     width: BALL,
     height: BALL,
     ...(drag.tucked ? { transform: `translateX(${onLeft ? -TUCK_RATIO * BALL : TUCK_RATIO * BALL}px)` } : {}),
+    ...(shiftX ? { transform: `translateX(${shiftX}px)` } : {}),
   };
   return (
     <>
       <div
         ref={ref}
-        className={`forb-ball forb-${props.kind}${drag.dragging ? ' dragging' : ''}${drag.tucked ? ' tucked' : ''}${props.open ? ' open' : ''}${onLeft ? ' at-left' : ' at-right'}`}
+        className={`forb-ball forb-${props.kind}${drag.dragging ? ' dragging' : ''}${drag.tucked ? ' tucked' : ''}${props.open ? ' open panel-open' : ''}${onLeft ? ' at-left' : ' at-right'}`}
         style={style}
         role="button" tabIndex={0}
         aria-label={props.kind === 'dir' ? '对话目录' : '功能菜单'}

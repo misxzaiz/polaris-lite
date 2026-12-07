@@ -6,9 +6,8 @@
 .forb-root .forb-ball, .forb-root .forb-pop, .forb-root .forb-mask, .forb-root .forb-sheet, .forb-root .forb-dlg { pointer-events: auto; }
 
 /* ── 球体（两球同色系：宿主米白面板风，仅图标区微差） ── */
-.forb-ball {
-  position: absolute; z-index: 56;
-  width: 42px; height: 42px; border-radius: 50%;
+/* 球（56）必须压在面板（55）之上：球是操作入口，不能被面板盖住 */
+.forb-ball { position: absolute; z-index: 56; width: 42px; height: 42px; border-radius: 50%;
   display: flex; align-items: center; justify-content: center;
   color: var(--text, #33302a); font-size: 17px; line-height: 1;
   cursor: grab; touch-action: none; user-select: none; -webkit-user-select: none;
@@ -51,7 +50,7 @@
 /* ── 弹出面板 ── */
 .forb-pop {
   position: absolute; z-index: 55;
-  width: 250px; max-width: calc(100vw - 16px);
+  width: 168px; max-width: calc(100vw - 16px);
   background: var(--bg-panel, #fffdf8);
   border: 1px solid var(--border-strong, #e9e2d3);
   border-radius: 16px; box-shadow: 0 10px 30px rgba(0, 0, 0, 0.15);
@@ -60,11 +59,15 @@
 /* 面板跟随球侧弹出：球在右 → 面板贴右缘（右 8px），球在左 → 贴左缘 */
 .forb-pop.pop-right { right: 8px; }
 .forb-pop.pop-left { left: 8px; }
-/* 手机端：目录面板近全宽（留 8px 边距），文字行更舒展 */
+/* 手机端：目录面板约 3/4 屏宽（留出正文与球的呼吸感），不再近全屏 */
 @media (max-width: 767px) {
-  .forb-pop.pop-right, .forb-pop.pop-left { left: 8px; right: 8px; width: auto; }
-  .forb-pop.forb-act { width: auto; }
+  .forb-pop.pop-right { right: 8px; left: auto; width: min(78vw, 300px); }
+  .forb-pop.pop-left { left: 8px; right: auto; width: min(78vw, 300px); }
 }
+/* 面板展开时球向屏外收纳 18px（“让位”），面板不再被球压住、也不遮按钮 */
+.forb-ball.panel-open.at-right { transform: translateX(18px); }
+.forb-ball.panel-open.at-left { transform: translateX(-18px); }
+.forb-ball.panel-open.tucked { opacity: 1; }
 /* 面板展开时的全屏遮罩：压暗正文、聚焦面板（点击收起）；低于球/面板层级 */
 .forb-scrim {
   position: absolute; inset: 0; z-index: 54;
@@ -73,7 +76,7 @@
   animation: forb-fade 0.15s ease;
 }
 @keyframes forb-fade { from { opacity: 0; } to { opacity: 1; } }
-.forb-act { width: 236px; }
+.forb-act { width: 190px; }
 @keyframes forb-in { from { opacity: 0; transform: scale(0.96); } to { opacity: 1; transform: scale(1); } }
 .forb-pop-head {
   display: flex; align-items: center; gap: 6px;
@@ -93,14 +96,20 @@
 }
 .forb-pagesize { border: 1px solid var(--border, #e9e2d3); border-radius: 9px; font-size: 11px; background: var(--bg-panel, #fff); color: var(--text, #33302a); }
 .forb-sec { font-size: 10px; color: var(--text-sub, #8a857a); padding: 7px 12px 3px; }
-.forb-list { max-height: 46vh; overflow-y: auto; overscroll-behavior: contain; }
+.forb-list { max-height: 40vh; overflow-y: auto; overscroll-behavior: contain; }
 .forb-item {
   display: flex; align-items: center; gap: 6px;
   padding: 8px 11px; cursor: pointer; border-bottom: 1px solid var(--border, #f2ede1);
   background: var(--bg-panel, #fffdf8);
 }
 .forb-item:active { background: var(--bg, #f6f1e7); }
-.forb-item.active { background: var(--accent-weak, #eef3ff); }
+/* 选中态与侧栏对齐：accent 低透明渐变底 + 左侧竖条，文字保持正文色（两主题都可读） */
+.forb-item.active {
+  color: var(--text, #33302a);
+  background: linear-gradient(90deg, rgba(var(--accent-rgb), 0.1), rgba(var(--accent-rgb), 0.035));
+  box-shadow: inset 3px 0 0 var(--accent, #c7a66b);
+}
+.forb-item.active .forb-item-title { color: var(--text, #33302a); }
 .forb-item-title { font-size: 12.5px; font-weight: 600; color: var(--text, #33302a); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; min-width: 0; }
 .forb-item-count { font-size: 10px; color: var(--text-sub, #b9b3a5); flex: none; }
 .forb-run { font-size: 9px; color: #34c38f; flex: none; }
@@ -114,8 +123,8 @@
 .forb-empty { padding: 16px; text-align: center; font-size: 12px; color: var(--text-sub, #8a857a); }
 .forb-foot { padding: 6px 10px; font-size: 10px; color: var(--text-sub, #8a857a); text-align: center; border-top: 1px solid var(--border, #f0e9da); background: var(--bg-weak, #faf7ef); }
 
-/* ── 功能菜单（2026-12-07 修订：无图标纯文字行，不分常用/更多） ── */
-.forb-act-scroll { max-height: 60vh; overflow-y: auto; overscroll-behavior: contain; }
+/* ── 功能菜单（无图标纯文字行，不分常用/更多） ── */
+.forb-act-scroll { max-height: 46vh; overflow-y: auto; overscroll-behavior: contain; }
 .forb-act-row {
   display: block; width: 100%; text-align: left;
   padding: 11px 14px; border: none; background: none; cursor: pointer;
