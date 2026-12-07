@@ -17,7 +17,6 @@
  * 相对 overlay root（宿主 fixed 覆盖层，即视口锚定）定位。
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { createPortal } from 'react-dom';
 import { useSessionStore } from './store';
 import { PinIcon, PencilIcon, TrashIcon, FolderIcon } from './icons';
 import { WorkspacePicker } from './WorkspacePicker';
@@ -39,6 +38,9 @@ const PAGE_DEFAULT = 10;            // 默认每页条数
 const PULL_TRIGGER = 40;            // 下拉翻页触发距离
 const PRESS_MS = 500;               // 长按判定
 const POS_KEY = 'chat-lite.fab.pos.v1';   // { dir:{x,y}, act:{x,y} }
+// 面板宽度唯一事实源（JS 几何与 CSS 必须同值，否则面板会压到球）
+const DIR_W = (vw: number) => Math.min(vw * 0.78, 340);  // 目录面板：手机端约 3/4 屏宽
+const ACT_W = 240;                                        // 功能面板
 const PAGE_KEY = 'chat-lite.fab.pagesize.v1';
 
 /* ── 纯函数（供单测） ─────────────────────────────────────────── */
@@ -234,7 +236,10 @@ function SessionActionSheet(props: {
   const AW = 208; const AH = 236; // 近似尺寸，用于夹取
   const ax = Math.min(Math.max(props.anchor?.x ?? window.innerWidth / 2, AW / 2 + 8), window.innerWidth - AW / 2 - 8);
   const ay = Math.min(Math.max(props.anchor?.y ?? window.innerHeight / 2, AH / 2 + 70), window.innerHeight - AH / 2 - 96);
-  return createPortal(
+  // 2026-12-07 修复：不再 portal 到 #plite-overlay-root——目录面板渲染在 overlay-global
+  // 容器（与 overlay-root 同为 fixed z-60，但 DOM 靠后），portal 过去的菜单会被面板盖住。
+  // 改为内联渲染在面板之后（同一 fixed 定位上下文，z-70/71 盖过面板 z-55）。
+  return (
     <>
       <div className="forb-mask" onClick={props.onClose} />
       <div className="forb-sheet forb-sheet-float" role="menu" aria-label="会话操作"
@@ -257,8 +262,7 @@ function SessionActionSheet(props: {
         </div>
         <button type="button" className="forb-sheet-cancel" onClick={props.onClose}>取消</button>
       </div>
-    </>,
-    document.getElementById('plite-overlay-root') ?? document.body,
+    </>
   );
 }
 
@@ -353,7 +357,7 @@ function DirectoryPanel(props: { onClose: () => void; onLeft: boolean; anchor: P
 
   return (
     <>
-      <div className={`forb-pop forb-dir${props.onLeft ? ' pop-left' : ' pop-right'}`} style={panelStyle(props.anchor, 300, Math.min(540, window.innerHeight * 0.74))} role="dialog" aria-label="对话目录">
+      <div className={`forb-pop forb-dir${props.onLeft ? ' pop-left' : ' pop-right'}`} style={{ ...panelStyle(props.anchor, DIR_W(window.innerWidth), Math.min(540, window.innerHeight * 0.74)), width: DIR_W(window.innerWidth) }} role="dialog" aria-label="对话目录">
         <div className="forb-pop-head">
           <b>对话目录</b>
           <span className="forb-hd-info">{q.trim() ? `搜索 ${all.length} 条` : `已加载 ${Math.min(page * size, normal.length)} / ${normal.length}`}</span>
@@ -556,7 +560,7 @@ export function FloatingOrbs() {
       </Orb>
       <Orb kind="act" open={openAct} onToggle={toggleAct}>
         {(_ballY, onLeft, anchor) => (
-          <div className={`forb-pop forb-act${onLeft ? ' pop-left' : ' pop-right'}`} style={panelStyle(anchor, 190, Math.min(480, window.innerHeight * 0.66))} role="dialog" aria-label="快捷功能">
+          <div className={`forb-pop forb-act${onLeft ? ' pop-left' : ' pop-right'}`} style={{ ...panelStyle(anchor, ACT_W, Math.min(480, window.innerHeight * 0.66)), width: ACT_W }} role="dialog" aria-label="快捷功能">
             <div className="forb-pop-head"><b>快捷功能</b><span className="forb-hd-info">{panels.length + actActions.length} 项</span></div>
             <div className="forb-act-scroll">
               <div className="forb-act-grid">
