@@ -1,0 +1,533 @@
+/**
+ * FloatingOrbs：侧边悬浮球（PRD v7，2026-12-07 小陈定稿）。
+ *
+ * 双迷你球（42px）常驻 overlay-global 容器：
+ * - 绿球 = 对话目录：搜索 + 置顶区 + 分页列表（默认 10 条/页，顶部下拉≥40px 自动翻页，
+ *   「加载更多」按钮兜底；置顶条目常驻不计入分页；搜索态不分页）。
+ * - 蓝球 = 功能菜单：一行三格，打开即展示全部入口（无「更多」二级按钮），
+ *   入口多时面板内垂直滚动；入口配置驱动。
+ *
+ * 拖拽规则（两球同引擎、独立实例）：
+ * - 可拖到任意位置停留；仅距左右边缘 ≤56px 时松手吸附贴边（8px 间距，回弹动画）；
+ * - 贴边静止 2s 半隐藏（缩进 60%），拖出/点击恢复，非贴边永不隐藏；
+ * - 两球同侧垂直间距 <50px 自动上下错开 25px；位置 localStorage 按 key 记忆；
+ * - 每球独立展开自己的面板（点谁开谁的）；全局互斥：同一时刻至多一个面板展开。
+ *
+ * 合规：插件 CSS 禁 position:fixed —— 球体/面板均 position:absolute，
+ * 相对 overlay root（宿主 fixed 覆盖层，即视口锚定）定位。
+ */
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
+import { useSessionStore } from './store';
+import { PinIcon, PencilIcon, TrashIcon, FolderIcon } from './icons';
+import { WorkspacePicker } from './WorkspacePicker';
+import { CHANNEL_PANEL_INTENT, CHANNEL_DRAWER_STATE, CHANNEL_DRAWER_EVENT } from '@sdk';
+import { getChatHost } from './index';
+
+/* ── 常量 ─────────────────────────────────────────────────────── */
+
+const BALL = 42;                    // 球直径
+const EDGE_PAD = 8;                 // 贴边留白
+const SNAP_DIST = 56;               // 球心距边 ≤ 该值才吸附
+const TUCK_MS = 2000;               // 贴边静止半隐藏延时
+const TUCK_RATIO = 0.6;             // 缩进比例
+const CLICK_SLOP = 6;               // 位移阈值（>6px 判拖拽）
+const SAME_SIDE_GAP = 50;           // 同侧最小垂直间距
+const SPREAD = 25;                  // 同侧冲突上下错开量
+const TOP_SAFE = 66;                // 顶部让位（导航栏）
+const PAGE_DEFAULT = 10;            // 默认每页条数
+const PULL_TRIGGER = 40;            // 下拉翻页触发距离
+const PRESS_MS = 500;               // 长按判定
+const POS_KEY = 'chat-lite.fab.pos.v1';   // { dir:{x,y}, act:{x,y} }
+const PAGE_KEY = 'chat-lite.fab.pagesize.v1';
+
+/* ── 纯函数（供单测） ─────────────────────────────────────────── */
+
+export interface Pt { x: number; y: number }
+
+/** 视口内夹取（顶让导航、底让工具栏、左右最小 8px） */
+export function clampPos(p: Pt, w: number, vw: number, vh: number, bottomSafe = 90): Pt {
+  const half = w / 2;
+  return {
+    x: Math.min(Math.max(p.x, EDGE_PAD + half), Math.max(EDGE_PAD + half, vw - EDGE_PAD - half)),
+    y: Math.min(Math.max(p.y, TOP_SAFE + half), Math.max(TOP_SAFE + half, vh - bottomSafe - half)),
+  };
+}
+
+/** 是否贴边（球心距左/右边缘 ≤56px） */
+export function nearEdge(p: Pt, vw: number): boolean {
+  return p.x <= SNAP_DIST || vw - p.x <= SNAP_DIST;
+}
+
+/** 吸附：贴边时 x 钉到边缘留白处；不贴边原样返回 */
+export function snapPos(p: Pt, w: number, vw: number): Pt {
+  if (!nearEdge(p, vw)) return p;
+  return { x: p.x <= vw / 2 ? EDGE_PAD + w / 2 : vw - EDGE_PAD - w / 2, y: p.y };
+}
+
+/** 同侧冲突错开：两球同侧且垂直间距 <50px → 各让 25px */
+export function spread(a: Pt, b: Pt, vw: number): [Pt, Pt] {
+  const sameSide = (a.x <= vw / 2 && b.x <= vw / 2) || (a.x > vw / 2 && b.x > vw / 2);
+  if (!sameSide || Math.abs(a.y - b.y) >= SAME_SIDE_GAP) return [a, b];
+  const mid = (a.y + b.y) / 2;
+  const upFirst = a.y <= b.y;
+  return [
+    { x: a.x, y: upFirst ? mid - SPREAD : mid + SPREAD },
+    { x: b.x, y: upFirst ? mid + SPREAD : mid - SPREAD },
+  ];
+}
+
+/** 分页切片 */
+export function pageSlice<T>(list: T[], page: number, size: number): T[] {
+  return list.slice(0, Math.max(1, page) * size);
+}
+
+/** 会话过滤（排除桌宠/小屋会话）+ 搜索 */
+export function visibleSessions(
+  sessions: { id: string; kind?: string; title: string; pinned?: boolean; messages?: { content?: string }[] }[],
+  q: string,
+): typeof sessions {
+  const vis = sessions.filter((s) => s.kind !== 'pet' && !String(s.id ?? '').startsWith('house-'));
+  const k = q.trim().toLowerCase();
+  if (!k) return vis;
+  return vis.filter((s) =>
+    `${s.title} ${s.messages?.[0]?.content ?? ''}`.toLowerCase().includes(k));
+}
+
+/* ── 拖拽引擎 hook ────────────────────────────────────────────── */
+
+interface DragState { id: number; sx: number; sy: number; ox: number; oy: number; moved: boolean }
+
+function useFabDrag(key: string, ballRef: React.RefObject<HTMLDivElement | null>, onMoved: () => void, defaultRow = 0) {
+  const [pos, setPos] = useState<Pt>(() => {
+    try {
+      const saved = JSON.parse(localStorage.getItem(POS_KEY) ?? '{}') as Record<string, Pt>;
+      if (saved[key] && Number.isFinite(saved[key].x) && Number.isFinite(saved[key].y)) return saved[key];
+    } catch { /* 忽略坏数据 */ }
+    // 默认落位：右缘纵向错开（dir 在上、act 在下 58px），避免两球同点重叠
+    return { x: window.innerWidth - 60, y: window.innerHeight * 0.55 + defaultRow * 58 };
+  });
+  const [dragging, setDragging] = useState(false);
+  const [tucked, setTucked] = useState(false);
+  const drag = useRef<DragState | null>(null);
+  const tuckTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const posRef = useRef(pos);
+  posRef.current = pos;
+
+  const save = useCallback((p: Pt) => {
+    try {
+      const all = JSON.parse(localStorage.getItem(POS_KEY) ?? '{}') as Record<string, Pt>;
+      all[key] = p;
+      localStorage.setItem(POS_KEY, JSON.stringify(all));
+    } catch { /* 忽略 */ }
+  }, [key]);
+
+  const armTuck = useCallback(() => {
+    if (tuckTimer.current) clearTimeout(tuckTimer.current);
+    tuckTimer.current = setTimeout(() => {
+      const el = ballRef.current;
+      const p = posRef.current;
+      // 仅贴边（且不在拖拽中）才半隐藏
+      if (el && !drag.current && nearEdge(p, window.innerWidth)) setTucked(true);
+    }, TUCK_MS);
+  }, [ballRef]);
+
+  const disarmTuck = useCallback(() => {
+    if (tuckTimer.current) { clearTimeout(tuckTimer.current); tuckTimer.current = null; }
+    setTucked(false);
+  }, []);
+
+  const onPointerDown = useCallback((e: React.PointerEvent) => {
+    if (e.button !== 0 && e.pointerType === 'mouse') return;
+    drag.current = { id: e.pointerId, sx: e.clientX, sy: e.clientY, ox: posRef.current.x, oy: posRef.current.y, moved: false };
+    try { (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId); } catch { /* 忽略 */ }
+    setDragging(true);
+    setTucked(false);
+    disarmTuck();
+    if (navigator.vibrate) try { navigator.vibrate(8); } catch { /* 忽略 */ }
+  }, [disarmTuck]);
+
+  const onPointerMove = useCallback((e: React.PointerEvent) => {
+    const d = drag.current;
+    if (!d || d.id !== e.pointerId) return;
+    const dx = e.clientX - d.sx, dy = e.clientY - d.sy;
+    if (!d.moved && Math.hypot(dx, dy) <= CLICK_SLOP) return;
+    d.moved = true;
+    setPos(clampPos({ x: d.ox + dx, y: d.oy + dy }, BALL, window.innerWidth, window.innerHeight));
+  }, []);
+
+  const endDrag = useCallback((e: React.PointerEvent) => {
+    const d = drag.current;
+    if (!d || d.id !== e.pointerId) return;
+    drag.current = null;
+    setDragging(false);
+    if (d.moved) {
+      const snapped = snapPos(clampPos({ x: posRef.current.x, y: posRef.current.y }, BALL, window.innerWidth, window.innerHeight), BALL, window.innerWidth);
+      setPos(snapped);
+      save(snapped);
+      onMoved();
+      armTuck();
+    }
+    return d.moved; // false = 视为点击
+  }, [armTuck, onMoved, save]);
+
+  useEffect(() => { armTuck(); return () => { if (tuckTimer.current) clearTimeout(tuckTimer.current); }; }, [armTuck]);
+
+  return { pos, setPos, save, dragging, tucked, disarmTuck, armTuck, handlers: { onPointerDown, onPointerMove, onPointerUp: endDrag, onPointerCancel: endDrag } };
+}
+
+/* ── 会话菜单（复用侧栏能力：置顶/重命名/清空/删除/工作区） ───── */
+
+function SessionActionSheet(props: {
+  sessionId: string | null;
+  onClose: () => void;
+  onRename: (id: string) => void;
+  onWorkspace: (id: string) => void;
+}) {
+  const sessions = useSessionStore((s) => s.sessions);
+  const togglePin = useSessionStore((s) => s.togglePinSession);
+  const deleteSession = useSessionStore((s) => s.deleteSession);
+  const s = sessions.find((x) => x.id === props.sessionId);
+  if (!props.sessionId || !s) return null;
+  const title = s.title !== '新会话' ? s.title : (s.messages?.[0]?.content?.slice(0, 18) ?? '新会话');
+  const act = (fn: () => void) => () => { fn(); props.onClose(); };
+  return createPortal(
+    <>
+      <div className="forb-mask" onClick={props.onClose} />
+      <div className="forb-sheet" role="menu" aria-label="会话操作">
+        <div className="forb-sheet-title">{title}</div>
+        <div className="forb-sheet-grid">
+          <button type="button" className="forb-cell" onClick={act(() => togglePin(s.id))}>
+            <span className="forb-cell-ic"><PinIcon filled={s.pinned} /></span>
+            <span className="forb-cell-lb">{s.pinned ? '取消置顶' : '置顶'}</span>
+          </button>
+          <button type="button" className="forb-cell" onClick={act(() => props.onRename(s.id))}>
+            <span className="forb-cell-ic"><PencilIcon /></span><span className="forb-cell-lb">重命名</span>
+          </button>
+          <button type="button" className="forb-cell" onClick={act(() => props.onWorkspace(s.id))}>
+            <span className="forb-cell-ic"><FolderIcon /></span><span className="forb-cell-lb">工作目录</span>
+          </button>
+          <button type="button" className="forb-cell danger" onClick={act(() => { if (window.confirm(`确定删除「${title}」？删除后不可恢复。`)) deleteSession(s.id); })}>
+            <span className="forb-cell-ic"><TrashIcon /></span><span className="forb-cell-lb">删除</span>
+          </button>
+        </div>
+        <button type="button" className="forb-sheet-cancel" onClick={props.onClose}>取消</button>
+      </div>
+    </>,
+    document.getElementById('plite-overlay-root') ?? document.body,
+  );
+}
+
+/* ── 对话目录面板 ─────────────────────────────────────────────── */
+
+function DirectoryPanel(props: { onClose: () => void; ballY: number; onLeft: boolean }) {
+  const sessions = useSessionStore((s) => s.sessions);
+  const activeId = useSessionStore((s) => s.activeId);
+  const runningLoops = useSessionStore((s) => s.runningLoops);
+  const setActive = useSessionStore((s) => s.setActive);
+  const createSession = useSessionStore((s) => s.createSession);
+  const renameSession = useSessionStore((s) => s.renameSession);
+  const [q, setQ] = useState('');
+  const [size, setSize] = useState<number>(() => {
+    const v = Number(localStorage.getItem(PAGE_KEY));
+    return v === 20 || v === 50 ? v : PAGE_DEFAULT;
+  });
+  const [page, setPage] = useState(1);
+  const [menuFor, setMenuFor] = useState<string | null>(null);
+  const [renaming, setRenaming] = useState<{ id: string; value: string } | null>(null);
+  const [wsFor, setWsFor] = useState<string | null>(null);
+  const setSessionWorkspace = useSessionStore((s) => s.setSessionWorkspace);
+  const setSessionLinkedWorkspaces = useSessionStore((s) => s.setSessionLinkedWorkspaces);
+  const listRef = useRef<HTMLDivElement | null>(null);
+  const pressTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const pressFired = useRef(false);
+
+  useEffect(() => { setPage(1); }, [q, size]);
+
+  const all = useMemo(() => visibleSessions(sessions, q), [sessions, q]);
+  const pinned = useMemo(() => all.filter((s) => s.pinned), [all]);
+  const normal = useMemo(() => all.filter((s) => !s.pinned), [all]);
+  const shown = useMemo(() => (q.trim() ? normal : pageSlice(normal, page, size)), [normal, q, page, size]);
+  const hasMore = !q.trim() && normal.length > page * size;
+
+  const titleOf = (id: string) => {
+    const s = sessions.find((x) => x.id === id);
+    return s ? (s.title !== '新会话' ? s.title : (s.messages?.[0]?.content?.slice(0, 18) ?? '新会话')) : id;
+  };
+
+  // 顶部下拉自动翻页（触摸）
+  const onTouchStart = (e: React.TouchEvent) => {
+    const el = listRef.current;
+    if (!el || el.scrollTop > 0 || q.trim() || !hasMore) return;
+    el.dataset.pullY = String(e.touches[0].clientY);
+  };
+  const onTouchMove = (e: React.TouchEvent) => {
+    const el = listRef.current;
+    if (!el || el.dataset.pullY === undefined) return;
+    const dy = e.touches[0].clientY - Number(el.dataset.pullY);
+    if (dy > 0 && el.scrollTop <= 0) el.dataset.pulling = dy > PULL_TRIGGER ? '1' : '';
+  };
+  const onTouchEnd = () => {
+    const el = listRef.current;
+    if (!el) return;
+    if (el.dataset.pulling === '1') { setPage((p) => p + 1); }
+    delete el.dataset.pullY; delete el.dataset.pulling;
+  };
+
+  const row = (s: (typeof all)[number]) => {
+    const running = Boolean(runningLoops[s.id]);
+    const title = s.title !== '新会话' ? s.title : (s.messages?.[0]?.content?.slice(0, 18) ?? '新会话');
+    return (
+      <div
+        key={s.id}
+        className={`forb-item${s.id === activeId ? ' active' : ''}`}
+        role="button" tabIndex={0}
+        onClick={() => {
+          if (pressFired.current) { pressFired.current = false; return; } // 长按后的 click 不切会话
+          setActive(s.id); props.onClose();
+        }}
+        onKeyDown={(e) => { if (e.key === 'Enter') { setActive(s.id); props.onClose(); } }}
+        onPointerDown={(e) => {
+          if ((e.target as HTMLElement).closest('.forb-kebab')) return;
+          pressFired.current = false;
+          pressTimer.current = setTimeout(() => { pressFired.current = true; setMenuFor(s.id); if (navigator.vibrate) try { navigator.vibrate(12); } catch { /* 忽略 */ } }, PRESS_MS);
+        }}
+        onPointerUp={() => { if (pressTimer.current) { clearTimeout(pressTimer.current); pressTimer.current = null; } }}
+        onPointerLeave={() => { if (pressTimer.current) { clearTimeout(pressTimer.current); pressTimer.current = null; } }}
+      >
+        <span className="forb-item-title">{title}</span>
+        {running && <span className="forb-run"><i />执行中</span>}
+        {s.pinned && <span className="forb-pin-tag">置顶</span>}
+        <span className="forb-item-count">{s.messages?.length ?? 0}</span>
+        <button type="button" className="forb-kebab" aria-label={`会话操作 ${title}`}
+          onClick={(e) => { e.stopPropagation(); setMenuFor(s.id); }}>⋮</button>
+      </div>
+    );
+  };
+
+  return (
+    <>
+      <div className="forb-pop forb-dir" style={{ top: Math.max(70, props.ballY - 40) }} role="dialog" aria-label="对话目录">
+        <div className="forb-pop-head">
+          <b>对话目录</b>
+          <span className="forb-hd-info">{q.trim() ? `搜索 ${all.length} 条` : `已加载 ${Math.min(page * size, normal.length)} / ${normal.length}`}</span>
+          <button type="button" className="forb-hd-btn" onClick={() => { createSession(); props.onClose(); }}>＋ 新建</button>
+        </div>
+        <div className="forb-search">
+          <input type="search" placeholder="搜索会话标题 / 首条消息…" value={q} onChange={(e) => setQ(e.target.value)} aria-label="搜索会话" />
+          <select value={size} onChange={(e) => setSize(Number(e.target.value))} aria-label="每页条数" className="forb-pagesize">
+            {[10, 20, 50].map((n) => <option key={n} value={n}>{n}条/页</option>)}
+          </select>
+        </div>
+        <div className="forb-list" ref={listRef} onTouchStart={onTouchStart} onTouchMove={onTouchMove} onTouchEnd={onTouchEnd}>
+          {pinned.length > 0 && <div className="forb-sec">📍 置顶</div>}
+          {pinned.map(row)}
+          {pinned.length > 0 && <div className="forb-sec">全部会话</div>}
+          {all.length === 0 && <div className="forb-empty">{q.trim() ? '无匹配会话' : '尚无对话记录'}</div>}
+          {shown.map(row)}
+          {hasMore && (
+            <button type="button" className="forb-loadmore" onClick={() => setPage((p) => p + 1)}>
+              加载下一页（{size} 条）▾
+            </button>
+          )}
+        </div>
+        <div className="forb-foot">{q.trim() ? '搜索态不分页' : '下拉列表顶部可自动翻页 · 点 ⋮ 或长按唤起会话菜单'}</div>
+      </div>
+      {menuFor && (
+        <SessionActionSheet
+          sessionId={menuFor}
+          onClose={() => setMenuFor(null)}
+          onRename={(id) => setRenaming({ id, value: titleOf(id) })}
+          onWorkspace={(id) => { setWsFor(id); }}
+        />
+      )}
+      {wsFor && (
+        <WorkspacePicker
+          session={{
+            id: wsFor,
+            title: titleOf(wsFor),
+            workspaceId: sessions.find((x) => x.id === wsFor)?.workspaceId,
+            linkedWorkspaceIds: sessions.find((x) => x.id === wsFor)?.linkedWorkspaceIds,
+          }}
+          onPick={(workspaceId) => { setSessionWorkspace(wsFor, workspaceId); setWsFor(null); setMenuFor(null); }}
+          onToggleLinked={(wid) => {
+            const s = sessions.find((x) => x.id === wsFor);
+            if (!s) return;
+            const cur = s.linkedWorkspaceIds ?? [];
+            setSessionLinkedWorkspaces(wsFor, cur.includes(wid) ? cur.filter((x) => x !== wid) : [...cur, wid].slice(0, 3));
+          }}
+          onClose={() => setWsFor(null)}
+        />
+      )}
+      {renaming && (
+        <div className="forb-dlg" role="dialog" aria-label="重命名会话">
+          <div className="forb-dlg-bg" onClick={() => setRenaming(null)} />
+          <div className="forb-dlg-box">
+            <h5>重命名会话</h5>
+            <input
+              value={renaming.value}
+              autoFocus
+              onChange={(e) => setRenaming({ id: renaming.id, value: e.target.value })}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') { renameSession(renaming.id, renaming.value.trim() || '新会话'); setRenaming(null); }
+                else if (e.key === 'Escape') setRenaming(null);
+              }}
+            />
+            <div className="forb-dlg-row">
+              <button type="button" onClick={() => setRenaming(null)}>取消</button>
+              <button type="button" className="pri" onClick={() => { const v = renaming.value.trim(); if (v) renameSession(renaming.id, v); setRenaming(null); }}>保存</button>
+            </div>
+          </div>
+        </div>
+      )}
+    </>
+  );
+}
+
+/* ── 功能菜单面板（一行三格，全展开，面板内滚动） ────────────── */
+
+interface ActEntry { icon: string; label: string; bg: string; run: () => void }
+function buildEntries(api: {
+  createSession: () => void;
+  openPanel: (title: string) => void;
+  notify: (title: string, body: string) => Promise<void>;
+}): { sec: string; items: ActEntry[] }[] {
+  return [
+    {
+      sec: '常用',
+      items: [
+        { icon: '✏️', label: '记一笔', bg: '#e3f4ea', run: () => api.openPanel('记账') },
+        { icon: '📊', label: '记账统计', bg: '#e8f0e3', run: () => api.openPanel('记账') },
+        { icon: '🔔', label: '发通知', bg: '#fdeeee', run: () => { void api.notify('悬浮球通知', '来自功能菜单的测试通知'); } },
+        { icon: '🧩', label: '打开面板', bg: '#e8eefb', run: () => api.openPanel('能力') },
+        { icon: '💬', label: '新建会话', bg: '#e6f3f7', run: () => api.createSession() },
+      ],
+    },
+    {
+      sec: '更多能力',
+      items: [
+        { icon: '📂', label: '文件面板', bg: '#f4efe3', run: () => api.openPanel('文件') },
+        { icon: '⏰', label: '定时任务', bg: '#e8eefb', run: () => api.openPanel('定时') },
+        { icon: '🛒', label: '插件商城', bg: '#e6f3f7', run: () => api.openPanel('商城') },
+        { icon: '🧠', label: '长期记忆', bg: '#e8f0e3', run: () => api.openPanel('记忆') },
+        { icon: '📋', label: '通知中心', bg: '#fdeeee', run: () => api.openPanel('通知') },
+        { icon: '🏷', label: '版本', bg: '#f4efe3', run: () => api.openPanel('版本') },
+      ],
+    },
+  ];
+}
+
+/* ── 单球 ─────────────────────────────────────────────────────── */
+
+function Orb(props: {
+  kind: 'dir' | 'act';
+  open: boolean;
+  onToggle: () => void;
+  children: (ballY: number, onLeft: boolean) => React.ReactNode;
+}) {
+  const ref = useRef<HTMLDivElement | null>(null);
+  const drag = useFabDrag(props.kind, ref, () => undefined, props.kind === 'act' ? 1 : 0);
+  const { pos } = drag;
+  const onLeft = pos.x <= window.innerWidth / 2;
+  const style: React.CSSProperties = {
+    left: pos.x - BALL / 2,
+    top: pos.y - BALL / 2,
+    width: BALL,
+    height: BALL,
+    ...(drag.tucked ? { transform: `translateX(${onLeft ? -TUCK_RATIO * BALL : TUCK_RATIO * BALL}px)` } : {}),
+  };
+  return (
+    <>
+      <div
+        ref={ref}
+        className={`forb-ball forb-${props.kind}${drag.dragging ? ' dragging' : ''}${drag.tucked ? ' tucked' : ''}${props.open ? ' open' : ''}${onLeft ? ' at-left' : ' at-right'}`}
+        style={style}
+        role="button" tabIndex={0}
+        aria-label={props.kind === 'dir' ? '对话目录' : '功能菜单'}
+        {...drag.handlers}
+        onPointerUp={(e) => { const moved = drag.handlers.onPointerUp(e); if (!moved) props.onToggle(); }}
+        onPointerCancel={(e) => { drag.handlers.onPointerCancel(e); }}
+        onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); props.onToggle(); } }}
+      >
+        <span className="forb-grip" />
+        <span className="forb-ic">{props.kind === 'dir' ? '💬' : '＋'}</span>
+        {props.kind === 'dir' && <span className="forb-dot" />}
+      </div>
+      {props.open && props.children(pos.y, onLeft)}
+    </>
+  );
+}
+
+/* ── 出口组件 ─────────────────────────────────────────────────── */
+
+export function FloatingOrbs() {
+  const [openDir, setOpenDir] = useState(false);
+  const [openAct, setOpenAct] = useState(false);
+  const createSession = useSessionStore((s) => s.createSession);
+
+  // 全局互斥：开一个收另一个
+  const toggleDir = useCallback(() => { setOpenDir((v) => { if (!v) setOpenAct(false); return !v; }); }, []);
+  const toggleAct = useCallback(() => { setOpenAct((v) => { if (!v) setOpenDir(false); return !v; }); }, []);
+
+  // 点面板外收起
+  useEffect(() => {
+    if (!openDir && !openAct) return;
+    const onDown = (e: PointerEvent) => {
+      const t = e.target as HTMLElement;
+      if (t.closest('.forb-ball') || t.closest('.forb-pop') || t.closest('.forb-sheet') || t.closest('.forb-dlg-box')) return;
+      setOpenDir(false); setOpenAct(false);
+    };
+    document.addEventListener('pointerdown', onDown);
+    return () => document.removeEventListener('pointerdown', onDown);
+  }, [openDir, openAct]);
+
+  /** 面板直达：写抽屉态 + 派发 drawer/panel 意图事件（notification-center requestPanel 同链路） */
+  const openPanel = useCallback((title: string) => {
+    const w = window as unknown as Record<string, unknown>;
+    w[CHANNEL_DRAWER_STATE] = 'panel';
+    window.dispatchEvent(new CustomEvent(CHANNEL_DRAWER_EVENT, { detail: 'panel' }));
+    window.dispatchEvent(new CustomEvent(CHANNEL_PANEL_INTENT, { detail: { slot: 'panel', title } }));
+  }, []);
+  const entries = useMemo(() => buildEntries({
+    createSession: () => { createSession(); setOpenAct(false); },
+    openPanel: (title) => { openPanel(title); setOpenAct(false); },
+    notify: async (title, body) => {
+      // 经宿主 cap 总线推通知（notification-center 的 cap.ui.notify；toast + inbox 同路）
+      try { await getChatHost()?.dispatch({ target: 'cap.ui.notify', action: 'push', payload: { title, body, level: 'info' } }); }
+      catch { /* 通知插件禁用/未授权：静默 */ }
+      setOpenAct(false);
+    },
+  }), [createSession, openPanel]);
+
+  return (
+    <div className="forb-root">
+      <Orb kind="dir" open={openDir} onToggle={toggleDir}>
+        {(ballY, onLeft) => <DirectoryPanel onClose={() => setOpenDir(false)} ballY={ballY} onLeft={onLeft} />}
+      </Orb>
+      <Orb kind="act" open={openAct} onToggle={toggleAct}>
+        {() => (
+          <div className="forb-pop forb-act" role="dialog" aria-label="快捷功能">
+            <div className="forb-pop-head"><b>快捷功能</b></div>
+            <div className="forb-act-scroll">
+              {entries.map((sec) => (
+                <div key={sec.sec}>
+                  <div className="forb-sec">{sec.sec}</div>
+                  <div className="forb-act-grid">
+                    {sec.items.map((it) => (
+                      <button key={it.label} type="button" className="forb-act-cell" onClick={it.run}>
+                        <span className="forb-act-ic" style={{ background: it.bg }}>{it.icon}</span>
+                        <span className="forb-act-lb">{it.label}</span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+      </Orb>
+    </div>
+  );
+}
+
+export { BALL, SNAP_DIST, TUCK_MS };

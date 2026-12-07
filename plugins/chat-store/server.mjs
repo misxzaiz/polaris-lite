@@ -68,6 +68,8 @@ function summarize(session) {
   return {
     id: String(session.id),
     title: typeof session.title === 'string' ? session.title : '新会话',
+    // 置顶标记随索引下发（悬浮球目录的置顶区数据源；侧栏走全文档另有通道）
+    ...(session.pinned ? { pinned: true } : {}),
     createdAt: Number(session.createdAt) || 0,
     msgCount: messages.length,
     lastMsgPreview: preview,

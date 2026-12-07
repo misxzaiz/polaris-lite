@@ -42,6 +42,9 @@ export type { StreamEnvelope } from './runnerTypes';
 import type { StreamEnvelope } from './runnerTypes';
 // 插件自带样式：会话侧栏 / 消息流 / 空态 / Markdown / 工具卡（原先散落在宿主 src/styles.css）
 import './chat.css';
+// 侧边悬浮球（PRD v7）：对话目录 + 功能菜单双迷你球
+import { FloatingOrbs } from './FloatingOrbs';
+import './floating-orbs.css';
 // 上下文透视：状态条 + 详情抽屉样式（spec docs/context-insight-plan.md）
 import './context.css';
 import { SRV } from './serverApi';
@@ -161,6 +164,8 @@ export const chatLitePlugin: LitePlugin = {
         // 分区显隐可配置；被隐藏的功能在这里永远找得回来）。order 35 紧挨通知(34)。
         { slot: 'panel', component: 'ChatSettingsPanel', order: 35, title: '设置' },
       ],
+      // 侧边悬浮球（PRD v7）：常驻挂件挂 overlay-global 容器（拖拽/贴边/半隐藏自管理）
+      containers: [{ container: 'overlay-global', component: 'FloatingOrbs', order: 60 }],
     },
   },
   setup(api) {
@@ -1018,6 +1023,6 @@ export function clearPending(): void {
   if (st.activeId) st.clearPending(st.activeId);
 }
 
-export const chatComponents = { SessionSidebar, MessageStream, ChatInput, ChatSettingsPanel };
+export const chatComponents = { SessionSidebar, MessageStream, ChatInput, ChatSettingsPanel, FloatingOrbs };
 
 export default chatLitePlugin;
