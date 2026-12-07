@@ -40,7 +40,7 @@
 }
 .forb-grip::before { left: 2px; }
 .forb-grip::after { right: 2px; }
-.forb-ball.at-left .forb-grip, .forb-ball.at-right .forb-grip { opacity: 0.4; }
+.forb-ball.at-left .forb-grip, .forb-ball.at-right .forb-grip { opacity: 0; }
 .forb-ball.dragging .forb-grip { opacity: 0.95; }
 .forb-dot {
   position: absolute; top: -2px; right: -2px; width: 12px; height: 12px; border-radius: 50%;
