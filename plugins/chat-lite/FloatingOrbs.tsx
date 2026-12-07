@@ -82,6 +82,35 @@ export function pageSlice<T>(list: T[], page: number, size: number): T[] {
   return list.slice(0, Math.max(1, page) * size);
 }
 
+/** 面板锚定球的几何（2026-12-07 小陈定稿：球在哪，面板就在哪弹出，球保持原位不挪动）。
+ *  - 球在右半屏 → 面板向左展开，面板右缘贴球左缘留 GAP；球在左半屏 → 向右展开；
+ *  - 垂直方向：面板中心尽量对齐球心，越界则钳回屏内（顶让 TOP_SAFE、底让 bottomSafe）；
+ *  - 展开瞬间计算一次，之后拖球面板不跟随（锚定不实时）。
+ *  返回面板 left/top（overlay absolute 坐标，即视口坐标）。 */
+export const PANEL_GAP = 6;
+export function panelGeom(
+  ball: Pt,
+  panelW: number,
+  panelH: number,
+  vw: number,
+  vh: number,
+  bottomSafe = 90,
+  gap = PANEL_GAP,
+): Pt {
+  const ballLeft = ball.x - BALL / 2;
+  const ballRight = ball.x + BALL / 2;
+  // 球在右半屏 → 面板在其左侧：面板右缘 = 球左缘 - gap
+  const leftWhenRight = ballLeft - gap - panelW;
+  // 球在左半屏 → 面板在其右侧：面板左缘 = 球右缘 + gap
+  const leftWhenLeft = ballRight + gap;
+  const left = ball.x > vw / 2 ? leftWhenRight : leftWhenLeft;
+  // 垂直：面板中心对齐球心，钳回屏内
+  const top = ball.y - panelH / 2;
+  const minTop = TOP_SAFE;
+  const maxTop = vh - bottomSafe - panelH;
+  return { x: Math.min(Math.max(left, EDGE_PAD), Math.max(EDGE_PAD, vw - EDGE_PAD - panelW)), y: Math.min(Math.max(top, minTop), Math.max(minTop, maxTop)) };
+}
+
 /** 会话过滤（排除桌宠/小屋会话）+ 搜索 */
 export function visibleSessions(
   sessions: { id: string; kind?: string; title: string; pinned?: boolean; messages?: { content?: string }[] }[],
@@ -227,7 +256,7 @@ function SessionActionSheet(props: {
 
 /* ── 对话目录面板 ─────────────────────────────────────────────── */
 
-function DirectoryPanel(props: { onClose: () => void; ballY: number; onLeft: boolean }) {
+function DirectoryPanel(props: { onClose: () => void; onLeft: boolean; anchor: Pt }) {
   const sessions = useSessionStore((s) => s.sessions);
   const activeId = useSessionStore((s) => s.activeId);
   const runningLoops = useSessionStore((s) => s.runningLoops);
@@ -316,7 +345,7 @@ function DirectoryPanel(props: { onClose: () => void; ballY: number; onLeft: boo
 
   return (
     <>
-      <div className={`forb-pop forb-dir${props.onLeft ? ' pop-left' : ' pop-right'}`} style={{ top: Math.max(70, props.ballY - 40) }} role="dialog" aria-label="对话目录">
+      <div className={`forb-pop forb-dir${props.onLeft ? ' pop-left' : ' pop-right'}`} style={panelStyle(props.anchor, 300, Math.min(540, window.innerHeight * 0.74))} role="dialog" aria-label="对话目录">
         <div className="forb-pop-head">
           <b>对话目录</b>
           <span className="forb-hd-info">{q.trim() ? `搜索 ${all.length} 条` : `已加载 ${Math.min(page * size, normal.length)} / ${normal.length}`}</span>
@@ -416,19 +445,15 @@ function Orb(props: {
   kind: 'dir' | 'act';
   open: boolean;
   onToggle: () => void;
-  children: (ballY: number, onLeft: boolean) => React.ReactNode;
+  children: (ballY: number, onLeft: boolean, anchor: Pt) => React.ReactNode;
 }) {
   const ref = useRef<HTMLDivElement | null>(null);
   const drag = useFabDrag(props.kind, ref, () => undefined, props.kind === 'act' ? 1 : 0);
   const { pos } = drag;
   const onLeft = pos.x <= window.innerWidth / 2;
-  // 面板展开时球贴在面板边一侧、与面板边留 6px、球心对齐面板垂直中央（手绘图定稿）：
-  // 面板让出球位贴边弹出（CSS right/left:56px）→ 面板边 = 56；
-  // 球在面板「外侧」：球心 x = 面板边 ∓ (6 + BALL/2)
-  // 面板垂直居中（CSS top:50%）→ 球心 y 钉到视口中央
-  const PANEL_GAP = 6;
-  const bx = props.open ? (onLeft ? 56 - PANEL_GAP - BALL / 2 : window.innerWidth - 56 + PANEL_GAP + BALL / 2) : pos.x;
-  const by = props.open ? window.innerHeight / 2 : pos.y;
+  // 面板展开时球保持原位（不挪动、不贴面板）——面板锚定球旁弹出（panelGeom），球在哪面板在哪
+  const bx = pos.x;
+  const by = pos.y;
   const style: React.CSSProperties = {
     left: bx - BALL / 2,
     top: by - BALL / 2,
@@ -453,12 +478,18 @@ function Orb(props: {
         <span className="forb-ic">{props.kind === 'dir' ? '💬' : '＋'}</span>
         {props.kind === 'dir' && <span className="forb-dot" />}
       </div>
-      {props.open && props.children(by, onLeft)}
+      {props.open && props.children(by, onLeft, { x: bx, y: by })}
     </>
   );
 }
 
 /* ── 出口组件 ─────────────────────────────────────────────────── */
+
+/** 面板锚定球旁的内联定位（球在哪，面板在哪展开；展开瞬间定住不实时跟随） */
+function panelStyle(anchor: Pt, panelW: number, panelH: number): React.CSSProperties {
+  const g = panelGeom(anchor, panelW, panelH, window.innerWidth, window.innerHeight);
+  return { left: g.x, top: g.y, right: 'auto' };
+}
 
 export function FloatingOrbs() {
   const [openDir, setOpenDir] = useState(false);
@@ -513,11 +544,11 @@ export function FloatingOrbs() {
         <div className="forb-scrim" onClick={() => { setOpenDir(false); setOpenAct(false); }} aria-hidden="true" />
       )}
       <Orb kind="dir" open={openDir} onToggle={toggleDir}>
-        {(ballY, onLeft) => <DirectoryPanel onClose={() => setOpenDir(false)} ballY={ballY} onLeft={onLeft} />}
+        {(_ballY, onLeft, anchor) => <DirectoryPanel onClose={() => setOpenDir(false)} onLeft={onLeft} anchor={anchor} />}
       </Orb>
       <Orb kind="act" open={openAct} onToggle={toggleAct}>
-        {(ballY, onLeft) => (
-          <div className={`forb-pop forb-act${onLeft ? ' pop-left' : ' pop-right'}`} style={{ top: Math.max(70, ballY - 40) }} role="dialog" aria-label="快捷功能">
+        {(_ballY, onLeft, anchor) => (
+          <div className={`forb-pop forb-act${onLeft ? ' pop-left' : ' pop-right'}`} style={panelStyle(anchor, 190, Math.min(480, window.innerHeight * 0.66))} role="dialog" aria-label="快捷功能">
             <div className="forb-pop-head"><b>快捷功能</b><span className="forb-hd-info">{panels.length + actActions.length} 项</span></div>
             <div className="forb-act-scroll">
               {actActions.map((it) => (

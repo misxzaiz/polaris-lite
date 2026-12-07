@@ -42,19 +42,21 @@ await page.mouse.move(405,500,{steps:8}); await page.mouse.up();
 await new Promise(r=>setTimeout(r,400));
 const sn = await page.$eval('.forb-ball.forb-dir', e=>({x:parseFloat(e.style.left),w:e.offsetWidth,vw:innerWidth}));
 check('近缘≤56px 吸附贴边', Math.abs(sn.x-(sn.vw-8-sn.w))<3, `x=${sn.x}`);
+const ballXBeforeOpen = sn.x; // 开面板前的吸附位（第 6 步球应保持这里不动）
 
 // 5. 贴边静止 2s 半隐藏
 await new Promise(r=>setTimeout(r,2400));
 check('贴边静止 2s 半隐藏', await page.$eval('.forb-ball.forb-dir', e=>e.className.includes('tucked')));
 
-// 6. 点击恢复+展开目录（球贴面板右侧外、垂直居中）
+// 6. 点击恢复+展开目录（球保持原位；面板锚定球旁：球在面板左缘外 6px，面板垂直中心≈球心）
 await poke('.forb-ball.forb-dir');
 await new Promise(r=>setTimeout(r,600));
 const popBox = await page.evaluate(()=>{const p=document.querySelector('.forb-pop.forb-dir');if(!p)return null;const r=p.getBoundingClientRect();return {l:r.left,r:r.right,t:r.top,b:r.bottom};});
 const ballBox = await page.evaluate(()=>{const b=document.querySelector('.forb-ball.forb-dir');if(!b)return null;const r=b.getBoundingClientRect();return {l:r.left,r:r.right,t:r.top,b:r.bottom};});
 check('点击恢复并展开目录', popBox!==null && await page.$eval('.forb-ball.forb-dir', e=>!e.className.includes('tucked')));
-check('球贴面板右缘外侧（间隔≈6px，不压面板）', !!popBox&&!!ballBox && Math.abs(ballBox.l - popBox.r - 6) < 8, `gap=${(ballBox.l-popBox.r).toFixed(1)}`);
-check('球心≈面板垂直中央', !!popBox&&!!ballBox && Math.abs((ballBox.t+ballBox.b)/2 - (popBox.t+popBox.b)/2) < 130, `ballCy=${(((ballBox?.t??0)+(ballBox?.b??0))/2).toFixed(0)} panelCy=${(((popBox?.t??0)+(popBox?.b??0))/2).toFixed(0)}`);
+check('球保持原位（不被面板吸走）', !!popBox&&!!ballBox && Math.abs(ballBox.l - ballXBeforeOpen) < 2, `ballL=${ballBox?.l.toFixed(0)} before=${ballXBeforeOpen}`);
+check('面板贴球左缘外≈6px（球在面板右侧）', !!popBox&&!!ballBox && Math.abs(popBox.r - ballBox.l + 6) < 10, `gap=${(ballBox.l-popBox.r).toFixed(1)}`);
+check('面板垂直中心≈球心', !!popBox&&!!ballBox && Math.abs((ballBox.t+ballBox.b)/2 - (popBox.t+popBox.b)/2) < 140, `ballCy=${(((ballBox?.t??0)+(ballBox?.b??0))/2).toFixed(0)} panelCy=${(((popBox?.t??0)+(popBox?.b??0))/2).toFixed(0)}`);
 
 // 7. 分页
 const c0 = await page.$$eval('.forb-list .forb-item', els=>els.length);
