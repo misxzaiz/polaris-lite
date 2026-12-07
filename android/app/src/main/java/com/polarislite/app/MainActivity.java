@@ -424,7 +424,12 @@ public class MainActivity extends BridgeActivity {
                 try { bound = new ServerSocket(p, 8, InetAddress.getByName("127.0.0.1")); proxyPort = p; break; }
                 catch (Exception busy) { /* 端口被占，试下一个候选 */ }
             }
-            if (bound == null) { proxyPort = 0; return null; }
+            if (bound == null) {
+                // 全部候选端口被占 → 回退直连（无安全上下文，剪贴板/定位会退化），必留痕
+                proxyPort = 0;
+                if (nativeBridge != null) nativeBridge.pushDoctorLog("net.proxy", "warn", "代理端口全被占，回退直连 " + upstreamUrl);
+                return null;
+            }
             final ServerSocket server = bound;
             proxyUpstreamBase = host;
             Thread t = new Thread(() -> {
@@ -444,6 +449,7 @@ public class MainActivity extends BridgeActivity {
             return "http://127.0.0.1:" + proxyPort + "/";
         } catch (Exception e) {
             proxyPort = 0;
+            if (nativeBridge != null) nativeBridge.pushDoctorLog("net.proxy", "error", "代理启动失败，回退直连: " + e.getClass().getSimpleName());
             return null;
         }
     }
@@ -473,10 +479,20 @@ public class MainActivity extends BridgeActivity {
      *  `started` 守卫使登录成功后不重握手（见 plugins/phone-agent/index.tsx auth-changed）。
      *  别再把 401 归到反代上——这条注释曾经就是这么写的，导致排查反复跑偏。 */
     private void pipe(Socket client, String upstreamHost) {
+        final long t0 = System.currentTimeMillis();
         try {
             java.net.URL up = new java.net.URL(upstreamHost);
             int upPort = up.getPort() < 0 ? (up.getProtocol().equals("https") ? 443 : 80) : up.getPort();
-            Socket serverSock = new Socket(up.getHost(), upPort);
+            Socket serverSock;
+            try {
+                serverSock = new Socket();
+                // 连接超时 5s：上游不可达时快速失败并留痕，不再无限挂起（挂起=页面转圈不可用）
+                serverSock.connect(new java.net.InetSocketAddress(up.getHost(), upPort), 5000);
+            } catch (Exception ce) {
+                proxyLog("net.upstream", "error", "上游连接失败: " + ce.getClass().getSimpleName() + " " + upstreamHost, t0);
+                try { client.close(); } catch (Exception ignored) { }
+                return;
+            }
             serverSock.setTcpNoDelay(true);
             java.io.InputStream clientRaw = client.getInputStream();
             java.io.OutputStream upOut = serverSock.getOutputStream();
@@ -511,10 +527,24 @@ public class MainActivity extends BridgeActivity {
             up1.start();
             // 下行（上游→客户端，响应头+体；SSE 逐字节直通）
             copy(serverSock.getInputStream(), client.getOutputStream());
-        } catch (Exception ignored) {
+            // 成功链路低频采样（1/20）：错误必记，成功抽样控量，耗时分布回答「代理慢不慢」
+            if (java.util.concurrent.ThreadLocalRandom.current().nextInt(20) == 0) {
+                proxyLog("net.proxy", "debug", "ok " + upstreamHost, t0);
+            }
+        } catch (Exception e) {
+            proxyLog("net.proxy", "warn", "pipe 异常: " + e.getClass().getSimpleName(), t0);
         } finally {
             try { client.close(); } catch (Exception ignored) { }
         }
+    }
+
+    /** 反代可观测性（app-doctor 三期）：关键事件经 PolarisNative.pushDoctorLog 推进
+     *  app-doctor 环形缓冲（原生不发 HTTP）。错误必记，成功按 1/20 抽样。 */
+    private void proxyLog(String kind, String level, String msg, long t0) {
+        try {
+            long ms = System.currentTimeMillis() - t0;
+            if (nativeBridge != null) nativeBridge.pushDoctorLog(kind, level, msg + " (" + ms + "ms)");
+        } catch (Exception ignored) { }
     }
 
     private static void copy(InputStream in, OutputStream out) throws java.io.IOException {

@@ -57,7 +57,24 @@ test('app-doctor 二期：log.push handler 必须存在且不过度暴露（kind
   const i = bridge.indexOf('"log.push"');
   const seg = bridge.slice(i, i + 900);
   assert.match(seg, /__appDoctorPush/, 'log.push 必须落到网页层入口');
-  assert.doesNotMatch(seg, /URL\(|HttpURLConnection|okhttp/i, '原生侧不得直接发 HTTP（上报策略归网页插件，壳免重打包）');
+  assert.doesNotMatch(seg, /HttpURLConnection|okhttp/i, '原生侧不得直接发 HTTP（上报策略归网页插件，壳免重打包）');
+});
+
+test('app-doctor 三期：反代可观测——pipe 失败/上游超时/回退直连必留痕，走 pushDoctorLog 通道', () => {
+  // pipe：上游连接必须带 5s 超时（挂起=页面转圈不可用），失败走 proxyLog
+  assert.match(activity, /connect\(new java\.net\.InetSocketAddress\(up\.getHost\(\), upPort\), 5000\)/, '上游连接必须 5s 超时');
+  assert.match(activity, /proxyLog\("net\.upstream", "error"/, '上游连接失败必须留痕');
+  assert.match(activity, /proxyLog\("net\.proxy", "warn", "pipe 异常/, 'pipe 异常必须留痕');
+  // 端口全占/启动失败回退直连时必留痕（旧行为静默 return null）
+  assert.match(activity, /代理端口全被占，回退直连/, '端口全占回退直连必须留痕');
+  assert.match(activity, /代理启动失败，回退直连/, '代理启动失败必须留痕');
+  // 成功链路 1/20 抽样（控量），原生不发 HTTP
+  assert.match(activity, /ThreadLocalRandom\.current\(\)\.nextInt\(20\)/, '成功链路必须 1/20 抽样');
+  assert.match(bridge, /void pushDoctorLog\(String kind, String level, String msg\)/, 'pushDoctorLog 通道必须存在');
+  // 只检查 pushDoctorLog 方法体（800 字符内），不查其后全文——后文 getPageUrl 等合法 URL 调用会误伤
+  const seg = bridge.slice(bridge.indexOf('pushDoctorLog'), bridge.indexOf('pushDoctorLog') + 800);
+  assert.doesNotMatch(seg, /HttpURLConnection|okhttp|new URL\(/i, '原生侧不得直接发 HTTP');
+  assert.match(seg, /__appDoctorPush/, '必须落到网页层统一入口');
 });
 
 test('原生桥必须在页面加载之前挂到 WebView（addJavascriptInterface 只对其后加载的页面生效）', () => {

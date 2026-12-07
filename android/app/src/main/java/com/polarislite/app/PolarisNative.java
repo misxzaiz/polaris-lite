@@ -176,6 +176,20 @@ public class PolarisNative {
     // app-doctor 二期（2026-12-07）：原生 → 网页排障管道
     // ------------------------------------------------------------------
 
+    /** 反代可观测性（app-doctor 三期）：原生事件推进网页排障管道（不发 HTTP） */
+    void pushDoctorLog(String kind, String level, String msg) {
+        activity.runOnUiThread(() -> {
+            try {
+                WebView wv = activity.getBridge() != null ? activity.getBridge().getWebView() : null;
+                if (wv != null) {
+                    wv.evaluateJavascript(
+                        "window.__appDoctorPush&&window.__appDoctorPush('" + kind + "','" + level + "',"
+                            + org.json.JSONObject.quote(msg) + ");", null);
+                }
+            } catch (Exception ignored) { }
+        });
+    }
+
     /**
      * WebChromeClient.onConsoleMessage 转发入口（MainActivity 挂的包装 client 调）。
      * 只把 ERROR/WARN 级控制台消息推给 JS 层（window.__appDoctorPush），
