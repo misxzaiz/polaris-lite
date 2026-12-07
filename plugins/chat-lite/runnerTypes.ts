@@ -27,6 +27,8 @@ export interface StreamEnvelope {
     truncated?: boolean;
     decision?: 'once' | 'always' | 'trust' | 'deny';
     autoRejected?: boolean;
+    /** 审批超时自动拒绝（无人响应）：前端据此区分「用户否决」与「超时拒绝」 */
+    timeout?: boolean;
     turns?: number;
     // 交互卡
     kind?: string;

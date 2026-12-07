@@ -171,7 +171,9 @@ function handleToolEvent(
       ...c,
       status: inner.decision === 'deny' ? 'denied' : 'resolved',
       decision: inner.decision,
-      stderr: inner.autoRejected ? '无人值守：120s 无审批，已自动拒绝' : c.stderr,
+      // 无人响应超时（timeout/autoRejected）与用户主动 deny 区分开：超时不是用户否决，
+      // 文案明确「无审批自动拒绝」并提示可在会话里让 AI 换安全方式重试。
+      stderr: (inner.timeout || inner.autoRejected) ? '无人值守：超时无审批，已自动拒绝（非用户否决，可让 AI 改用安全方式重试）' : c.stderr,
     }));
     return;
   }

@@ -50,8 +50,15 @@ const ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
 const RUNS_DIR = 'agent-runs';
 /** SSE 保活 ping 间隔 */
 const SSE_PING_MS = 15_000;
-/** 审批挂起超时（无人值守自动拒绝；对齐前端 agent-loop APPROVAL_TIMEOUT_MS） */
-const APPROVAL_TIMEOUT_MS = 120_000;
+/**
+ * 审批挂起超时（无人值守自动拒绝）。2026-12-07 放宽 120s → 10min：
+ * 全设备离线时用户可能手机锁屏/网络切换，窗口要对齐「回来还能批」的体验
+ * （与前端 liveTurn 工具阶段看门狗 TOOL_PHASE_TIMEOUT_MS 同为 10min，单轮
+ * 审批不会先于看门狗误判）。askApproval/askInteractive 共用；interactive
+ * 超时 resolve __timeout 同样受益。approve 先到先得语义不变。
+ * env 注入仅用于测试/演练（PLITE_APPROVAL_TIMEOUT_MS）。
+ */
+const APPROVAL_TIMEOUT_MS = Number(process.env.PLITE_APPROVAL_TIMEOUT_MS ?? 600_000);
 /**
  * 循环护栏默认值（对齐前端 agent-loop 2026-11-25 恢复的循环闸）。
  * 2026-11-28 配置化：实际生效值经 kv（namespace=agent-runner，key=guardrail）持久化，
@@ -572,7 +579,7 @@ function syncUserMessage(run, prompt, createdAt, userId, attachments) {
 
 
   // ------------------------------------------------------------------
-  // 审批（服务端挂起；任意在线设备回填，先到先得；120s 超时自动拒绝）
+  // 审批（服务端挂起；任意在线设备回填，先到先得；超时自动拒绝，窗口见 APPROVAL_TIMEOUT_MS）
   // ------------------------------------------------------------------
   function askApproval(run, call, command) {
     return new Promise((resolveDecision) => {
@@ -580,7 +587,7 @@ function syncUserMessage(run, prompt, createdAt, userId, attachments) {
       const timer = setTimeout(() => {
         if (run.approvals.has(callId)) {
           run.approvals.delete(callId);
-          emitEvent(run, 'tool.approval.resolved', { sessionId: run.sessionId, messageId: run.assistantId, callId, decision: 'deny', autoRejected: true });
+          emitEvent(run, 'tool.approval.resolved', { sessionId: run.sessionId, messageId: run.assistantId, callId, decision: 'deny', autoRejected: true, timeout: true });
           resolveDecision('timeout');
         }
       }, APPROVAL_TIMEOUT_MS);
@@ -593,6 +600,22 @@ function syncUserMessage(run, prompt, createdAt, userId, attachments) {
         command,
       });
       emitEvent(run, 'tool.approval.required', { sessionId: run.sessionId, messageId: run.assistantId, callId, name: call.name, command, argsJson: call.arguments });
+      // 通知兜底（2026-12-07 审批离线可达）：全设备离线时用户回不来，审批会白等超时。
+      // 挂起即发 notification.required，notification-center 前端消费转系统通知/toast，
+      // 把人拉回会话点批准。只通知不阻塞：失败静默审计，绝不影响审批挂起本身。
+      try {
+        emitEvent(run, 'notification.required', {
+          sessionId: run.sessionId,
+          messageId: run.assistantId,
+          callId,
+          title: '需要你的审批',
+          body: String(call.name ?? '工具') + (command ? '：' + String(command).slice(0, 80) : ''),
+          level: 'warn',
+        });
+        audit({ op: 'approval-notify', runId: run.id, callId, sessionId: run.sessionId });
+      } catch (e) {
+        audit({ op: 'approval-notify-fail', runId: run.id, callId, error: String(e?.message ?? e).slice(0, 120) });
+      }
     });
   }
 

@@ -18,6 +18,7 @@ import { fileURLToPath } from 'node:url';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const loopSrc = readFileSync(resolve(root, 'plugins/agent-runner/server.mjs'), 'utf8');
+const reduceSrc = readFileSync(resolve(root, 'plugins/agent-runner/reduce-blocks.mjs'), 'utf8');
 // 看门狗/超时常量已上移 liveTurn.ts；契约断言合并读两处
 const chatSrc = readFileSync(resolve(root, 'plugins/chat-lite/index.ts'), 'utf8') + readFileSync(resolve(root, 'plugins/chat-lite/liveTurn.ts'), 'utf8');
 const askSrc = readFileSync(resolve(root, 'plugins/interactive-cards/index.ts'), 'utf8');
@@ -62,14 +63,16 @@ test('看门狗短/长 timer 独立，且两条都不误收敛', () => {
 });
 
 test('超时阈值关系自洽：审批与交互卡上限均小于工具阶段看门狗兜底', () => {
-  const approvalMs = Number(loopSrc.match(/APPROVAL_TIMEOUT_MS = (\d+)/)?.[1]);
+  const approvalMs = Number(loopSrc.match(/APPROVAL_TIMEOUT_MS = Number\(process\.env\.PLITE_APPROVAL_TIMEOUT_MS \?\? ([\d_]+)\)/)?.[1]?.replace(/_/g, ''));
   const askMs = Number(askSrc.match(/ASK_TIMEOUT_MS = (\d+)/)?.[1]);
   const phaseMs = Number(chatSrc.match(/TOOL_PHASE_TIMEOUT_MS = ([\d_]+)/)?.[1]?.replace(/_/g, ''));
   const streamMs = Number(chatSrc.match(/STREAM_IDLE_TIMEOUT_MS = ([\d_]+)/)?.[1]?.replace(/_/g, ''));
   assert.ok(approvalMs > 0 && askMs > 0 && phaseMs > 0 && streamMs > 0, '所有超时常量必须可解析');
   assert.ok(streamMs < phaseMs, '流式看门狗必须短于工具阶段看门狗');
   assert.ok(streamMs >= 60_000, `流式阈值 ${streamMs}ms 太短，reasoning 模型长思考会被误判（用户已遇到 30s 误杀）`);
-  assert.ok(approvalMs < phaseMs, `审批上限 ${approvalMs} 必须小于工具阶段兜底 ${phaseMs}，否则单轮审批就触发误判`);
+  // 2026-12-07 审批窗口放宽到 10min（= 工具阶段看门狗）：单轮审批等待不再先于看门狗
+  // 触发「误判」。看门狗是软提示（showIdleHint，绝不收敛），相等也不产生竞态收敛。
+  assert.ok(approvalMs <= phaseMs, `审批上限 ${approvalMs} 不得超过工具阶段兜底 ${phaseMs}`);
   assert.ok(askMs < phaseMs, `交互卡上限 ${askMs} 必须小于工具阶段兜底 ${phaseMs}`);
 });
 
@@ -85,8 +88,9 @@ test('工具计时：信封 at 必须贯通 服务端→桥接→liveTurn（star
   assert.match(loopSrc,
     /resultEvent: \{ sessionId, messageId: assistantId, callId, status: r\.ok \? 'done' : 'error', command: display, stdout: r\.stdout, stderr: r\.stderr, exitCode: r\.exitCode, durationMs: r\.durationMs \}/,
     '并行工具结果必须带 exitCode/durationMs（否则免审批工具卡片永远没有耗时）');
-  // 服务端：快照块记录派发时刻（刷新后从档案恢复的卡也有计时起点）
-  assert.match(loopSrc, /status: 'running', startedAt: ev\.at \}/, '快照 tool.card 块必须写 startedAt=ev.at');
+  // 服务端：快照块记录派发时刻（刷新后从档案恢复的卡也有计时起点）。
+  // 2026-12-07 起归约规则在 reduce-blocks.mjs 纯函数里，断言跟着搬。
+  assert.match(reduceSrc, /status: 'running', startedAt: ev\.at \}/, '快照 tool.card 块必须写 startedAt=ev.at');
   // 桥接：SSE 信封 at 必须透传进 StreamEnvelope（payload 不带 ts，只有信封带）
   assert.match(bridgeSrc, /typeof data\.at === 'number' \? \{ at: data\.at \}/, 'runnerBridge 必须透传信封 at');
   // liveTurn：tool.card / args.delta 占位建卡记起点；回填不覆盖（首帧 at 才是真派发时刻）

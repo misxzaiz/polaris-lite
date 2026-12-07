@@ -323,6 +323,30 @@ function watchSessionEvents(api: SlotHostApi): void {
       })();
       return;
     }
+    // 审批等待通知（2026-12-07 审批离线可达）：服务端 askApproval 挂起即发
+    // notification.required。审批卡只渲染在会话流里，用户锁屏/离线时根本看不到，
+    // 等回来往往已超时自动拒绝——这里转系统通知（入收件箱 + toast），把人拉回来批准。
+    // 审批必须尽快人工决策，不像 interactive 有卡片常驻，所以当前会话也提醒（弹 toast）。
+    if (env.kind === 'notification.required') {
+      const p = (env.payload ?? {}) as { title?: string; body?: string; level?: string; callId?: string };
+      void (async () => {
+        await loadPrefs();
+        if (!getPrefs().notifyOnInteractive) return; // 复用同一「等待人工」开关
+        const item: NotifyItem = {
+          id: `appr:${sid ?? 'x'}:${String(p.callId ?? '')}`,
+          level: (p.level === 'warn' ? 'warn' : 'info') as NotifyLevel,
+          title: String(p.title ?? '需要你的审批'),
+          body: `「${await sessionLabel(sid ?? undefined)}」${String(p.body ?? '')}，点击前往审批`,
+          at: Date.now(),
+          read: false,
+          source: 'notification-center',
+          sessionId: sid ?? undefined,
+        };
+        await pushNotice(item);
+        enqueueToast({ ...item, ttl: 0, sessionId: sid ?? undefined }); // 常驻：批准/拒绝/超时前一直在
+      })();
+      return;
+    }
     // 询问收敛（作答/超时/中断都会走）：撤掉该会话的询问等待 toast
     if (env.kind === 'interactive.resolved') {
       void markToastGone(`ia:${sid ?? ''}`);

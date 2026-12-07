@@ -53,9 +53,25 @@ export function reduceEventsToBlocks(evs) {
         card.stdout = p.stdout; card.stderr = p.stderr; card.exitCode = p.exitCode;
         card.durationMs = p.durationMs; card.truncated = p.truncated;
       }
+    } else if (ev.kind === 'tool.approval.required') {
+      // 审批发起即落档（2026-12-07 审批离线可达）：让「待审批」状态进入会话档，
+      // 换设备/刷新后从快照或整包都能看到 awaiting 卡，而不是等 120s 超时后只看到
+      // 一张莫名 denied 卡。同 callId 已有卡（tool.card 先到）则原卡改 awaiting 并
+      // 回填完整命令/参数；没有则新建 awaiting 卡。前端 liveTurn.handleToolEvent
+      // 的实时渲染逻辑不受影响——本分支只服务服务端落档与快照归约。
+      const exist = blocks.find((b) => b.type === 'tool' && b.card?.callId === p.callId);
+      if (exist) {
+        if (p.name) exist.card.name = p.name;
+        if (p.command) exist.card.command = p.command;
+        if (p.argsJson) exist.card.argsJson = p.argsJson;
+        if (!exist.card.startedAt && ev.at) exist.card.startedAt = ev.at;
+        exist.card.status = 'awaiting';
+      } else {
+        blocks.push({ type: 'tool', card: { callId: p.callId, name: p.name, command: p.command, argsJson: p.argsJson, status: 'awaiting', startedAt: ev.at } });
+      }
     } else if (ev.kind === 'tool.approval.resolved') {
       const card = blocks.find((b) => b.type === 'tool' && b.card?.callId === p.callId)?.card;
-      if (card && card.status === 'running' && (p.decision === 'deny' || p.autoRejected)) card.status = 'denied';
+      if (card && (card.status === 'running' || card.status === 'awaiting') && (p.decision === 'deny' || p.autoRejected)) card.status = 'denied';
     } else if (ev.kind === 'interactive.required') {
       blocks.push({ type: 'interactive', card: { callId: p.callId, kind: p.kind ?? 'question', title: p.title ?? '', payload: { options: p.options ?? [], fields: p.fields ?? [] }, status: 'awaiting' } });
     } else if (ev.kind === 'interactive.resolved') {
