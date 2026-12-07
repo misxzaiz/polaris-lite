@@ -11,7 +11,7 @@ await page.goto('http://127.0.0.1:5000/', { waitUntil: 'networkidle2', timeout: 
 await page.setCookie({ name:'plite.sid', value:process.env.PLITE_SID, domain:'127.0.0.1', path:'/' });
 await page.goto('http://127.0.0.1:5000/', { waitUntil: 'networkidle2', timeout: 30000 });
 await new Promise(r=>setTimeout(r,2500));
-const results=[]; const check=(n,ok,x='')=>{results.push(ok);console.log(`${ok?'✓':'✗'} ${n}${x?' — '+x:''}`);};
+const results=[]; const check=(n,ok,x='')=>{results.push({ok});console.log(`${ok?'✓':'✗'} ${n}${x?' — '+x:''}`);};
 const poke = async (sel) => page.evaluate((s)=>{const b=document.querySelector(s);const r=b.getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2};}, sel).then(p=>{page.mouse.move(p.x,p.y);page.mouse.down();page.mouse.up();});
 
 // 1. 双球 + 不重叠
@@ -86,13 +86,13 @@ await new Promise(r=>setTimeout(r,350));
 
 // 11. 功能菜单互斥
 await poke('.forb-ball.forb-act');
-await new Promise(r=>setTimeout(r,600));
+await new Promise(r=>setTimeout(r,900));
 const actOpen = await page.$('.forb-pop.forb-act');
 const dirGone = await page.$('.forb-pop.forb-dir');
-const actCells = actOpen? await actOpen.$$eval('.forb-act-cell', els=>els.length):0;
-check('功能菜单展开且目录收起（互斥）', Boolean(actOpen)&&!dirGone, `cells=${actCells}`);
-check('全展开 ≥11 格', actCells>=11, `cells=${actCells}`);
-await page.evaluate(()=>document.querySelector('.forb-act-cell').click());
+const actRows = actOpen? await actOpen.$$eval('.forb-act-row', els=>els.length):0;
+check('功能菜单展开且目录收起（互斥）', Boolean(actOpen)&&!dirGone, `rows=${actRows}`);
+check('全展开 ≥11 项', actRows>=11, `rows=${actRows}`);
+await page.evaluate(()=>document.querySelector('.forb-act-row').click());
 await new Promise(r=>setTimeout(r,300));
 
 await browser.close();

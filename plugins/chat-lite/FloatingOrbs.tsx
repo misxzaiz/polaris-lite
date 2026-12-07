@@ -307,7 +307,7 @@ function DirectoryPanel(props: { onClose: () => void; ballY: number; onLeft: boo
 
   return (
     <>
-      <div className="forb-pop forb-dir" style={{ top: Math.max(70, props.ballY - 40) }} role="dialog" aria-label="对话目录">
+      <div className={`forb-pop forb-dir${props.onLeft ? ' pop-left' : ' pop-right'}`} style={{ top: Math.max(70, props.ballY - 40) }} role="dialog" aria-label="对话目录">
         <div className="forb-pop-head">
           <b>对话目录</b>
           <span className="forb-hd-info">{q.trim() ? `搜索 ${all.length} 条` : `已加载 ${Math.min(page * size, normal.length)} / ${normal.length}`}</span>
@@ -384,37 +384,20 @@ function DirectoryPanel(props: { onClose: () => void; ballY: number; onLeft: boo
   );
 }
 
-/* ── 功能菜单面板（一行三格，全展开，面板内滚动） ────────────── */
+/* ── 功能菜单面板（2026-12-07 小陈修订：无图标、不分「常用/更多」，
+ * 直列右侧面板全部入口，纯文字行，面板内上下滚动） ────────────── */
 
-interface ActEntry { icon: string; label: string; bg: string; run: () => void }
-function buildEntries(api: {
-  createSession: () => void;
-  openPanel: (title: string) => void;
-  notify: (title: string, body: string) => Promise<void>;
-}): { sec: string; items: ActEntry[] }[] {
-  return [
-    {
-      sec: '常用',
-      items: [
-        { icon: '✏️', label: '记一笔', bg: '#e3f4ea', run: () => api.openPanel('记账') },
-        { icon: '📊', label: '记账统计', bg: '#e8f0e3', run: () => api.openPanel('记账') },
-        { icon: '🔔', label: '发通知', bg: '#fdeeee', run: () => { void api.notify('悬浮球通知', '来自功能菜单的测试通知'); } },
-        { icon: '🧩', label: '打开面板', bg: '#e8eefb', run: () => api.openPanel('能力') },
-        { icon: '💬', label: '新建会话', bg: '#e6f3f7', run: () => api.createSession() },
-      ],
-    },
-    {
-      sec: '更多能力',
-      items: [
-        { icon: '📂', label: '文件面板', bg: '#f4efe3', run: () => api.openPanel('文件') },
-        { icon: '⏰', label: '定时任务', bg: '#e8eefb', run: () => api.openPanel('定时') },
-        { icon: '🛒', label: '插件商城', bg: '#e6f3f7', run: () => api.openPanel('商城') },
-        { icon: '🧠', label: '长期记忆', bg: '#e8f0e3', run: () => api.openPanel('记忆') },
-        { icon: '📋', label: '通知中心', bg: '#fdeeee', run: () => api.openPanel('通知') },
-        { icon: '🏷', label: '版本', bg: '#f4efe3', run: () => api.openPanel('版本') },
-      ],
-    },
-  ];
+/** panels.json 条目（构建期生成，见 build-plugins.mjs writePanelIndex） */
+interface PanelEntry { id: string; title: string; order: number }
+
+/** 拉取右侧面板全量清单（失败返回空数组，菜单显示空态） */
+export async function fetchPanelList(): Promise<PanelEntry[]> {
+  try {
+    const r = await fetch('/plugins/panels.json', { cache: 'no-store' });
+    if (!r.ok) return [];
+    const d = (await r.json()) as { panels?: PanelEntry[] };
+    return (d.panels ?? []).slice().sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
+  } catch { return []; }
 }
 
 /* ── 单球 ─────────────────────────────────────────────────────── */
@@ -488,39 +471,46 @@ export function FloatingOrbs() {
     window.dispatchEvent(new CustomEvent(CHANNEL_DRAWER_EVENT, { detail: 'panel' }));
     window.dispatchEvent(new CustomEvent(CHANNEL_PANEL_INTENT, { detail: { slot: 'panel', title } }));
   }, []);
-  const entries = useMemo(() => buildEntries({
-    createSession: () => { createSession(); setOpenAct(false); },
-    openPanel: (title) => { openPanel(title); setOpenAct(false); },
-    notify: async (title, body) => {
+
+  // 功能菜单数据：右侧面板全量清单（panels.json，构建期生成）+ 固定动作
+  const [panels, setPanels] = useState<PanelEntry[]>([]);
+  useEffect(() => {
+    if (!openAct) return;
+    let alive = true;
+    void fetchPanelList().then((list) => { if (alive) setPanels(list); });
+    return () => { alive = false; };
+  }, [openAct]);
+  const actActions = useMemo(() => ([
+    { key: 'act-new', label: '新建会话', run: () => { createSession(); setOpenAct(false); } },
+    { key: 'act-notify', label: '发通知', run: () => {
       // 经宿主 cap 总线推通知（notification-center 的 cap.ui.notify；toast + inbox 同路）
-      try { await getChatHost()?.dispatch({ target: 'cap.ui.notify', action: 'push', payload: { title, body, level: 'info' } }); }
-      catch { /* 通知插件禁用/未授权：静默 */ }
+      void getChatHost()?.dispatch({ target: 'cap.ui.notify', action: 'push', payload: { title: '悬浮球通知', body: '来自功能菜单的测试通知', level: 'info' } })
+        .catch(() => { /* 通知插件禁用/未授权：静默 */ });
       setOpenAct(false);
-    },
-  }), [createSession, openPanel]);
+    } },
+  ]), [createSession]);
 
   return (
     <div className="forb-root">
+      {(openDir || openAct) && (
+        <div className="forb-scrim" onClick={() => { setOpenDir(false); setOpenAct(false); }} aria-hidden="true" />
+      )}
       <Orb kind="dir" open={openDir} onToggle={toggleDir}>
         {(ballY, onLeft) => <DirectoryPanel onClose={() => setOpenDir(false)} ballY={ballY} onLeft={onLeft} />}
       </Orb>
       <Orb kind="act" open={openAct} onToggle={toggleAct}>
-        {() => (
-          <div className="forb-pop forb-act" role="dialog" aria-label="快捷功能">
-            <div className="forb-pop-head"><b>快捷功能</b></div>
+        {(ballY, onLeft) => (
+          <div className={`forb-pop forb-act${onLeft ? ' pop-left' : ' pop-right'}`} style={{ top: Math.max(70, ballY - 40) }} role="dialog" aria-label="快捷功能">
+            <div className="forb-pop-head"><b>快捷功能</b><span className="forb-hd-info">{panels.length + actActions.length} 项</span></div>
             <div className="forb-act-scroll">
-              {entries.map((sec) => (
-                <div key={sec.sec}>
-                  <div className="forb-sec">{sec.sec}</div>
-                  <div className="forb-act-grid">
-                    {sec.items.map((it) => (
-                      <button key={it.label} type="button" className="forb-act-cell" onClick={it.run}>
-                        <span className="forb-act-ic" style={{ background: it.bg }}>{it.icon}</span>
-                        <span className="forb-act-lb">{it.label}</span>
-                      </button>
-                    ))}
-                  </div>
-                </div>
+              {actActions.map((it) => (
+                <button key={it.key} type="button" className="forb-act-row" onClick={it.run}>{it.label}</button>
+              ))}
+              {panels.length === 0 && <div className="forb-empty">面板清单加载中…</div>}
+              {panels.map((p) => (
+                <button key={p.id} type="button" className="forb-act-row" onClick={() => { openPanel(p.title); setOpenAct(false); }}>
+                  {p.title}
+                </button>
               ))}
             </div>
           </div>
