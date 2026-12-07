@@ -173,6 +173,35 @@ public class PolarisNative {
     }
 
     // ------------------------------------------------------------------
+    // app-doctor 二期（2026-12-07）：原生 → 网页排障管道
+    // ------------------------------------------------------------------
+
+    /**
+     * WebChromeClient.onConsoleMessage 转发入口（MainActivity 挂的包装 client 调）。
+     * 只把 ERROR/WARN 级控制台消息推给 JS 层（window.__appDoctorPush），
+     * 与网页层 window.onerror 互为印证；debug/info 太吵不收。
+     * 注意：此方法在 WebView 后台线程回调，转发内部自切主线程。
+     */
+    void forwardConsole(String message, android.webkit.ConsoleMessage.MessageLevel level) {
+        if (message == null || message.isEmpty()) return;
+        boolean isError = level == android.webkit.ConsoleMessage.MessageLevel.ERROR;
+        boolean isWarn = level == android.webkit.ConsoleMessage.MessageLevel.WARNING;
+        if (!isError && !isWarn) return;
+        final String lv = isError ? "error" : "warn";
+        final String msg = message.length() > 400 ? message.substring(0, 400) : message;
+        activity.runOnUiThread(() -> {
+            try {
+                WebView wv = activity.getBridge() != null ? activity.getBridge().getWebView() : null;
+                if (wv != null) {
+                    wv.evaluateJavascript(
+                        "window.__appDoctorPush&&window.__appDoctorPush('js.console','"
+                            + lv + "'," + org.json.JSONObject.quote(msg) + ");", null);
+                }
+            } catch (Exception ignored) { /* WebView 已销毁等 */ }
+        });
+    }
+
+    // ------------------------------------------------------------------
     // 能力包 handler（首批 6 项轻能力 + 剪贴板 2 项）
     // ------------------------------------------------------------------
 
@@ -354,6 +383,30 @@ public class PolarisNative {
             }
             int maxNodes = args.optInt("maxNodes", 1200);
             return svc.dumpScreen(maxNodes);
+        });
+
+        // ---- app-doctor 二期（2026-12-07）：原生日志推送到网页排障管道 ----
+        // JS 层经 dispatch('log.push', {kind, level, msg, data}) 把原生侧事件
+        // （控制台错误、权限拒绝、ANR 线索等）塞进 app-doctor 的环形缓冲，
+        // 由网页层统一批量上报。原生不直接发 HTTP：上报策略改在插件里，壳免重打包。
+        handlers.put("log.push", args -> {
+            String level = args.optString("level", "info");
+            String msg = args.optString("msg", "");
+            // 直通 JS 层的统一入口（collector.ts 已在一期挂好 window.__appDoctorPush）。
+            // kind 固定 'native.log'（网页层 kind 白名单已含），level/msg 由网页层 sanitizeEntry 再清洗。
+            runOnMain(() -> {
+                try {
+                    WebView wv = activity.getBridge() != null ? activity.getBridge().getWebView() : null;
+                    if (wv != null) {
+                        wv.evaluateJavascript(
+                            "window.__appDoctorPush&&window.__appDoctorPush('native.log','"
+                                + level.replace("'", "") + "',"
+                                + org.json.JSONObject.quote(msg) + ");", null);
+                    }
+                } catch (Exception ignored) { /* WebView 已销毁等，不留痕 */ }
+                return ok("pushed");
+            });
+            return ok("accepted");
         });
 
         // ---- 闹钟语义封装（不依赖白名单下发，直连 AlarmClock intents） ----

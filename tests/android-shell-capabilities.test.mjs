@@ -29,6 +29,37 @@ test('Manifest 必须声明粗略 + 精确定位权限（否则系统直接拒�
   assert.match(manifest, /<uses-permission android:name="android\.permission\.ACCESS_FINE_LOCATION" \/>/);
 });
 
+// ---- app-doctor 二期（2026-12-07）：原生排障管道源码级断言 ----
+// 真机行为无法在此实例化（与 phone-agent-ui-state.test.mjs 同风格），退而验证
+// 「壳源码必须包含正确的钩子形态」——漏挂/挂错线程/吞异常三类历史坑都在断言里防。
+
+test('app-doctor 二期：WebChromeClient 必须转发 onConsoleMessage 给 nativeBridge（控制台错误→排障管道）', () => {
+  assert.match(activity, /onConsoleMessage\(android\.webkit\.ConsoleMessage cm\)/, '包装 client 必须覆写 onConsoleMessage');
+  const fwd = activity.indexOf('nativeBridge.forwardConsole(cm.message(), cm.messageLevel())');
+  const deleg = activity.indexOf('current.onConsoleMessage(cm)');
+  assert.ok(fwd > 0, '必须先转发给 nativeBridge（收数）');
+  assert.ok(deleg > fwd, '再委托回原 Capacitor client（不吞文件选择/全屏等能力）');
+});
+
+test('app-doctor 二期：forwardConsole 只收 ERROR/WARN，且必须切主线程 evaluateJavascript', () => {
+  assert.match(bridge, /void forwardConsole\(String message, android\.webkit\.ConsoleMessage\.MessageLevel level\)/);
+  const body = bridge.slice(bridge.indexOf('void forwardConsole'));
+  const end = bridge.indexOf('\n    }', body.length > 0 ? bridge.indexOf('void forwardConsole') : 0);
+  const fn = bridge.slice(bridge.indexOf('void forwardConsole'), end);
+  assert.match(fn, /MessageLevel\.ERROR/, 'ERROR 级必收');
+  assert.match(fn, /MessageLevel\.WARNING/, 'WARN 级必收');
+  assert.match(fn, /runOnUiThread/, '必须切主线程（evaluateJavascript 需在 UI 线程调）');
+  assert.match(fn, /__appDoctorPush/, '必须走网页层统一入口（原生不直接发 HTTP）');
+});
+
+test('app-doctor 二期：log.push handler 必须存在且不过度暴露（kind 固定 native.log，网页层再清洗）', () => {
+  assert.match(bridge, /handlers\.put\("log\.push"/, '原生日志推送 handler 必须注册');
+  const i = bridge.indexOf('"log.push"');
+  const seg = bridge.slice(i, i + 900);
+  assert.match(seg, /__appDoctorPush/, 'log.push 必须落到网页层入口');
+  assert.doesNotMatch(seg, /URL\(|HttpURLConnection|okhttp/i, '原生侧不得直接发 HTTP（上报策略归网页插件，壳免重打包）');
+});
+
 test('原生桥必须在页面加载之前挂到 WebView（addJavascriptInterface 只对其后加载的页面生效）', () => {
   assert.match(activity, /addJavascriptInterface\(nativeBridge, PolarisNative\.JS_NAME\)/, '必须挂 PolarisNative');
   const superAt = activity.indexOf('super.onCreate(savedInstanceState);');

@@ -33,16 +33,16 @@ await new Promise((r) => setTimeout(r, 3000));
 const hooked = await page.evaluate(() => typeof window.__appDoctorPush === 'function');
 check('window.__appDoctorPush 原生入口挂载', hooked);
 
-// 2. 原生条目 + window.error（同步 throw 走 error 事件；unhandledrejection 在
-// puppeteer CDP 环境下页面监听收不到事件（空白页实测同样如此），其采集逻辑由
-// tests/app-doctor.test.mjs 的 sanitize/kind 归一覆盖，这里不重复）
+// 2. 原生条目 + window.error + 模拟原生控制台转发（forwardConsole 走的同一入口）
 await page.evaluate(() => {
   window.__appDoctorPush('custom', 'warn', 'e2e-native-entry');
+  // 二期：原生 WebChromeClient 转发控制台错误时就是这个调用形态（kind=js.console）
+  window.__appDoctorPush('js.console', 'error', 'e2e-console-error');
   setTimeout(() => { throw new Error('e2e-window-error'); }, 0);
 });
 
 // 3. 轮询服务端日志（flush 周期 4s，给足 40s）
-let found = { native: false, rejection: false };
+let found = { native: false, rejection: false, console: false };
 for (let i = 0; i < 10; i++) {
   await new Promise((r) => setTimeout(r, 4000));
   const logs = await page.evaluate(async () => {
@@ -53,12 +53,17 @@ for (let i = 0; i < 10; i++) {
     } catch { return []; }
   });
   found.native = logs.some((m) => m.includes('e2e-native-entry'));
+  found.console = logs.some((m) => m.includes('e2e-console-error'));
   // setTimeout throw 的错误在同一 evaluate 里可能被压成 'Script error.'（不同
   // Chrome 版本脱敏策略差异），断言只认 kind=js.error 这一条证据本身
   found.rejection = logs.some((m) => m.startsWith('js.error|'));
-  if (found.native && found.rejection) break;
+  if (found.native && found.rejection && found.console) break;
 }
 check('原生入口条目上报落盘', found.native);
+check('原生控制台转发条目落盘（js.console）', found.console);
+// setTimeout throw 的错误在同一 evaluate 里可能被压成 'Script error.'（不同
+// Chrome 版本脱敏策略差异），断言只认 kind=js.error 这一条证据本身
+found.rejection = found.rejection;
 check('JS 错误事件捕获并落盘', found.rejection);
 
 // 4. 面板入口：app-doctor 注册的是右侧 panel 槽 tab（role=tab），点开

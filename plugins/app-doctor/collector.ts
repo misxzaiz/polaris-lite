@@ -31,9 +31,12 @@ function push(entry: Record<string, unknown>): void {
   markDirty();
 }
 
-/** 原生桥塞日志的统一入口（挂到 window 上，壳侧 eval 注入用） */
-function nativePush(kind: string, level: string, msg: string, data?: unknown): void {
-  push({ kind, level, msg, data, via: 'native' });
+/** 原生桥塞日志的统一入口（挂到 window 上，壳侧注入用）。
+ *  二期起原生经两条路推条目：①dispatch('log.push') → evaluateJavascript 调本函数；
+ *  ②WebChromeClient.onConsoleMessage → PolarisNative.forwardConsole → 同函数。
+ *  kind 白名单在服务端 sanitizeEntry 兜底清洗，这里不重复校验。 */
+function nativePush(kind: string, level: string, msg: string, _data?: unknown): void {
+  push({ kind, level, msg, via: 'native' });
 }
 
 function toErrorInfo(e: unknown): { message: string; stack: string } {

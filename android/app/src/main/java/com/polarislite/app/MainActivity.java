@@ -202,6 +202,17 @@ public class MainActivity extends BridgeActivity {
                                              android.webkit.WebChromeClient.FileChooserParams params) {
                 return current != null && current.onShowFileChooser(view, cb, params);
             }
+
+            // app-doctor 二期（2026-12-07）：控制台错误镜像进排障管道。
+            // 只收数转发给 JS 层（window.__appDoctorPush），原生不直接发 HTTP——
+            // 上报策略改在网页插件里，壳不需要重打包。ERROR/WARN 级才收，debug/info 太吵。
+            @Override
+            public boolean onConsoleMessage(android.webkit.ConsoleMessage cm) {
+                if (nativeBridge != null && cm != null) {
+                    nativeBridge.forwardConsole(cm.message(), cm.messageLevel());
+                }
+                return current != null && current.onConsoleMessage(cm);
+            }
         });
     }
 
