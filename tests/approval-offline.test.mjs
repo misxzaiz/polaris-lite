@@ -118,6 +118,14 @@ test('notification-center：消费 notification.required 转系统通知（入�
   assert.match(ncSrc, /pushNotice/, '通知应入收件箱');
 });
 
+test('notification-center：审批 resolved 后撤掉 appr: 常驻等待 toast', () => {
+  // 收敛事件必须有消费分支，且按 appr: 前缀撤（精确到 callId，缺失退化为会话前缀）
+  assert.match(ncSrc, /tool\.approval\.resolved/, '应监听 tool.approval.resolved');
+  const m = ncSrc.match(/tool\.approval\.resolved[\s\S]{0,420}/);
+  assert.match(m[0], /markToastGone\(callId[\s\S]{0,120}appr:/s, 'resolved 时应按 appr: 前缀撤 toast');
+  assert.match(m[0], /callId/, '优先用 callId 精确定位该审批的 toast');
+});
+
 test('server.mjs：审批挂起仍先 emit tool.approval.required（落档链路源头不变）', () => {
   const m = serverSrc.match(/function askApproval[\s\S]{0,1800}?\n  \}/);
   assert.match(m[0], /tool\.approval\.required/, '审批发起帧保持不变');

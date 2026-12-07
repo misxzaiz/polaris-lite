@@ -352,6 +352,14 @@ function watchSessionEvents(api: SlotHostApi): void {
       void markToastGone(`ia:${sid ?? ''}`);
       return;
     }
+    // 审批收敛（批准/拒绝/超时都会走）：撤掉该审批的常驻等待 toast。
+    // tool.approval.resolved 带 callId——按「appr:<sid>:<callId>」精确定位撤除；
+    // callId 缺失时退化为按会话前缀撤（旧帧兜底）。
+    if (env.kind === 'tool.approval.resolved') {
+      const callId = String((env.payload as Record<string, unknown> | undefined)?.callId ?? '');
+      void markToastGone(callId ? `appr:${sid ?? 'x'}:${callId}` : `appr:${sid ?? ''}`);
+      return;
+    }
     if (env.kind === 'message.delta') {
       streaming = true;
       return;
