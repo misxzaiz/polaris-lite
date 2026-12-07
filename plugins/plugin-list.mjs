@@ -39,6 +39,8 @@ export const PLUGIN_LIST = [
   // house：小屋——多角色 AI 聊天室（公共消息流 + 角色注册表 + user.say 事件触发编排；house_speak 工具）
   { id: 'house', config: 'house/vite.config.ts', dist: 'house/dist', order: 19 },
   { id: 'browser-lite', config: 'browser-lite/vite.config.ts', dist: 'browser-lite/dist', order: 18 },
+  // app-doctor：App 端排障（2026-12-07）——网页层错误/性能/SSE 采集 → 服务端落盘 → 面板查询/自检
+  { id: 'app-doctor', config: 'app-doctor/vite.config.ts', dist: 'app-doctor/dist', order: 31 },
   // Git 能力（cap.git 提供方，server 半边）+ Git 面板（消费方；requires 保证 core 先装配）
   { id: 'git-core', config: 'git-core/vite.config.ts', dist: 'git-core/dist', order: 23 },
   { id: 'git-panel', config: 'git-panel/vite.config.ts', dist: 'git-panel/dist', order: 24 },

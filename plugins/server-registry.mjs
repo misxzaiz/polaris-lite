@@ -37,6 +37,8 @@ const RAW_SERVER_PLUGINS = [
   // agent-runner：AI 编排循环服务端执行器（spec：docs/chat-server-orchestration-plan.md B1）
   { id: 'agent-runner', entry: './agent-runner/server.mjs' },
   { id: 'phone-agent', entry: './phone-agent/server.mjs' },
+  // app-doctor：App 端排障日志半边（/api/app-doctor/*，2026-12-07）
+  { id: 'app-doctor', entry: './app-doctor/server.mjs' },
   { id: 'codebuddy-engine', entry: './codebuddy-engine/server.mjs' },
   // real-engine：服务端适配器（resolveModel/runTurn/complete/contextWindow），注册进通用 registry
   { id: 'real-engine', entry: './real-engine/server.mjs' },

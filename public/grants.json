@@ -530,6 +530,11 @@
       "capabilities": [],
       "provides": [],
       "events": []
+    },
+    "app-doctor": {
+      "capabilities": [],
+      "provides": [],
+      "events": []
     }
   }
 }

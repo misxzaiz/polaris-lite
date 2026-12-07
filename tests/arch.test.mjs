@@ -24,9 +24,9 @@ import { fileURLToPath } from 'node:url';
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const CODE_RE = /\.(ts|tsx|mjs|js)$/;
 const SKIP_DIRS = new Set(['node_modules', 'dist', '.git']);
-/** vite 加载 vite.config.ts 时会短暂生成 vite.config.ts.timestamp-<digits>.mjs，
+/** vite 加载 vite.config.ts 时会短暂生成 vite.config.ts.timestamp-<digits>-<hash>.mjs，
  *  构建与测试并发时它可能在 readdir 之后被删掉 → ENOENT 假红。统一排除这类临时文件。 */
-const TEMP_RE = /\.timestamp-\d+\./;
+const TEMP_RE = /\.timestamp-\d+-[0-9a-f]+\.mjs$/;
 
 /** 递归收集源码文件（相对 root 的 posix 路径） */
 function collect(relDir) {

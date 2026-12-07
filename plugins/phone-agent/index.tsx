@@ -720,7 +720,7 @@ function startChannel(): void {
         const { deviceId: id } = JSON.parse((ev as MessageEvent).data) as { deviceId: string };
         // 2026-12-06 修 UI 抖动：旧代码无条件写 consented:false，每次 SSE 重连都把面板
         // 打回「允许」按钮，等 register() 异步返回才变回「已允许」。实测 10 分钟内
-        // 59 次 sse-connect = 59 次「允许↔已允许」翻转，用户看到的就是「一直在跳动」。
+        // 59 次 sse-connect = 59 次「允许/已允许」翻转，用户看到的就是「一直在跳动」。
         // 这里保留同一设备的既有 consented，真实状态交给 register() 向服务端核对后收敛。
         const prevConsented = channelState?.deviceId === id ? channelState.consented : false;
         channelState = { deviceId: id, consented: prevConsented, online: true };
@@ -998,7 +998,7 @@ async function runDiagnose(): Promise<string> {
     const r = (await DIAGNOSE_EXECUTOR()) as { data?: { items?: Array<{ name: string; ok: boolean; detail: string; ms: number; via?: string; weak?: boolean }>; summary?: string } };
     const items = r?.data?.items ?? [];
     const lines = items.map((i) =>
-      `${i.ok ? (i.weak ? '~' : '✓') : '✗'} ${i.name}（${i.ms}ms${i.via ? ` · ${i.via}` : ''}）${i.detail ? '：' + i.detail : ''}`);
+      `${i.ok ? (i.weak ? '~' : '[OK]') : '[NO]'} ${i.name}（${i.ms}ms${i.via ? ` · ${i.via}` : ''}）${i.detail ? '：' + i.detail : ''}`);
     const out = [r?.data?.summary ?? '', ...lines].filter(Boolean).join('\n');
     return out || '自检未返回结果';
   } catch (e) {

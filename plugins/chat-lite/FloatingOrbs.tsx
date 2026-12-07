@@ -18,7 +18,17 @@
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useSessionStore } from './store';
-import { PinIcon, PencilIcon, TrashIcon, FolderIcon } from './icons';
+import { PinIcon, PencilIcon, TrashIcon, FolderIcon, PlusIcon } from './icons';
+
+/** 悬浮球目录芯：细线对话气泡（统一 SVG，不使用 emoji 字符） */
+function DialogIcon() {
+  return (
+    <svg width={18} height={18} viewBox="0 0 24 24" fill="none" aria-hidden="true">
+      <path d="M21 12a8 8 0 0 1-8 8H5l-2 2V12a8 8 0 0 1 8-8h2a8 8 0 0 1 8 8Z"
+        stroke="currentColor" strokeWidth={1.5} strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
+  );
+}
 import { WorkspacePicker } from './WorkspacePicker';
 import { CHANNEL_PANEL_INTENT, CHANNEL_DRAWER_STATE, CHANNEL_DRAWER_EVENT } from '@sdk';
 import { getChatHost } from './index';
@@ -371,7 +381,7 @@ function DirectoryPanel(props: { onClose: () => void; onLeft: boolean; anchor: P
           </select>
         </div>
         <div className="forb-list" ref={listRef} onTouchStart={onTouchStart} onTouchMove={onTouchMove} onTouchEnd={onTouchEnd}>
-          {pinned.length > 0 && <div className="forb-sec">📍 置顶</div>}
+          {pinned.length > 0 && <div className="forb-sec">置顶</div>}
           {pinned.map(row)}
           {pinned.length > 0 && <div className="forb-sec">全部会话</div>}
           {all.length === 0 && <div className="forb-empty">{q.trim() ? '无匹配会话' : '尚无对话记录'}</div>}
@@ -492,7 +502,7 @@ function Orb(props: {
         onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); props.onToggle(); } }}
       >
         <span className="forb-grip" />
-        <span className="forb-ic">{props.kind === 'dir' ? '💬' : '＋'}</span>
+        <span className="forb-ic">{props.kind === 'dir' ? <DialogIcon /> : <PlusIcon />}</span>
         {props.kind === 'dir' && <span className="forb-dot" />}
       </div>
       {props.open && props.children(by, onLeft, { x: bx, y: by })}

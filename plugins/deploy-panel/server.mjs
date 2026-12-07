@@ -153,8 +153,17 @@ export function createServerPart(options = {}) {
     if ((job.status === 'running' || job.status === 'queued') && !pidAlive(Number(job.pid))) {
       // pm2 托管时 pid 要等 worker 起来才写（几十毫秒~1s）。刚投递的空窗期不能
       // 判成 stale，否则面板会立刻显示「已中断」并允许重复投递。
-      const age = Date.now() - Date.parse(job.startedAt ?? 0);
-      if (job.status === 'queued' && !job.pid && age >= 0 && age < 60_000) return job;
+      // startedAt 兼容两种写入格式：ISO 串（本文件 run 端点）与数字毫秒。
+      const startedRaw = job.startedAt;
+      const startedMs = typeof startedRaw === 'number'
+        ? startedRaw
+        : Date.parse(String(startedRaw ?? ''));
+      const age = Number.isFinite(startedMs) ? Date.now() - startedMs : 0;
+      // queued 且 pid 还没被 worker 接管（launcher 阶段 pid 是 detached spawn 的
+      // 短命父进程或测试桩的假 pid，进程退出不等于部署中断）——60s 宽限期内
+      // 一律视为在跑，由 worker 接管后改写 status/pid。修 2302fe5 引入的回归：
+      // detached 模式 pid 落盘即死，第二次 run 本应 409 却被误判 stale 放行。
+      if (job.status === 'queued' && age >= 0 && age < 60_000) return job;
       return {
         ...job,
         status: 'stale',
