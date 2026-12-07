@@ -87,6 +87,14 @@ await page.mouse.move(lp.x,lp.y); await page.mouse.down();
 await new Promise(r=>setTimeout(r,750)); await page.mouse.up();
 await new Promise(r=>setTimeout(r,450));
 check('长按唤起菜单', await page.$('.forb-sheet')!==null);
+// 10b. 菜单必须盖住目录面板（2026-12-07 回归：菜单曾 portal 到 overlay-root 被 overlay-global 里的面板挡住）
+const sheetOnTop = await page.evaluate(()=>{
+  const s=document.querySelector('.forb-sheet'); if(!s) return false;
+  const r=s.getBoundingClientRect();
+  const hit=document.elementFromPoint(r.x+r.width/2, r.y+8);
+  return Boolean(hit && s.contains(hit));
+});
+check('菜单不被目录面板挡住（命中检测）', sheetOnTop);
 await page.evaluate(()=>{const c=document.querySelector('.forb-sheet-cancel');if(c)c.click();});
 await new Promise(r=>setTimeout(r,350));
 
