@@ -44,6 +44,7 @@ import { summarizeToolCall } from '../shared/tool-summary.ts';
 // suggestions/transcript/phone/market_*/mcp_*）由各自插件的 server 半边在
 // createServerPart 里经 registry.registerTool 自注册——runner 不认识任何具体工具。
 import { registerOrchestrationTools } from './orchestration-tools.mjs';
+import { reduceEventsToBlocks } from './reduce-blocks.mjs';
 
 const ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
 const RUNS_DIR = 'agent-runs';
@@ -286,63 +287,8 @@ function syncUserMessage(run, prompt, createdAt, userId, attachments) {
     const evs = run.buffer.filter((e) => e.seq > seen);
     if (evs.length === 0) return;
     run.syncedSeq = evs[evs.length - 1].seq;
-    const blocks = [];
-    let text = '';
-    for (const ev of evs) {
-      const p = ev.payload ?? {};
-      if (ev.kind === 'message.reasoning' && p.delta) {
-        const last = blocks[blocks.length - 1];
-        if (last?.type === 'thinking') last.text += p.delta;
-        else blocks.push({ type: 'thinking', text: p.delta });
-      } else if (ev.kind === 'message.delta' && p.delta) {
-        text += p.delta;
-        const last = blocks[blocks.length - 1];
-        if (last?.type === 'text') last.text += p.delta;
-        else blocks.push({ type: 'text', text: p.delta });
-      } else if (ev.kind === 'tool.args.delta') {
-        // 流式预览增量：不落档（完整参数由收尾的 tool.card / tool.calls 帧承载）
-      } else if (ev.kind === 'tool.card') {
-        // 同 callId 可能连发两帧（首帧 args 恒为空、收尾帧才带完整参数），也可能
-        // 由引擎在 turn 内实时上报一次、再由 runner 的回放段上报一次：一律按
-        // callId 幂等——已存在则回填非空字段，绝不新建第二个块（否则工具卡重复）。
-        const exist = blocks.find((b) => b.type === 'tool' && b.card?.callId === p.callId);
-        if (exist) {
-          if (p.name) exist.card.name = p.name;
-          if (p.command) exist.card.command = p.command;
-          if (p.argsJson) exist.card.argsJson = p.argsJson;
-          // 首帧的 at 才是真派发时刻：已有时不覆盖（同 callId 第二帧只回填参数）
-          if (!exist.card.startedAt && ev.at) exist.card.startedAt = ev.at;
-        } else {
-          blocks.push({ type: 'tool', card: { callId: p.callId, name: p.name, command: p.command, argsJson: p.argsJson, status: 'running', startedAt: ev.at } });
-        }
-      } else if (ev.kind === 'tool.result') {
-        const card = blocks.find((b) => b.type === 'tool' && b.card?.callId === p.callId)?.card;
-        if (card) {
-          card.status = p.status === 'done' ? 'done' : p.status === 'denied' ? 'denied' : 'error';
-          card.stdout = p.stdout; card.stderr = p.stderr; card.exitCode = p.exitCode;
-          card.durationMs = p.durationMs; card.truncated = p.truncated;
-        }
-      } else if (ev.kind === 'tool.approval.resolved') {
-        const card = blocks.find((b) => b.type === 'tool' && b.card?.callId === p.callId)?.card;
-        if (card && card.status === 'running' && (p.decision === 'deny' || p.autoRejected)) card.status = 'denied';
-      } else if (ev.kind === 'interactive.required') {
-        blocks.push({ type: 'interactive', card: { callId: p.callId, kind: p.kind ?? 'question', title: p.title ?? '', payload: { options: p.options ?? [], fields: p.fields ?? [] }, status: 'awaiting' } });
-      } else if (ev.kind === 'interactive.resolved') {
-        const card = blocks.find((b) => b.type === 'interactive' && b.card?.callId === p.callId)?.card;
-        if (card) { card.status = 'answered'; card.answer = p.answer ?? {}; }
-      } else if (ev.kind === 'artifact.created') {
-        blocks.push({ type: 'artifact', card: { callId: p.callId, rendererType: p.rendererType, title: p.title ?? '产物', status: 'ready', data: p.data ?? {} } });
-      } else if (ev.kind === 'message.continued') {
-        blocks.push({ type: 'notice', text: `[已自动续写 ${p.attempt ?? '?'}/${p.max ?? 3}]` });
-      } else if (ev.kind === 'message.truncated') {
-        blocks.push({ type: 'truncated', text: p.text ?? '回复因达到输出上限被截断' });
-      } else if (ev.kind === 'stream.error') {
-        // 错误同样要落档：上游 402/401、引擎崩、CLI 未登录都只会走到这里。
-        // 不落的话刷新/换设备就只剩一条用户消息，看起来像「消息丢了」。
-        blocks.push({ type: 'text', text: String(p.message ?? '流式请求失败') });
-        text = text || String(p.message ?? '流式请求失败');
-      }
-    }
+    // 归约规则抽到 reduce-blocks.mjs 纯函数（与 buildRunSnapshot 共用，语义不变）
+    const { blocks, text } = reduceEventsToBlocks(evs);
     if (blocks.length === 0) return;
     mergeChatMessages(run.sessionId, null, [{
       id: run.assistantId,
@@ -352,6 +298,38 @@ function syncUserMessage(run, prompt, createdAt, userId, attachments) {
       createdAt: run.turnStartedAt ?? Date.now(),
       ...(run.finished ? { endedAt: Date.now() } : {}),
     }], { mergeBlocks: true });
+  }
+
+  /**
+   * SSE 订阅握手用的当前完整视图快照（快照优先：先发一帧全量，再补增量，
+   * 消除手机弱网重连时的长重放）。blocks 取 buffer 中「已落档段」的归约结果。
+   *
+   * 完整性承诺：只有当 buffer 覆盖了从 1 到 syncedSeq 的全部已落档事件时才给
+   * blocks——若 buffer 首事件 seq > syncedSeq（说明已落档段被 MAX_RUN_BUFFER
+   * 裁剪掉了一部分），归约会丢开头的块，此时返回空 blocks 且 syncedSeq 置 0，
+   * 让客户端回退全量重放（快照只承诺完整正确，不承诺覆盖）。
+   */
+  function buildRunSnapshot(run) {
+    const syncedSeq = run.syncedSeq ?? 0;
+    const firstSeq = run.buffer[0]?.seq;
+    // buffer 为空且 syncedSeq>0：已落档段全部被裁剪 → 回退全量重放
+    // buffer 首事件 seq > syncedSeq：落档段缺头部 → 同样回退
+    const incomplete = syncedSeq > 0 && (firstSeq == null || firstSeq > 1);
+    const blocks = incomplete ? [] : reduceEventsToBlocks(run.buffer.filter((e) => e.seq <= syncedSeq)).blocks;
+    return {
+      type: 'session.snapshot',
+      seq: run.seq,
+      syncedSeq: incomplete ? 0 : syncedSeq,
+      assistantId: run.assistantId,
+      sessionId: run.sessionId,
+      phase: run.phase,
+      finished: !!run.finished,
+      blocks,
+      pendingInteractions: {
+        approvals: [...run.approvals.keys()],
+        interactives: [...run.interactives.keys()],
+      },
+    };
   }
 
   /** 单条 SSE 写出：respect 背压，write()===false 时排队到 drain，避免慢客户端在 Node 缓冲无界增长。 */
@@ -1630,6 +1608,16 @@ function syncUserMessage(run, prompt, createdAt, userId, attachments) {
         'X-Accel-Buffering': 'no',
       });
       res.flushHeaders();
+      // 快照优先：握手先发一帧当前完整视图（已落档段归约的 blocks + 待审批/待交互
+      // 清单），客户端整包替换后只需补发增量——消除弱网重连时的长重放。
+      // 快照 seq 用 run.seq；随后 eventsForReplay(run, run.seq) 只补构造期间的新
+      // 事件，不重不漏。构造异常跳过快照帧，退回纯重放（行为与改造前一致）。
+      try {
+        const payload = buildRunSnapshot(run);
+        writeFrame(res, `id: ${run.seq}\nevent: snapshot\ndata: ${JSON.stringify({ seq: run.seq, kind: 'session.snapshot', at: Date.now(), payload })}\n\n`);
+      } catch (e) {
+        audit({ op: 'snapshot-fail', runId: run.id, error: String(e?.message ?? e) });
+      }
       // 续传：先补发 lastEventId 之后的历史事件（活跃 run 从内存 buffer 取，省去整文件读）
       for (const ev of eventsForReplay(run, lastEventId)) {
         writeFrame(res, `id: ${ev.seq}\nevent: agent\ndata: ${JSON.stringify(ev)}\n\n`);

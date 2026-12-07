@@ -178,6 +178,9 @@ interface SessionState {
   truncateMessagesBefore: (sessionId: string, msgId: string) => void;
   /** assistant 块追加：delta 进末尾 text 块（无则新建）；tool 块直接追加。content 镜像同步。 */
   appendAssistantBlock: (sessionId: string, msgId: string, block: AsstBlock) => void;
+  /** assistant 块整包替换（快照优先：SSE 握手先到一帧完整视图时用）。
+   *  消息无 blocks（非块状消息/未挂载）则忽略，避免误建。类型归一与 appendAssistantBlock 一致。 */
+  replaceAssistantBlocks: (sessionId: string, msgId: string, blocks: AsstBlock[]) => void;
   /** 按 callId 更新 assistant 消息内的工具块 */
   patchAssistantToolBlock: (sessionId: string, msgId: string, callId: string, patch: Partial<ToolCardData>) => void;
   /** 按 callId 更新 assistant 消息内的交互卡块（interactive.answered 事件回填答案） */
@@ -666,6 +669,31 @@ export const useSessionStore = create<SessionState>((set, get) => ({
                       ? { type: 'truncated', text: block.text }
                       : { type: 'artifact', card: block.card };
             return { ...cur, blocks: [...blocks, next] };
+          }),
+        });
+      })),
+    }));
+    dirty.add(sessionId);
+    scheduleSync();
+  },
+
+  replaceAssistantBlocks: (sessionId, msgId, blocks) => {
+    set((st) => ({
+      sessions: sortSessions(st.sessions.map((s) => {
+        if (s.id !== sessionId) return s;
+        return touch({
+          ...s,
+          messages: s.messages.map((m) => {
+            if (m.id !== msgId) return m;
+            const cur = m as AssistantBlockMessage;
+            if (!cur.blocks) return m; // 无块状结构（未挂载/非 assistant 块消息）不整包替换
+            // 类型归一与 appendAssistantBlock 一致：tool 卡做体积裁剪，其余原样
+            const next: AsstBlock[] = blocks.map((b) =>
+              b.type === 'tool' ? { type: 'tool', card: trimCard(b.card) } : b,
+            );
+            // content 重算为 text 块拼接（镜像语义与 appendAssistantBlock 增量路径一致）
+            const content = next.filter((b) => b.type === 'text').map((b) => (b as { text: string }).text).join('');
+            return { ...cur, blocks: next, content };
           }),
         });
       })),

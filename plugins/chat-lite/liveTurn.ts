@@ -24,6 +24,7 @@ import {
   type StoreMessage,
   type ToolCardData,
 } from './store';
+import type { AsstBlock } from '@sdk';
 import type { StreamEnvelope } from './runnerTypes';
 import { setRunnerConsumer, setRunnerEndedHook, subscribeRunner, type RunnerAttach } from './runnerBridge';
 
@@ -324,6 +325,16 @@ export function createLiveTurn(opts: {
     // 精确匹配：会话 + 消息 双重过滤（并发流不串台）
     if (inner.sessionId && inner.sessionId !== sid) return;
     if (inner.messageId && inner.messageId !== assistantId) return;
+
+    if (envelope.kind === 'session.snapshot') {
+      // 快照优先：先冲掉在途合并缓冲（防旧 delta 拼进新块序），再整包替换块序。
+      // 服务端已把快照 seq 对齐到当前 run.seq，此后到达的都是纯增量，不会重放旧段。
+      flushDelta();
+      flushReasoning();
+      const snapBlocks = (inner.blocks ?? []) as AsstBlock[];
+      useSessionStore.getState().replaceAssistantBlocks(sid, assistantId, snapBlocks);
+      return;
+    }
 
     if (envelope.kind.startsWith('tool.')) {
       handleToolEvent(envelope.kind, inner, sid, assistantId, armPhaseWatchdog, envelope.at);

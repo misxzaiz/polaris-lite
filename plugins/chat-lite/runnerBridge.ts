@@ -170,6 +170,17 @@ function subscribe(handle: RunHandle): void {
       globalConsumer?.(envelope);
     } catch { /* 非 JSON 忽略 */ }
   });
+  es.addEventListener('snapshot', (ev) => {
+    try {
+      // 快照优先握手帧：服务端先发一帧当前完整视图，再补发增量事件。
+      // lastSeq 推进到快照 seq，随后 eventsForReplay(run, run.seq) 只补新事件——不重不漏。
+      const data = JSON.parse((ev as MessageEvent).data) as { seq: number; kind: string; at?: number; payload: Record<string, unknown> };
+      handle.lastSeq = Math.max(handle.lastSeq, data.seq ?? 0);
+      const envelope = { kind: data.kind, payload: data.payload, ...(typeof data.at === 'number' ? { at: data.at } : {}), source: 'agent-runner' } as StreamEnvelope;
+      consumer?.(envelope);
+      globalConsumer?.(envelope);
+    } catch { /* 非 JSON 忽略 */ }
+  });
   es.addEventListener('run-ended', () => {
     es.close();
     handle.es = null;

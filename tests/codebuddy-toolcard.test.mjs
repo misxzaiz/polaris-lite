@@ -61,8 +61,12 @@ test('agent-runner: 工具卡/结果按 callId 去重，引擎已实时发过的
   const emitCard = slice(src, 'const display = summarizeCall(call);', 'const adapter = registry?.getTool?.(call.name);');
   assert.match(emitCard, /streamedCards\.has\(callId\)/, 'replay 段的 tool.card 需按 streamedCards 去重');
   assert.match(src, /streamedResults\.has\(pr\.resultEvent\.callId\)/, 'replay 段的 tool.result 需按 streamedResults 去重');
-  // 会话档落块同 callId 幂等（首帧 args 为空、收尾帧回填，不得建两个块）
-  const cardBranch = slice(src, "} else if (ev.kind === 'tool.card') {", "} else if (ev.kind === 'tool.result') {");
+  // 会话档落块同 callId 幂等（首帧 args 为空、收尾帧回填，不得建两个块）——
+  // 归约逻辑已抽到 reduce-blocks.mjs 纯函数（syncTurnToSession 与 buildRunSnapshot 共用），
+  // 契约改为：server.mjs 引用该函数 + 纯函数内保留 callId 幂等与 argsJson 回填。
+  assert.match(src, /reduceEventsToBlocks/, '落档归约必须走 reduce-blocks.mjs 纯函数');
+  const reduceSrc = await read('plugins/agent-runner/reduce-blocks.mjs');
+  const cardBranch = slice(reduceSrc, "} else if (ev.kind === 'tool.card') {", "} else if (ev.kind === 'tool.result') {");
   assert.match(cardBranch, /blocks\.find\(/, '落档的 tool.card 需先按 callId 查已有块');
   assert.match(cardBranch, /exist\.card\.argsJson = p\.argsJson/, '已有块需回填完整参数而不是新建');
 });

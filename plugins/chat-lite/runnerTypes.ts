@@ -54,6 +54,9 @@ export interface StreamEnvelope {
     messages?: number;
     compacted?: boolean;
     exhausted?: boolean;
+    // session.snapshot（快照优先握手帧）：当前完整视图的块 + 服务端挂起清单
+    blocks?: unknown[];
+    pendingInteractions?: { approvals: string[]; interactives: string[] };
   };
   /** 服务端信封时间戳（agent-runner emitEvent 的 at，服务端时钟 ms）：
    *  工具卡实时计时的起点——payload 不带 ts，只有信封带；桥接层必须透传。 */
