@@ -60,6 +60,28 @@ const INDEX_SUBS_MAX = 64;
 /** 索引变更合批窗口（ms）：同窗口内多次写合并为一条事件（流式 settle + 队列派发可能连续写多个会话） */
 const INDEX_NOTIFY_BATCH_MS = 120;
 
+/**
+ * 增量对账前缀指纹（服务端与 chat-lite/store.ts 的 prefixFingerprint 逐字同构，
+ * tests/chat-store-delta.test.mjs ⑦ 守门防两端漂移）。
+ * 输入消息数组的前 n 条，输出 36 进制指纹：逐条吃「id\0content长度\0blocks长度」
+ * token 的 djb2 变体。只取长度不取内容——弱网下客户端不必传全文也能发现
+ * 「中间消息被原地改写/重排/删除」（replace/append 合并改写尾部、异常截断）。
+ */
+export function prefixFingerprint(messages, n) {
+  let h = 5381;
+  const arr = Array.isArray(messages) ? messages : [];
+  const end = Math.max(0, Math.min(Number(n) || 0, arr.length));
+  for (let i = 0; i < end; i++) {
+    const m = arr[i];
+    const contentLen = typeof m?.content === 'string' ? m.content.length : -1;
+    const blocksLen = Array.isArray(m?.blocks) ? m.blocks.length : -1;
+    const token = `${String(m?.id ?? '')}\u0000${contentLen}\u0000${blocksLen}`;
+    for (let j = 0; j < token.length; j++) h = ((h << 5) + h + token.charCodeAt(j)) | 0;
+    h = (h ^ token.length) | 0;
+  }
+  return (h >>> 0).toString(36);
+}
+
 /** 提取会话的展示字段（服务端不理解消息语义，只数条数与取首条 content 做预览） */
 function summarize(session) {
   const messages = Array.isArray(session?.messages) ? session.messages : [];
@@ -997,6 +1019,36 @@ export function createServerPart(options = {}) {
         if (req.method === 'GET') {
           const rec = readRecord(id);
           if (!rec || rec.deletedAt) return sendJson(404, { error: 'session not found', code: 'SESSION_NOT_FOUND' });
+          // ---- 增量对账（chat-lite pull 弱网优化；无 since 参数时与旧版逐字节兼容） ----
+          // 客户端带「本地已知的消息数 N + 第 N 条 id + 前 N 条指纹」。三项全部匹配
+          // 且确有新增 → full:false + 尾部切片；任一失配（超界/锚点错/指纹错/无新增/
+          // 非法值）→ full:true 整包（保守回退，正确性优先于流量）。
+          const sinceIndexRaw = url.searchParams.get('sinceIndex');
+          if (sinceIndexRaw !== null) {
+            const sinceIndex = Number(sinceIndexRaw);
+            const sinceMsgId = url.searchParams.get('sinceMsgId') ?? '';
+            const sinceHead = url.searchParams.get('sinceHead') ?? '';
+            const messages = Array.isArray(rec.session?.messages) ? rec.session.messages : [];
+            const valid =
+              Number.isInteger(sinceIndex) && sinceIndex >= 0 && sinceIndex <= messages.length
+              && sinceMsgId !== '' && sinceHead !== ''
+              && String(messages[sinceIndex - 1]?.id ?? '') === sinceMsgId
+              && prefixFingerprint(messages, sinceIndex) === sinceHead;
+            if (valid && sinceIndex < messages.length) {
+              const deltaMessages = messages.slice(sinceIndex);
+              return sendJson(200, {
+                session: { ...rec.session, messages: deltaMessages },
+                version: rec.version,
+                updatedAt: rec.updatedAt,
+                full: false,
+                total: messages.length,
+                delta: { from: sinceIndex, messages: deltaMessages },
+              });
+            }
+            // 失配回退：整包（full:true 显式声明；旧客户端不认识该字段也无碍——
+            // session/messages/version/updatedAt 形状与旧版一致）
+            return sendJson(200, { session: rec.session, version: rec.version, updatedAt: rec.updatedAt, full: true });
+          }
           return sendJson(200, { session: rec.session, version: rec.version, updatedAt: rec.updatedAt });
         }
 

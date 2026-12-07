@@ -20,6 +20,7 @@
  */
 
 import type { StoreMessage, ChatSessionShape } from './store';
+import { prefixFingerprint } from './store';
 import { SRV } from './serverApi';
 
 /** 与服务端对齐的会话记录（不含 pending 等本机交互态） */
@@ -27,6 +28,13 @@ export interface SessionSnapshot {
   session: ChatSessionShape & { messages: StoreMessage[] };
   version: number;
   updatedAt: number;
+}
+
+/** 增量响应（服务端 ?sinceIndex= 命中时）：session.messages 只是尾部切片 */
+export interface SessionDeltaSnapshot extends SessionSnapshot {
+  full: false;
+  total: number;
+  delta: { from: number; messages: StoreMessage[] };
 }
 
 export interface SessionIndexEntry {
@@ -106,6 +114,19 @@ export function searchSessions(q: string): Promise<{ ok: true; data: { hits: Sea
 
 export function pullSession(id: string): Promise<{ ok: true; data: SessionSnapshot } | { ok: false; status: number; code?: string }> {
   return jsonFetch<SessionSnapshot>(`${BASE}/${encodeURIComponent(id)}`);
+}
+
+/**
+ * 增量拉取（pull 弱网优化）：带本地锚点（消息数 N + 第 N 条 id + 前缀指纹）。
+ * 服务端校验通过且确有新增 → full:false 尾部切片；任一失配 → full:true 整包
+ * （形状与旧版一致，调用方按 full 字段分流）。网络失败等异常由调用方回退整包。
+ */
+export function pullSessionDelta(
+  id: string,
+  anchor: { sinceIndex: number; sinceMsgId: string; sinceHead: string },
+): Promise<{ ok: true; data: SessionSnapshot | SessionDeltaSnapshot } | { ok: false; status: number; code?: string }> {
+  const q = `sinceIndex=${encodeURIComponent(String(anchor.sinceIndex))}&sinceMsgId=${encodeURIComponent(anchor.sinceMsgId)}&sinceHead=${encodeURIComponent(anchor.sinceHead)}`;
+  return jsonFetch<SessionSnapshot | SessionDeltaSnapshot>(`${BASE}/${encodeURIComponent(id)}?${q}`);
 }
 
 export function pushSession(
@@ -225,6 +246,11 @@ export async function cacheDelete(id: string): Promise<void> {
 export interface SyncCallbacks {
   /** 拉到服务端会话全文后由 store 合并进状态（服务端为权威） */
   applyServerSnapshot: (snap: SessionSnapshot) => void;
+  /**
+   * 增量对账（full:false 时优先走这里；返回 ok:false 则由 sync 层回退整包）。
+   * 可选：宿主 store 未提供时退化为全量 pull（老宿主兼容）。
+   */
+  applyServerDelta?: (snap: SessionDeltaSnapshot) => { ok: boolean; merged?: { id: string; version: number } };
   /** 服务端墓碑：从本地移除该会话 */
   applyTombstone: (id: string) => void;
   /** 同步状态变化（驱动侧栏小状态点） */
@@ -321,8 +347,30 @@ export function createSync(cb: SyncCallbacks): SyncHandle {
       const booting = toFetch.length > 3;
       if (booting) cb.onBootProgress?.({ done: 0, total: toFetch.length });
       let done = 0;
-      const snaps = await mapLimited(toFetch, async (entry) => {
-        const snap = await pullSession(entry.id);
+      const snaps = await mapLimited<SessionIndexEntry, Awaited<ReturnType<typeof pullSession>> | null>(toFetch, async (entry) => {
+        // 增量优先（弱网只拉尾部）：本地已有该会话且知道消息数 → 带锚点拉增量；
+        // 锚点失配/服务端不支持/网络异常 → 回退整包（旧版语义，正确性优先）。
+        // 冷启动（本地无会话）没有锚点，直接整包。
+        const local = st.sessions.find((s) => s.id === entry.id);
+        const n = local?.messages?.length ?? 0;
+        let snap: Awaited<ReturnType<typeof pullSession>> | null = null;
+        if (local && n > 0 && cb.applyServerDelta) {
+          const anchorId = String(local.messages[n - 1]?.id ?? '');
+          if (anchorId) {
+            const deltaRes = await pullSessionDelta(entry.id, { sinceIndex: n, sinceMsgId: anchorId, sinceHead: prefixFingerprint(local.messages, n) });
+            if (deltaRes.ok) {
+              const d = deltaRes.data as SessionDeltaSnapshot;
+              if (d.full === false && cb.applyServerDelta(d).ok) {
+                done += 1;
+                if (booting) cb.onBootProgress?.({ done, total: toFetch.length });
+                return null; // 已按增量合并，无需再走整包应用
+              }
+              // full:true（或增量被拒）→ 用整包响应走下方 applyServerSnapshot
+              snap = { ok: true, data: deltaRes.data };
+            }
+          }
+        }
+        if (!snap) snap = await pullSession(entry.id);
         done += 1;
         if (booting) cb.onBootProgress?.({ done, total: toFetch.length });
         return snap;
@@ -331,7 +379,7 @@ export function createSync(cb: SyncCallbacks): SyncHandle {
       const mirrored: (SessionSnapshot & { active?: boolean })[] = [];
       for (let i = 0; i < snaps.length; i++) {
         const snap = snaps[i];
-        if (!snap.ok) continue;
+        if (!snap || !snap.ok) continue;
         cb.applyServerSnapshot(snap.data);
         mirrored.push(snap.data);
       }

@@ -299,7 +299,7 @@ function pushMetaNow(id: string, patch: Parameters<typeof pushMeta>[1]): void {
 }
 
 /** 供 sync.ts 回调：读当前会话/版本/脏集合 */
-function syncState() {
+export function syncState() {
   const st = useSessionStore.getState();
   return { sessions: st.sessions, versions, dirty, activeId: st.activeId };
 }
@@ -310,7 +310,7 @@ function syncState() {
  *  store 初始 activeId=null，此处若只填 sessions 不补选，滑切/Alt+N 的 idx=-1 静默失效，
  *  且消息区永远停在欢迎空态。首份快照到达即自动选中最新（排序后第一个），
  *  与缓存路径 restoredActive=sessions[0]?.id 的回退口径一致。 */
-function applyServerSnapshot(snap: SessionSnapshot): void {
+export function applyServerSnapshot(snap: SessionSnapshot): void {
   const incoming = snap.session;
   if (!incoming || typeof incoming.id !== 'string') return;
   const clean = {
@@ -335,6 +335,68 @@ function applyServerSnapshot(snap: SessionSnapshot): void {
       : userSessions[0]?.id ?? null;
     return { sessions, activeId };
   });
+}
+
+/**
+ * 增量对账前缀指纹（与 chat-store/server.mjs 的 prefixFingerprint 逐字同构，
+ * tests/chat-store-delta.test.mjs ⑦ 守门防两端漂移）。语义见服务端同名函数。
+ */
+export function prefixFingerprint(messages: { id?: string; content?: unknown; blocks?: unknown[] }[] | undefined, n: number): string {
+  let h = 5381;
+  const arr = Array.isArray(messages) ? messages : [];
+  const end = Math.max(0, Math.min(Number(n) || 0, arr.length));
+  for (let i = 0; i < end; i++) {
+    const m = arr[i];
+    const contentLen = typeof m?.content === 'string' ? m.content.length : -1;
+    const blocksLen = Array.isArray(m?.blocks) ? m.blocks.length : -1;
+    const token = `${String(m?.id ?? '')}\u0000${contentLen}\u0000${blocksLen}`;
+    for (let j = 0; j < token.length; j++) h = ((h << 5) + h + token.charCodeAt(j)) | 0;
+    h = (h ^ token.length) | 0;
+  }
+  return (h >>> 0).toString(36);
+}
+
+/** 增量快照（服务端 full:false 时的响应形状；delta.messages 是本地缺的尾部切片） */
+export interface SessionDeltaSnapshot extends SessionSnapshot {
+  full: false;
+  delta: { from: number; messages: StoreMessage[] };
+}
+
+/**
+ * 服务端尾部增量合并（pull 弱网优化，2026-12-07）：把 delta.messages 追加进本地
+ * 会话（按消息 id 幂等去重——本端可能已有部分尾部消息），版本/已推表与整包同口径。
+ * 与 applyServerSnapshot 的等价性由测试保证（合并结果 ≡ 整包拉取）。
+ * 返回 ok:false 时（本地无会话/流式中/delta 畸形/from 越界），sync 层必须回退整包。
+ * 注意：不 touch lastActiveAt——与服务端权威口径一致。
+ */
+export function applyServerDelta(snap: SessionDeltaSnapshot): { ok: boolean; merged?: { id: string; version: number } } {
+  const incoming = snap?.session;
+  const delta = snap?.delta;
+  if (!incoming || typeof incoming.id !== 'string' || snap.full !== false || !delta || !Array.isArray(delta.messages)) {
+    return { ok: false };
+  }
+  const sid = incoming.id;
+  const st = useSessionStore.getState();
+  const local = st.sessions.find((s) => s.id === sid);
+  if (!local) return { ok: false };
+  // 流式中的会话不被增量覆盖打断（与 pull 跳过 isStreaming 同口径）
+  if (local.messages.some((m) => !isToolCard(m) && m.streaming)) return { ok: false };
+  const from = Number(delta.from);
+  if (!Number.isInteger(from) || from < 0 || from > local.messages.length) return { ok: false };
+
+  // 摄入归一 + streaming 复位（与 applyServerSnapshot 同一道整形）
+  const additions = normalizeMessages(delta.messages.map((m) => ({ ...m, streaming: false })));
+  // 按 id 幂等去重：本地已有的（如本端乐观上屏、尚未推成功的尾部消息）不重复
+  const localIds = new Set(local.messages.map((m) => m?.id).filter(Boolean));
+  const fresh = additions.filter((m) => m?.id && !localIds.has(m.id));
+  const mergedMessages = [...local.messages, ...fresh];
+  versions[sid] = snap.version;
+  // 服务端新增消息回填「已推」表（与 applyServerSnapshot 同口径：拉到即不再重推）
+  markPushed(sid, fresh);
+  useSessionStore.setState((cur) => ({
+    sessions: sortSessions(cur.sessions.map((s) => (s.id === sid ? { ...s, messages: mergedMessages } : s))),
+  }));
+  return { ok: true, merged: { id: sid, version: snap.version } };
 }
 
 function applyTombstone(id: string): void {
@@ -375,6 +437,7 @@ function bootstrapSync(): void {
   if (typeof window === 'undefined') return;
   syncHandle = createSync({
     applyServerSnapshot,
+    applyServerDelta,
     applyTombstone,
     setStatus: setSyncStatus,
     onRunning,
