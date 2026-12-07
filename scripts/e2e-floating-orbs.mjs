@@ -48,7 +48,7 @@ const ballXBeforeOpen = sn.x; // 开面板前的吸附位（第 6 步球应保�
 await new Promise(r=>setTimeout(r,2400));
 check('贴边静止 2s 半隐藏', await page.$eval('.forb-ball.forb-dir', e=>e.className.includes('tucked')));
 
-// 6. 点击恢复+展开目录（球保持原位；面板锚定球旁：球在面板左缘外 6px，面板垂直中心≈球心）
+// 6. 点击恢复+展开目录（球保持原位；面板锚定球旁：球在面板左缘外 6px，面板顶部 1/4 对准球心）
 await poke('.forb-ball.forb-dir');
 await new Promise(r=>setTimeout(r,600));
 const popBox = await page.evaluate(()=>{const p=document.querySelector('.forb-pop.forb-dir');if(!p)return null;const r=p.getBoundingClientRect();return {l:r.left,r:r.right,t:r.top,b:r.bottom};});
@@ -56,7 +56,14 @@ const ballBox = await page.evaluate(()=>{const b=document.querySelector('.forb-b
 check('点击恢复并展开目录', popBox!==null && await page.$eval('.forb-ball.forb-dir', e=>!e.className.includes('tucked')));
 check('球保持原位（不被面板吸走）', !!popBox&&!!ballBox && Math.abs(ballBox.l - ballXBeforeOpen) < 2, `ballL=${ballBox?.l.toFixed(0)} before=${ballXBeforeOpen}`);
 check('面板贴球左缘外≈6px（球在面板右侧）', !!popBox&&!!ballBox && Math.abs(popBox.r - ballBox.l + 6) < 10, `gap=${(ballBox.l-popBox.r).toFixed(1)}`);
-check('面板垂直中心≈球心', !!popBox&&!!ballBox && Math.abs((ballBox.t+ballBox.b)/2 - (popBox.t+popBox.b)/2) < 140, `ballCy=${(((ballBox?.t??0)+(ballBox?.b??0))/2).toFixed(0)} panelCy=${(((popBox?.t??0)+(popBox?.b??0))/2).toFixed(0)}`);
+// 面板顶部 1/4 对准球心：panelTop = ballCy - H/4，越出底部安全区（vh-90-H）时钳制
+{
+  const vh=await page.evaluate(()=>innerHeight);
+  const panelH=Math.min(540, vh*0.74);
+  const ballCy=(ballBox.t+ballBox.b)/2;
+  const expectTop=Math.min(ballCy - panelH/4, vh-90-panelH);
+  check('面板顶部1/4对准球心（越界按底部安全区钳制）', Math.abs(popBox.t-expectTop)<12, `panelTop=${popBox.t.toFixed(0)} expectTop=${expectTop.toFixed(0)}`);
+}
 
 // 7. 分页
 const c0 = await page.$$eval('.forb-list .forb-item', els=>els.length);

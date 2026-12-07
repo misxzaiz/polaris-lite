@@ -961,6 +961,29 @@ try {
   pruneStale();
   writeRegistry(entries);
   writePanelIndex(manifests);
+  // 悬浮球功能菜单内置清单（2026-12-07 小陈要求「面板清单加载中…」不合理）：
+  // 把 panels.json 内容以构建常量形式注入 chat-lite bundle，打开菜单零请求直接渲染，
+  // panels.json 仍保留为兜底/外部消费（app-updater 等运行时读取）。
+  if (!ONLY || ONLY.includes('chat-lite')) {
+    try {
+      const panelsJson = JSON.parse(readFileSync(resolve(hostPublic, 'panels.json'), 'utf8'));
+      const pluginDir = resolve(pluginsRoot, 'chat-lite');
+      const entryFile = resolve(pluginDir, 'FloatingOrbs.tsx');
+      let src = readFileSync(entryFile, 'utf8');
+      if (src.includes('const BUILTIN_PANELS')) {
+        // 上一轮已注入过：先摘除旧注入行（可能位于 FALLBACK_PANELS 之后导致 TDZ），统一重插到声明前
+        src = src.replace(/const BUILTIN_PANELS: \{ id: string; title: string; order: number \}\[\] = \[[^\n]+\];\n\n?/, '');
+      }
+      const anchor = '/** 构建期内置的面板清单（build-plugins.mjs 注入）：打开功能菜单零请求直接渲染 */\ndeclare const BUILTIN_PANELS: PanelEntry[] | undefined;\n';
+      const inject = `const BUILTIN_PANELS: { id: string; title: string; order: number }[] = ${JSON.stringify(
+        (panelsJson.panels ?? []).map(({ id, title, order }) => ({ id, title, order })),
+      )};\n`;
+      if (!src.includes(anchor)) throw new Error('注入锚点（declare 行）不存在，FloatingOrbs 结构可能已变更');
+      writeFileSync(entryFile, src.replace(anchor, anchor + inject));
+    } catch (e) {
+      console.warn(`⚠ chat-lite 面板清单内置注入失败（不影响构建）：${e?.message ?? e}`);
+    }
+  }
 
   console.log('\n构建完成：public/plugins/');
 } catch (err) {

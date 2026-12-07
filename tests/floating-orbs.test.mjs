@@ -81,8 +81,16 @@ const mod = require_('./.forb.cjs');
   // 球在左缘 → 面板在球右侧
   const gLeft = mod.panelGeom({ x: 42, y: 400 }, 190, 300, vw, vh);
   assert.ok(gLeft.x >= 42 + 21 + 6 - 0.5, '左缘球：面板不压球');
-  // 垂直中心对齐球心
-  assert.ok(Math.abs((gLeft.y + 150) - 400) <= vh, '面板中心≈球心（或钳回屏内）');
+  // 垂直：面板顶部 1/4 处对准球心（2026-12-07 小陈修订：面板中心对齐改 1/4 锚点）
+  {
+    const g = mod.panelGeom({ x: 200, y: 300 }, 190, 300, vw, vh);
+    assert.ok(Math.abs((g.y + 75) - 300) <= 1, `1/4 锚点：top+H/4≈球心（got top=${g.y}）`);
+  }
+  // 球偏下时面板向上让、不越底部安全区
+  {
+    const g = mod.panelGeom({ x: 200, y: 760 }, 190, 300, vw, vh);
+    assert.ok(g.y + 300 <= 800 - 90 + 0.5, `底部安全区钳制（got bottom=${g.y + 300}）`);
+  }
 }
 
 console.log('floating-orbs 纯逻辑单测通过');

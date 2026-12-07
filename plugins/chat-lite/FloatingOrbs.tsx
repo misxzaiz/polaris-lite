@@ -106,8 +106,9 @@ export function panelGeom(
   // 球在左半屏 → 面板在其右侧：面板左缘 = 球右缘 + gap
   const leftWhenLeft = ballRight + gap;
   const left = ball.x > vw / 2 ? leftWhenRight : leftWhenLeft;
-  // 垂直：面板中心对齐球心，钳回屏内
-  const top = ball.y - panelH / 2;
+  // 垂直：面板顶部往下 1/4 的位置对准球心（2026-12-07 小陈定稿：
+  // 点面板时手指多按上半部分内容，锚点取 1/4 处让面板整体偏上、上半区更好按）
+  const top = ball.y - panelH / 4;
   const minTop = TOP_SAFE;
   const maxTop = vh - bottomSafe - panelH;
   const clampedY = Math.min(Math.max(top, minTop), Math.max(minTop, maxTop));
@@ -381,7 +382,6 @@ function DirectoryPanel(props: { onClose: () => void; onLeft: boolean; anchor: P
             </button>
           )}
         </div>
-        <div className="forb-foot">{q.trim() ? '搜索态不分页' : '下拉列表顶部可自动翻页 · 点 ⋮ 或长按唤起会话菜单'}</div>
       </div>
       {menuFor && (
         <SessionActionSheet
@@ -441,7 +441,7 @@ function DirectoryPanel(props: { onClose: () => void; onLeft: boolean; anchor: P
 /** panels.json 条目（构建期生成，见 build-plugins.mjs writePanelIndex） */
 interface PanelEntry { id: string; title: string; order: number }
 
-/** 拉取右侧面板全量清单（失败返回空数组，菜单显示空态） */
+/** 拉取右侧面板全量清单（失败返回空数组，由内置 BUILTIN_PANELS 兜底） */
 export async function fetchPanelList(): Promise<PanelEntry[]> {
   try {
     const r = await fetch('/plugins/panels.json', { cache: 'no-store' });
@@ -451,8 +451,12 @@ export async function fetchPanelList(): Promise<PanelEntry[]> {
   } catch { return []; }
 }
 
-/* ── 单球 ─────────────────────────────────────────────────────── */
+/** 构建期内置的面板清单（build-plugins.mjs 注入）：打开功能菜单零请求直接渲染 */
+declare const BUILTIN_PANELS: PanelEntry[] | undefined;
+const BUILTIN_PANELS: { id: string; title: string; order: number }[] = [{"id":"cap-panel.CapPanel","title":"能力","order":1},{"id":"model-admin.ModelAdminPanel","title":"模型","order":2},{"id":"agent-bash.AgentBashPanel","title":"审批","order":3},{"id":"mock-auth.ChangeCredentialsPanel","title":"账号","order":4},{"id":"html-preview.HtmlPreviewPanel","title":"预览","order":5},{"id":"file-browser.FileBrowserPanel","title":"文件","order":6},{"id":"ai-events.TimelinePanel","title":"取证","order":7},{"id":"pocket-ledger.LedgerPanel","title":"记账","order":8},{"id":"mock-auth.TempCredentialPanel","title":"临时凭证","order":9},{"id":"browser-lite.BrowserPanel","title":"浏览器","order":10},{"id":"plugin-manager.PluginManagerPanel","title":"插件","order":11},{"id":"mobile-companion.MobileCompanionPanel","title":"手机","order":12},{"id":"phone-agent.PhoneAgentPanel","title":"端点","order":13},{"id":"standalone-mode.StandaloneModePanel","title":"模式","order":14},{"id":"app-updater.VersionPanel","title":"版本","order":15},{"id":"personal-hub.PersonalHubPanel","title":"空间","order":16},{"id":"starter-suggestions.StarterSuggestionsPanel","title":"开场白","order":17},{"id":"agent-files.AgentFilesPanel","title":"文件编辑","order":20},{"id":"mcp-bridge.McpPanel","title":"MCP","order":21},{"id":"skill-loader.SkillPanel","title":"技能","order":22},{"id":"hook-bridge.HookPanel","title":"钩子","order":23},{"id":"plugin-market.MarketPanel","title":"商城","order":24},{"id":"transcript-share.SharePanel","title":"分享","order":25},{"id":"git-panel.GitPanel","title":"Git","order":26},{"id":"translate.TranslatePanel","title":"翻译","order":27},{"id":"voice-radio.VoiceRadioPanel","title":"电台","order":33},{"id":"notification-center.NotificationPanel","title":"通知","order":34},{"id":"chat-lite.ChatSettingsPanel","title":"设置","order":35},{"id":"ai-console.AiConsolePanel","title":"中枢","order":36},{"id":"chat-commands.CommandsPanel","title":"命令","order":37},{"id":"token-ledger.LedgerPanel","title":"台账","order":43},{"id":"system-prompt.SystemPromptPanel","title":"提示词","order":44},{"id":"long-memory.LongMemoryPanel","title":"记忆","order":45},{"id":"cron-agent.CronAgentPanel","title":"定时","order":46},{"id":"media-inbox.MediaInboxPanel","title":"收件箱","order":51}];
+const FALLBACK_PANELS: PanelEntry[] = typeof BUILTIN_PANELS !== 'undefined' ? BUILTIN_PANELS : [];
 
+/* ── 单球 ─────────────────────────────────────────────────────── */
 function Orb(props: {
   kind: 'dir' | 'act';
   open: boolean;
@@ -532,12 +536,13 @@ export function FloatingOrbs() {
     window.dispatchEvent(new CustomEvent(CHANNEL_PANEL_INTENT, { detail: { slot: 'panel', title } }));
   }, []);
 
-  // 功能菜单数据：右侧面板全量清单（panels.json，构建期生成）+ 固定动作
-  const [panels, setPanels] = useState<PanelEntry[]>([]);
+  // 功能菜单数据：初值=构建期内置清单（零请求），打开后异步刷新为最新 panels.json；
+  // 拉取失败/为空时保留内置清单，不再出现「加载中…」空转。
+  const [panels, setPanels] = useState<PanelEntry[]>(FALLBACK_PANELS);
   useEffect(() => {
     if (!openAct) return;
     let alive = true;
-    void fetchPanelList().then((list) => { if (alive) setPanels(list); });
+    void fetchPanelList().then((list) => { if (alive && list.length) setPanels(list); });
     return () => { alive = false; };
   }, [openAct]);
   const actActions = useMemo(() => ([
@@ -573,7 +578,6 @@ export function FloatingOrbs() {
                   </button>
                 ))}
               </div>
-              {panels.length === 0 && <div className="forb-empty">面板清单加载中…</div>}
             </div>
           </div>
         )}
