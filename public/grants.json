@@ -231,17 +231,6 @@
         "auth-changed"
       ]
     },
-    "standalone-mode": {
-      "capabilities": [
-        "cap.meta"
-      ],
-      "provides": [
-        "cap.mode"
-      ],
-      "events": [
-        "mode-changed"
-      ]
-    },
     "codebuddy-engine": {
       "capabilities": [],
       "provides": [

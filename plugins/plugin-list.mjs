@@ -50,7 +50,6 @@ export const PLUGIN_LIST = [
   { id: 'app-updater', config: 'app-updater/vite.config.ts', dist: 'app-updater/dist', order: 22 },
   { id: 'phone-agent', config: 'phone-agent/vite.config.ts', dist: 'phone-agent/dist', order: 25 },
 
-  { id: 'standalone-mode', config: 'standalone-mode/vite.config.ts', dist: 'standalone-mode/dist', order: 26 },
   // CodeBuddy CLI 引擎（服务端半边 spawn adapter.cjs → codebuddy CLI）。
   // 与 real-engine 并存：两者注册不同 namespaced cap，默认引擎由 manifest 声明。
   { id: 'codebuddy-engine', config: 'codebuddy-engine/vite.config.ts', dist: 'codebuddy-engine/dist', order: 27 },

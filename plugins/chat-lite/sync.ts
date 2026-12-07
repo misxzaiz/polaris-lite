@@ -279,22 +279,12 @@ export interface SyncHandle {
   stop: () => void;
   /** 立即拉一次索引（visibilitychange / 发送后调用） */
   pullNow: () => Promise<void>;
-  /**
-   * 独立档开关（docs/mobile-app-plan.md §10.4，standalone-mode 插件经 cap.mode 驱动）：
-   * on=true：暂停服务端 pull（离线态下 30s 轮询只产出失败请求）；消息推送与本地镜像
-   * 由 store.flushDirty 统一编排（offlineMode 时写 IndexedDB——独立期间会话不丢）。
-   * off（回到连接档）：立即对账；积攒的 dirty 由 store 的补偿 flushDirty 增量上传。
-   * 注：推送职责已上移 store.ts（会话档单一权威化，2026-11-26）——本层只管
-   * 「拉取对账 + 缓存镜像」，不再有整会话 pushDirty（旧 PUT 通道已删除）。
-   */
-  setOfflineMode: (on: boolean) => void;
 }
 
 export function createSync(cb: SyncCallbacks): SyncHandle {
   let timer: ReturnType<typeof setInterval> | null = null;
   let pulling = false;
   let started = false;
-  let offlineMode = false;
   /** pull 在途期间又收到 index-changed：收尾后补一轮（防「变更落在索引快照之后」被 pulling 丢弃） */
   let pullAgain = false;
   /** 索引 SSE（断线由浏览器自动重连；offline 档主动关闭） */
@@ -318,7 +308,7 @@ export function createSync(cb: SyncCallbacks): SyncHandle {
 
   /** 把「服务端索引 + 本地状态」对齐：新会话拉全文、版本变高拉全文、墓碑删除 */
   const pull = async (): Promise<void> => {
-    if (pulling || offlineMode) return;
+    if (pulling) return;
     pulling = true;
     cb.setStatus('syncing');
     try {
@@ -407,7 +397,7 @@ export function createSync(cb: SyncCallbacks): SyncHandle {
   };
 
   function openIndexEs(): void {
-    if (indexEs || offlineMode || typeof window === 'undefined' || typeof EventSource === 'undefined') return;
+    if (indexEs || typeof window === 'undefined' || typeof EventSource === 'undefined') return;
     try {
       indexEs = new EventSource(`${BASE}/index-events`);
       // 服务端把 ids 放进 data，但客户端统一走全索引对账（索引轻量、版本比对天然幂等）
@@ -441,17 +431,6 @@ export function createSync(cb: SyncCallbacks): SyncHandle {
       started = false;
     },
     pullNow: async () => { await pull(); },
-    setOfflineMode: (on) => {
-      if (offlineMode === on) return;
-      offlineMode = on;
-      cb.setStatus(on ? 'offline' : 'syncing');
-      if (on) closeIndexEs(); // 独立档：宿主不可达，SSE 连接只会产出失败请求
-      else {
-        openIndexEs();
-        // 回到连接档：立即对账（积攒的 dirty 由 store.setOfflineMode 的补偿 flushDirty 上传）
-        void pull();
-      }
-    },
   };
 
   // 可见性变化只影响拉取对账：切后台拉取暂停（节流）；推送由 store.flushDirty 自主调度

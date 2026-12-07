@@ -210,9 +210,6 @@ const versions: Record<string, number> = {};
 const dirty = new Set<string>();
 let syncHandle: SyncHandle | null = null;
 
-/** 独立档开关（standalone-mode 经 setOfflineMode 驱动；true=宿主不可达只写本地镜像） */
-let offlineMode = false;
-
 /** runner 编排占用的会话（内存态）：消息权威在服务端 agent-runner（直写 chat-store），
  *  本端只订阅 SSE 渲染——这些会话的消息变更不推服务端（推了也是重复写+版本空转）。
  *  startRunnerRun 成功即标记，message.done/中断/settle 即清除。 */
@@ -251,13 +248,6 @@ function scheduleSync(): void {
 const flushDirty = async (): Promise<void> => {
   const st = useSessionStore.getState();
   for (const id of [...dirty]) {
-    // 独立档（宿主不可达）：脏会话写本地 IndexedDB 镜像（保持 dirty，
-    // 回到连接档后由 setOfflineMode(false) 的补偿 flushDirty 增量上传）
-    if (offlineMode) {
-      const session = st.sessions.find((s) => s.id === id);
-      if (session) await cachePutAll([{ session, version: versions[id] ?? 0, updatedAt: Date.now() }]);
-      continue;
-    }
     dirty.delete(id);
     if (runnerOwned.has(id)) continue; // 服务端权威：不推
     const session = st.sessions.find((s) => s.id === id);
@@ -958,19 +948,6 @@ export async function refreshNow(): Promise<boolean> {
   if (!syncHandle) return false;
   await syncHandle.pullNow();
   return true;
-}
-
-/** 独立档开关（standalone-mode 插件经 mode-changed 驱动；spec docs/mobile-app-plan.md §10.4）：
- * on=true（宿主不可达）：暂停服务端同步——flushDirty 把脏会话写 IndexedDB 本地镜像，
- * 手机独立使用不丢；on=false（恢复连接）：立即对账并补偿上传独立期间积攒的脏会话。
- */
-export function setOfflineMode(on: boolean): void {
-  offlineMode = on;
-  syncHandle?.setOfflineMode(on);
-  if (!on) {
-    // 回到连接档：补偿上传独立期间积攒的 dirty（增量推，见 flushDirty）
-    void flushDirty();
-  }
 }
 
 /** 启动：IndexedDB 缓存秒开（含 activeId 恢复）→ 服务端对账。旧 localStorage 只提示不迁移（R5）。 */
