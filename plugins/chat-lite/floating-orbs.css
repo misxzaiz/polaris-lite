@@ -139,9 +139,10 @@
 .forb-act-scroll { max-height: 46vh; overflow-y: auto; overscroll-behavior: contain; }
 .forb-act-grid {
   display: grid; grid-template-columns: repeat(3, 1fr);
-  gap: 6px; padding: 8px;
+  gap: 6px; padding: 6px 8px;
 }
 .forb-act-cell {
+  position: relative;
   display: flex; align-items: center; justify-content: center;
   min-height: 44px; padding: 8px 6px; border: none; border-radius: 10px;
   background: var(--bg, #f6f1e7); cursor: pointer;
@@ -149,6 +150,79 @@
   text-align: center; word-break: break-all;
 }
 .forb-act-cell:active { background: var(--accent-weak, #efe7d6); }
+/* 置顶格：金边 + 左上 📌 角标（星标交互不做在格子上，太大不好按） */
+.forb-act-cell.pinned {
+  border: 1px solid rgba(212, 164, 74, 0.65);
+  background: linear-gradient(180deg, rgba(232, 176, 75, 0.10), var(--bg, #f6f1e7));
+}
+.forb-act-pinflag {
+  position: absolute; top: -1px; left: -1px;
+  font-size: 9px; line-height: 1; padding: 2px 5px;
+  background: var(--accent, #d4a44a); color: #20180a;
+  border-radius: 10px 0 10px 0; font-weight: 700;
+}
+/* 右上角角标：0 = 红点（未用过），>0 = 灰底数字（点击数） */
+.forb-act-badge {
+  position: absolute; top: -6px; right: -4px;
+  min-width: 16px; height: 16px; padding: 0 4px;
+  display: flex; align-items: center; justify-content: center;
+  border-radius: 8px; font-size: 9px; font-weight: 700;
+  border: 1.5px solid var(--bg-panel, #fffdf8);
+}
+.forb-act-badge.zero { background: var(--danger, #e05252); color: #fff; box-shadow: 0 0 6px rgba(224, 82, 82, 0.55); }
+.forb-act-badge.num { background: #3a4450; color: #c7d0da; }
+/* 标题行：标题 + 计数 + 搜索 + 管理按钮（四合一，高密度） */
+.forb-act .forb-pop-head { gap: 6px; padding-right: 8px; }
+.forb-act-q {
+  flex: 1; min-width: 0; border: 1px solid var(--border, #e9e2d3);
+  border-radius: 8px; padding: 4px 8px; font-size: 11px;
+  background: var(--bg, #f6f1e7); color: var(--text, #33302a); outline: none;
+}
+.forb-act-q:focus { border-color: var(--accent, #d4a44a); }
+.forb-mgr-btn {
+  flex: none; border: 1px solid rgba(212, 164, 74, 0.45); border-radius: 8px;
+  background: rgba(232, 176, 75, 0.12); color: #8a6a2f;
+  font-size: 11px; padding: 4px 8px; cursor: pointer; white-space: nowrap;
+}
+.forb-mgr-btn.done { color: #2e7d5b; border-color: rgba(52, 195, 143, 0.5); background: rgba(52, 195, 143, 0.12); }
+.forb-mgr-btn:active { filter: brightness(1.15); }
+/* 管理模式：同一面板内切模式（不弹第二个面板） */
+.forb-act.managing .forb-act-cell { border: 1px dashed var(--border-strong, #d8d1c0); }
+.forb-act.managing .forb-act-cell.pinned { border: 1px solid rgba(212, 164, 74, 0.65); }
+.forb-act-mtool {
+  display: flex; align-items: center; gap: 6px; flex: none;
+  padding: 6px 8px; border-bottom: 1px solid var(--border, #e9e2d3);
+  background: rgba(232, 176, 75, 0.08);
+}
+.forb-act-mhint { flex: 1; font-size: 10px; color: #8a6a2f; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.forb-act-mtool button {
+  flex: none; border: 1px solid var(--border, #e9e2d3); border-radius: 8px;
+  background: var(--bg-panel, #fffdf8); color: var(--text, #33302a);
+  font-size: 10.5px; padding: 5px 8px; cursor: pointer; white-space: nowrap;
+}
+.forb-act-mtool button.warn { color: #8a6a2f; border-color: rgba(212, 164, 74, 0.5); }
+/* 置顶过多轻提示 */
+.forb-act-warn {
+  flex: none; font-size: 10px; color: #8a6a2f;
+  background: rgba(232, 176, 75, 0.10); padding: 4px 10px;
+  border-bottom: 1px solid var(--border, #e9e2d3);
+}
+/* 拼音分区字母条（细，省高度） */
+.forb-act-letter {
+  font-size: 10px; font-weight: 700; letter-spacing: 1px;
+  color: var(--text-sub, #8a857a); padding: 5px 10px 1px;
+}
+.forb-act-letter.pin { color: #8a6a2f; }
+/* 长按置顶操作单（复用会话动作单样式，窄一些） */
+.forb-act-menu { width: 148px; padding: 6px 8px 8px; }
+.forb-act-menu-btn {
+  display: block; width: 100%; text-align: left;
+  border: none; background: none; cursor: pointer;
+  font-size: 12px; color: var(--text, #33302a);
+  padding: 8px 10px; border-radius: 7px;
+}
+.forb-act-menu-btn:active { background: var(--bg, #f6f1e7); }
+.forb-act-menu-btn.amber { color: #8a6a2f; }
 
 /* ── 会话动作单（2026-12-07 修订：不再从底部升起，跟随 ⋮/长按锚点弹出） ── */
 .forb-mask { position: absolute; inset: 0; z-index: 70; background: rgba(0, 0, 0, 0.35); }

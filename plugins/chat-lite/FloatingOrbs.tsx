@@ -31,6 +31,7 @@ function DialogIcon() {
 }
 import { WorkspacePicker } from './WorkspacePicker';
 import { CHANNEL_PANEL_INTENT, CHANNEL_DRAWER_STATE, CHANNEL_DRAWER_EVENT } from '@sdk';
+import { SRV } from './serverApi';
 
 /* ── 常量 ─────────────────────────────────────────────────────── */
 
@@ -51,6 +52,18 @@ const POS_KEY = 'chat-lite.fab.pos.v1';   // { dir:{x,y}, act:{x,y} }
 const DIR_W = (vw: number) => Math.min(vw * 0.78, 340);  // 目录面板：手机端约 3/4 屏宽
 const ACT_W = 240;                                        // 功能面板
 const PAGE_KEY = 'chat-lite.fab.pagesize.v1';
+/** 功能菜单：点击数 kv（namespace=chat-lite，key=act-clicks，value={面板id:次数}）。
+ * 单 key 存全量：展开时一次读全量，点开时内存 +1 + 异步回写（fire-and-forget）；
+ * kv 不可用 → 全部视为已用（不标红），不阻塞面板打开。 */
+const ACT_CLICKS_KEY = 'act-clicks';
+/** 手动置顶面板 id 集合（kv：chat-lite/act-pinned，value=string[]；不设上限） */
+const ACT_PINNED_KEY = 'act-pinned';
+/** 置顶数量达到该值时出轻提示（拼音分区基本失效），不强制 */
+export const PIN_WARN_N = 9;
+/** 管理模式默认置顶项（功能菜单固定操作 id，可被取消） */
+export const DEFAULT_PINNED = ['act-new', 'act-closepanel'];
+/** 长按唤起置顶菜单的判定时长（与目录面板一致） */
+const ACT_PRESS_MS = 500;
 
 /* ── 纯函数（供单测） ─────────────────────────────────────────── */
 
@@ -86,6 +99,44 @@ export function spread(a: Pt, b: Pt, vw: number): [Pt, Pt] {
     { x: a.x, y: upFirst ? mid - SPREAD : mid + SPREAD },
     { x: b.x, y: upFirst ? mid + SPREAD : mid - SPREAD },
   ];
+}
+
+/** 中文名拼音首字母：英文/数字直接取首字母；汉字按 23 个声母段代表字分段
+ * （localeCompare('zh-Hans-CN') 即按拼音比较，无需第三方拼音库）。
+ * 算法：找到第一个「大于 ch」的代表字，返回它前一个字母段（代表字取各段
+ * 最小音节+一声，保证段内所有字 ≥ 代表字）。段字母：A-Z 去掉 I/U/V。 */
+const PY_SEG = ['A','B','C','D','E','F','G','H','J','K','L','M','N','O','P','Q','R','S','T','W','X','Y','Z'];
+const PY_REP = '啊八擦搭而发嘎哈机喀垃妈拿哦啪期然撒塌挖昔压匝';
+export function pinyinInitial(name: string): string {
+  const ch = (name ?? '').trim().charAt(0);
+  if (!ch) return '#';
+  const up = ch.toUpperCase();
+  if (up >= 'A' && up <= 'Z') return up;
+  for (let i = 0; i < PY_SEG.length; i++) {
+    if (ch.localeCompare(PY_REP[i], 'zh-Hans-CN') < 0) return i === 0 ? 'A' : PY_SEG[i - 1];
+  }
+  return 'Z';
+}
+
+/** 功能菜单分区：置顶区（含默认项）+ 拼音 A→Z 分区。
+ *  返回有序数组 [{letter, items}]，letter 为空串表示置顶区。 */
+export function partitionPanels<T extends { title: string }>(
+  items: T[], isPinned: (it: T) => boolean,
+): { letter: string; items: T[] }[] {
+  const cmp = new Intl.Collator('zh-Hans-CN');
+  const pins = items.filter(isPinned).sort((a, b) => cmp.compare(a.title, b.title));
+  const rest = items.filter((x) => !isPinned(x));
+  const byLetter = new Map<string, T[]>();
+  for (const it of rest) {
+    const L = pinyinInitial(it.title);
+    if (!byLetter.has(L)) byLetter.set(L, []);
+    byLetter.get(L)!.push(it);
+  }
+  const out: { letter: string; items: T[] }[] = [];
+  if (pins.length) out.push({ letter: '', items: pins });
+  [...byLetter.keys()].sort((a, b) => (a === '#' ? 1 : b === '#' ? -1 : cmp.compare(a, b)))
+    .forEach((L) => out.push({ letter: L, items: byLetter.get(L)! }));
+  return out;
 }
 
 /** 分页切片 */
@@ -472,6 +523,86 @@ const BUILTIN_PANELS_UNSET = (globalThis as Record<string, unknown>).BUILTIN_PAN
 const BUILTIN_PANELS: { id: string; title: string; order: number }[] = [];
 const FALLBACK_PANELS: PanelEntry[] = BUILTIN_PANELS_UNSET ?? BUILTIN_PANELS;
 
+/* ── 功能菜单数据层：点击数 + 手动置顶（cap.kv 单 key，fire-and-forget） ── */
+
+/** 点击数：{ 面板id: 次数 }。内存为事实源，异步回写 kv；kv 不可用静默降级。 */
+let actClicks: Record<string, number> = {};
+let actClicksLoaded = false;
+let actClicksWriteTimer: ReturnType<typeof setTimeout> | null = null;
+
+/** 读点击数（先内存；未加载时同步返回空由组件拉取） */
+export function getActClicks(): Record<string, number> { return actClicks; }
+
+/** 拉取点击数全量（展开面板时调用一次）。失败 → 全部视为已用（{}，不标红）。 */
+export async function loadActClicks(): Promise<Record<string, number>> {
+  if (actClicksLoaded) return actClicks;
+  try {
+    const r = await fetch(`${SRV.kv}/get?namespace=chat-lite&key=${ACT_CLICKS_KEY}`, { credentials: 'include' });
+    if (r.ok) {
+      const j = (await r.json()) as { value?: Record<string, number> };
+      actClicks = (j?.value && typeof j.value === 'object') ? j.value : {};
+    }
+  } catch { actClicks = {}; }
+  actClicksLoaded = true;
+  return actClicks;
+}
+
+/** 点击 +1：内存立即生效（角标即时变数字），500ms 防抖合并回写 kv。 */
+export function bumpActClick(id: string): number {
+  actClicks = { ...actClicks, [id]: (actClicks[id] ?? 0) + 1 };
+  if (actClicksWriteTimer) clearTimeout(actClicksWriteTimer);
+  actClicksWriteTimer = setTimeout(() => {
+    void fetch(`${SRV.kv}/set`, {
+      method: 'POST', credentials: 'include', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ namespace: 'chat-lite', key: ACT_CLICKS_KEY, value: actClicks }),
+    }).catch(() => { /* fire-and-forget：kv 不可用不影响 UI */ });
+  }, 500);
+  return actClicks[id];
+}
+
+/** 重置点击数（管理工具条「重置点击数」按钮） */
+export function resetActClicks(): void {
+  actClicks = {};
+  if (actClicksWriteTimer) { clearTimeout(actClicksWriteTimer); actClicksWriteTimer = null; }
+  void fetch(`${SRV.kv}/set`, {
+    method: 'POST', credentials: 'include', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ namespace: 'chat-lite', key: ACT_CLICKS_KEY, value: actClicks }),
+  }).catch(() => { /* 忽略 */ });
+}
+
+/** 手动置顶集合（kv：chat-lite/act-pinned；不设上限；默认含固定操作两项） */
+let actPinned: string[] = [...DEFAULT_PINNED];
+let actPinnedLoaded = false;
+
+export function getActPinned(): string[] { return actPinned; }
+
+export async function loadActPinned(): Promise<string[]> {
+  if (actPinnedLoaded) return actPinned;
+  try {
+    const r = await fetch(`${SRV.kv}/get?namespace=chat-lite&key=${ACT_PINNED_KEY}`, { credentials: 'include' });
+    if (r.ok) {
+      const j = (await r.json()) as { value?: string[] };
+      actPinned = Array.isArray(j?.value) ? j.value.filter((x) => typeof x === 'string') : [...DEFAULT_PINNED];
+    }
+  } catch { actPinned = [...DEFAULT_PINNED]; }
+  actPinnedLoaded = true;
+  return actPinned;
+}
+
+export function setActPinned(next: string[]): void {
+  actPinned = [...new Set(next)];
+  void fetch(`${SRV.kv}/set`, {
+    method: 'POST', credentials: 'include', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ namespace: 'chat-lite', key: ACT_PINNED_KEY, value: actPinned }),
+  }).catch(() => { /* fire-and-forget */ });
+}
+
+export function toggleActPinned(id: string): boolean {
+  const next = actPinned.includes(id) ? actPinned.filter((x) => x !== id) : [...actPinned, id];
+  setActPinned(next);
+  return actPinned.includes(id);
+}
+
 /* ── 单球 ─────────────────────────────────────────────────────── */
 function Orb(props: {
   kind: 'dir' | 'act';
@@ -569,12 +700,25 @@ export function FloatingOrbs() {
   // 功能菜单数据：初值=构建期内置清单（零请求），打开后异步刷新为最新 panels.json；
   // 拉取失败/为空时保留内置清单，不再出现「加载中…」空转。
   const [panels, setPanels] = useState<PanelEntry[]>(FALLBACK_PANELS);
+  // 点击数 / 手动置顶（kv）。version 只做「强制重渲染」的递增计数。
+  const [clicks, setClicks] = useState<Record<string, number>>({});
+  const [pinnedList, setPinnedList] = useState<string[]>([...DEFAULT_PINNED]);
+  const [dataVersion, setDataVersion] = useState(0);
+  const [managing, setManaging] = useState(false);
+  const [q, setQ] = useState('');
+  // 长按唤起的置顶菜单：{ id, 标题, 视口锚点 }
+  const [menuFor, setMenuFor] = useState<{ id: string; title: string; x: number; y: number } | null>(null);
   useEffect(() => {
     if (!openAct) return;
     let alive = true;
     void fetchPanelList().then((list) => { if (alive && list.length) setPanels(list); });
+    void loadActClicks().then((m) => { if (alive) { setClicks({ ...m }); setDataVersion((v) => v + 1); } });
+    void loadActPinned().then((l) => { if (alive) { setPinnedList([...l]); setDataVersion((v) => v + 1); } });
     return () => { alive = false; };
   }, [openAct]);
+  // 展开面板默认进普通模式；搜索态在管理模式下无意义，切模式时清空
+  useEffect(() => { if (openAct) { setManaging(false); setQ(''); } }, [openAct]);
+
   const actActions = useMemo(() => ([
     { key: 'act-new', label: '新建会话', run: () => { createSession(); setOpenAct(false); } },
     // 「关闭面板」：把右侧面板抽屉收到 'none'（2026-12-09 小陈要求替换原「发通知」）。
@@ -593,6 +737,44 @@ export function FloatingOrbs() {
     } },
   ]), [createSession]);
 
+  /** 统一条目模型：固定操作 + 面板清单，供分区/搜索/角标共用 */
+  const allEntries = useMemo(() => ([
+    ...actActions.map((a) => ({ id: a.key, title: a.label, action: a.run })),
+    ...panels.map((p) => ({ id: p.id, title: p.title, action: () => { openPanel(p.title); setOpenAct(false); } })),
+  ]), [actActions, panels, openPanel]);
+
+  const filtered = useMemo(() => {
+    const k = q.trim().toLowerCase();
+    if (!k) return allEntries;
+    return allEntries.filter((e) => e.title.toLowerCase().includes(k) || pinyinInitial(e.title).toLowerCase() === k);
+  }, [allEntries, q]);
+
+  const sections = useMemo(() => partitionPanels(filtered, (e) => pinnedList.includes(e.id)), [filtered, pinnedList, dataVersion]);
+
+  /** 轻点格子：管理模式=切换置顶；普通模式=执行动作并 +1（角标红点→数字） */
+  const onCellActivate = useCallback((id: string, _title: string, action: () => void) => {
+    if (managing) { toggleActPinned(id); setPinnedList([...getActPinned()]); setDataVersion((v) => v + 1); return; }
+    if (!DEFAULT_PINNED.includes(id) && !id.startsWith('act-')) bumpActClick(id);
+    setClicks({ ...getActClicks() });
+    action();
+  }, [managing]);
+
+  // 长按（仅普通模式）：500ms 唤起置顶菜单
+  const pressTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const pressFired = useRef(false);
+  const clearPress = useCallback(() => { if (pressTimer.current) { clearTimeout(pressTimer.current); pressTimer.current = null; } }, []);
+  useEffect(() => clearPress, [clearPress]);
+  const onCellPointerDown = useCallback((e: React.PointerEvent, id: string, title: string) => {
+    if (managing) return;
+    pressFired.current = false;
+    const px = e.clientX, py = e.clientY;
+    pressTimer.current = setTimeout(() => {
+      pressFired.current = true;
+      setMenuFor({ id, title, x: px, y: py });
+      if (navigator.vibrate) try { navigator.vibrate(12); } catch { /* 忽略 */ }
+    }, ACT_PRESS_MS);
+  }, [managing]);
+
   return (
     <div className={`forb-root${panelDrawerOpen || openAct ? ' forb-self-panel' : ''}`}>
       {(openDir || openAct) && (
@@ -603,23 +785,71 @@ export function FloatingOrbs() {
       </Orb>
       <Orb kind="act" open={openAct} panelDrawerOpen={panelDrawerOpen} onToggle={toggleAct}>
         {(_ballY, onLeft, anchor) => (
-          <div className={`forb-pop forb-act${onLeft ? ' pop-left' : ' pop-right'}`} style={{ ...panelStyle(anchor, ACT_W, Math.min(480, window.innerHeight * 0.66)), width: ACT_W }} role="dialog" aria-label="快捷功能">
-            <div className="forb-pop-head"><b>快捷功能</b><span className="forb-hd-info">{panels.length + actActions.length} 项</span></div>
-            <div className="forb-act-scroll">
-              <div className="forb-act-grid">
-                {actActions.map((it) => (
-                  <button key={it.key} type="button" className="forb-act-cell" onClick={it.run}>{it.label}</button>
-                ))}
-                {panels.map((p) => (
-                  <button key={p.id} type="button" className="forb-act-cell" onClick={() => { openPanel(p.title); setOpenAct(false); }}>
-                    {p.title}
-                  </button>
-                ))}
+          <div className={`forb-pop forb-act${onLeft ? ' pop-left' : ' pop-right'}${managing ? ' managing' : ''}`} style={{ ...panelStyle(anchor, ACT_W, Math.min(480, window.innerHeight * 0.66)), width: ACT_W }} role="dialog" aria-label="快捷功能">
+            <div className="forb-pop-head">
+              <b>快捷功能</b>
+              <span className="forb-hd-info">{allEntries.length} 项 · 置顶 {pinnedList.length}</span>
+              <input className="forb-act-q" type="search" placeholder="🔍 名称/首字母" value={q}
+                onChange={(e) => setQ(e.target.value)} aria-label="搜索快捷功能" />
+              <button type="button" className={`forb-mgr-btn${managing ? ' done' : ''}`}
+                onClick={() => { setManaging((v) => !v); setQ(''); }}>{managing ? '✓ 完成' : '⚙ 管理'}</button>
+            </div>
+            {managing && (
+              <div className="forb-act-mtool">
+                <span className="forb-act-mhint">轻点格子切换置顶 · 不设上限</span>
+                <button type="button" onClick={() => { setActPinned([...DEFAULT_PINNED]); setPinnedList([...DEFAULT_PINNED]); setDataVersion((v) => v + 1); }}>恢复默认置顶</button>
+                <button type="button" className="warn" onClick={() => { resetActClicks(); setClicks({}); setDataVersion((v) => v + 1); }}>重置点击数</button>
               </div>
+            )}
+            {!managing && pinnedList.length >= PIN_WARN_N && (
+              <div className="forb-act-warn">⚠ 已置顶 {pinnedList.length} 个：置顶较多，拼音分区已基本失效</div>
+            )}
+            <div className="forb-act-scroll">
+              {filtered.length === 0 && <div className="forb-empty">无匹配「{q.trim()}」的功能</div>}
+              {sections.map((sec) => (
+                <div key={sec.letter || '📌'} className="forb-act-sec">
+                  {sec.letter && <div className="forb-act-letter">{sec.letter}</div>}
+                  {!sec.letter && <div className="forb-act-letter pin">📌 置顶</div>}
+                  <div className="forb-act-grid">
+                    {sec.items.map((e) => {
+                      const n = clicks[e.id] ?? (e.id.startsWith('act-') ? 1 : 0);
+                      return (
+                        <button key={e.id} type="button"
+                          className={`forb-act-cell${pinnedList.includes(e.id) ? ' pinned' : ''}`}
+                          onClick={() => { if (pressFired.current) { pressFired.current = false; return; } onCellActivate(e.id, e.title, e.action); }}
+                          onPointerDown={(ev) => onCellPointerDown(ev, e.id, e.title)}
+                          onPointerUp={clearPress} onPointerLeave={clearPress} onPointerCancel={clearPress}>
+                          <span className={`forb-act-badge ${n === 0 ? 'zero' : 'num'}`}>{n > 99 ? '99+' : n}</span>
+                          {pinnedList.includes(e.id) && <span className="forb-act-pinflag">📌</span>}
+                          {e.title}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              ))}
             </div>
           </div>
         )}
       </Orb>
+      {menuFor && (
+        <div className="forb-mask" onClick={() => setMenuFor(null)} />
+      )}
+      {menuFor && (
+        <div className="forb-sheet forb-sheet-float forb-act-menu" role="menu" aria-label="置顶操作"
+          style={{ left: Math.min(Math.max(menuFor.x - 70, 8), window.innerWidth - 156), top: Math.min(menuFor.y + 8, window.innerHeight - 150) }}>
+          <div className="forb-sheet-title">{menuFor.title}</div>
+          <button type="button" className="forb-act-menu-btn amber" onClick={() => {
+            toggleActPinned(menuFor.id); setPinnedList([...getActPinned()]); setDataVersion((v) => v + 1); setMenuFor(null);
+          }}>{pinnedList.includes(menuFor.id) ? '☆ 取消置顶' : '📌 置顶'}</button>
+          <button type="button" className="forb-act-menu-btn" onClick={() => {
+            const it = allEntries.find((x) => x.id === menuFor.id);
+            setMenuFor(null);
+            if (it) { bumpActClick(menuFor.id); setClicks({ ...getActClicks() }); it.action(); }
+          }}>打开面板</button>
+          <button type="button" className="forb-act-menu-btn" onClick={() => setMenuFor(null)}>取消</button>
+        </div>
+      )}
     </div>
   );
 }

@@ -93,5 +93,44 @@ const mod = require_('./.forb.cjs');
   }
 }
 
+// pinyinInitial：中文名拼音首字母（2026-12-09 快捷功能面板分区）
+{
+  const cases = { 记账: 'J', 版本: 'B', 设置: 'S', 文件: 'W', 分享: 'F', 翻译: 'F', 取证: 'Q', 陪读: 'P', 能力: 'N', 开场白: 'K', 记忆: 'J', 通知: 'T', 商城: 'S', 台账: 'T', 定时: 'D', 空间: 'K', 端点: 'D', 视频: 'S', 技能: 'J', 钩子: 'G', 审批: 'S', 手机: 'S', 账号: 'Z', 中枢: 'Z', 命令: 'M', 模型: 'M', 收件箱: 'S', 提示词: 'T', 插件: 'C', 预览: 'Y', 备忘录: 'B' };
+  for (const [name, want] of Object.entries(cases)) {
+    assert.equal(mod.pinyinInitial(name), want, `pinyinInitial(${name})`);
+  }
+  assert.equal(mod.pinyinInitial('App医生'), 'A', '英文开头取首字母');
+  assert.equal(mod.pinyinInitial('MCP'), 'M');
+  assert.equal(mod.pinyinInitial('Git'), 'G');
+  assert.equal(mod.pinyinInitial(''), '#', '空串');
+}
+
+// partitionPanels：置顶区(空字母)在前 + 拼音 A→Z 分区
+{
+  const items = [
+    { id: 'a', title: '设置' }, { id: 'b', title: '版本' }, { id: 'c', title: '记账' },
+    { id: 'd', title: 'App医生' }, { id: 'e', title: '文件' }, { id: 'f', title: '翻译' },
+  ];
+  const parts = mod.partitionPanels(items, (it) => it.id === 'b' || it.id === 'c');
+  assert.equal(parts[0].letter, '', '首段=置顶区');
+  assert.deepEqual(parts[0].items.map((x) => x.title), ['版本', '记账'], '置顶区按拼音排序');
+  const letters = parts.slice(1).map((p) => p.letter);
+  assert.deepEqual(letters, [...letters].sort(), `字母分区有序：${letters.join(',')}`);
+  const flat = parts.flatMap((p) => p.items.map((x) => x.title));
+  assert.deepEqual(flat.slice(2), ['App医生', '翻译', '设置', '文件'], '非置顶按拼音排：' + flat.join(','));
+  // 无置顶：没有空字母段
+  const parts2 = mod.partitionPanels(items, () => false);
+  assert.ok(parts2[0].letter !== '', '无置顶时无置顶段');
+}
+
+// 点击数：bump 内存 +1、防抖回写（kv 不可达不抛错）
+{
+  assert.equal(mod.bumpActClick('x.y'), 1, '首次 +1');
+  assert.equal(mod.bumpActClick('x.y'), 2, '再次 +1');
+  assert.equal(mod.getActClicks()['x.y'], 2);
+  mod.resetActClicks();
+  assert.equal(Object.keys(mod.getActClicks()).length, 0, '重置为空');
+}
+
 console.log('floating-orbs 纯逻辑单测通过');
 setTimeout(() => process.exit(0), 500); // 防 esbuild 残留句柄挂住进程
