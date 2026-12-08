@@ -5,8 +5,35 @@
  * 数据走 /api/study/*（服务端 kv）；语音接 voice-tts /api/voice-tts/speak（按段合成音频播放）。
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import jianxiaImg from './assets/jianxia.webp';
+import jianwanImg from './assets/jianwan.webp';
 
 const CAT_ICONS: Record<string, string> = { '股票': '📈', '编程': '💻', '数学': '📐', '英语': '🔤', '理财': '💰', '未分类': '📦' };
+const SB_THEME_KEY = 'study-buddy.theme';
+const SB_THEMES: { id: string; label: string; color: string }[] = [
+  { id: 'book', label: '奶油书店', color: '#FF9F5A' },
+  { id: 'sakura', label: '樱花', color: '#F27BA5' },
+  { id: 'mint', label: '薄荷夜', color: '#5EEAD4' },
+];
+function loadTheme(): string {
+  try { return localStorage.getItem(SB_THEME_KEY) || 'book'; } catch { return 'book'; }
+}
+/** 按小时段选姐妹：白天见夏陪读，晚上见晚营业 */
+function pickSister(): { img: string; name: string; flip: boolean } {
+  const h = new Date().getHours();
+  return h >= 18 || h < 6
+    ? { img: jianwanImg, name: '见晚', flip: true }
+    : { img: jianxiaImg, name: '见夏', flip: false };
+}
+function heroLine(): string {
+  const h = new Date().getHours();
+  if (h < 6) return `夜这么深了还学？陪着你，学完这页就去休息～`;
+  if (h < 11) return `早上好呀，今天也一起进步一点点！`;
+  if (h < 14) return `午后容易犯困，先挑个短课热热身？`;
+  if (h < 18) return `下午好！今天想攻下哪个知识点？`;
+  if (h < 22) return `晚上思路清晰，最适合啃硬骨头啦～`;
+  return `夜深啦，学完这段就早点休息哦～`;
+}
 
 function catIcon(cat: string): string { return CAT_ICONS[cat] ?? '📚'; }
 function fmtTime(ts: number | null | undefined): string {
@@ -50,6 +77,10 @@ export function StudyPanel() {
   const [loading, setLoading] = useState(false);
   const [msg, setMsg] = useState('');
   const [cats, setCats] = useState<string[]>([]);
+  const [theme, setTheme] = useState<string>(loadTheme);
+  const sister = useMemo(pickSister, []);
+  useEffect(() => { try { localStorage.setItem(SB_THEME_KEY, theme); } catch { /* ignore */ } }, [theme]);
+  const themeAttrs = SB_THEMES.some((t) => t.id === theme) ? { 'data-sb-theme': theme } : { 'data-sb-theme': 'book' };
 
   const loadList = useCallback(async (opts: { page?: number; size?: number; keyword?: string; cat?: string; skipCats?: boolean } = {}) => {
     const p = opts.page ?? page;
@@ -95,16 +126,40 @@ export function StudyPanel() {
   };
 
   if (view.page === 'detail' && view.lesson) {
-    return <LessonDetail data={{ lesson: view.lesson, stat: view.stat! }} onBack={() => { setView({ page: 'list' }); void loadList({ skipCats: true }); }} />;
+    return (
+      <div {...themeAttrs}>
+        <LessonDetail data={{ lesson: view.lesson, stat: view.stat! }} sister={sister} onBack={() => { setView({ page: 'list' }); void loadList({ skipCats: true }); }} />
+      </div>
+    );
   }
 
   return (
-    <div className="sb-panel">
+    <div className="sb-panel" {...themeAttrs}>
+      <div className="sb-hero">
+        <img className={`sb-hero__img${sister.flip ? ' sb-hero__img--r' : ''}`} src={sister.img} alt={sister.name} />
+        <div className="sb-hero__bubble"><b>{sister.name}</b>：{heroLine()}</div>
+      </div>
+
+      <div className="sb-themer">
+        <span>主题</span>
+        {SB_THEMES.map((t) => (
+          <button
+            key={t.id}
+            type="button"
+            className={`sb-themer__dot${theme === t.id ? ' sb-themer__dot--on' : ''}`}
+            style={{ background: t.color }}
+            title={t.label}
+            onClick={() => setTheme(t.id)}
+          >{theme === t.id ? '✓' : ''}</button>
+        ))}
+        <span style={{ opacity: 0.8 }}>{SB_THEMES.find((t) => t.id === theme)?.label ?? ''}</span>
+      </div>
+
       <div className="sb-statsbar">
-        <span>📚 {stats?.totalLessons ?? list?.totalLessons ?? 0} 课</span>
-        <span>✅ 已学 {stats?.doneLessons ?? list?.doneLessons ?? 0}</span>
-        <span>🎯 {stats?.accuracy != null ? `${stats.accuracy}%` : '—'}</span>
-        <span>🔥 连续 {stats?.streak ?? 0} 天</span>
+        <span><b>{stats?.totalLessons ?? list?.totalLessons ?? 0}</b>课</span>
+        <span><b>{stats?.doneLessons ?? list?.doneLessons ?? 0}</b>已学</span>
+        <span><b>{stats?.accuracy != null ? `${stats.accuracy}%` : '—'}</b>正确率</span>
+        <span><b>{stats?.streak ?? 0}</b>连续天数 🔥</span>
       </div>
 
       <div className="sb-searchrow">
@@ -166,7 +221,7 @@ export function StudyPanel() {
 
 // ── 详情视图 ─────────────────────────────────────────────────
 
-function LessonDetail({ data, onBack }: { data: { lesson: Lesson; stat: LessonStat }; onBack: () => void }) {
+function LessonDetail({ data, sister, onBack }: { data: { lesson: Lesson; stat: LessonStat }; sister: { img: string; name: string; flip: boolean }; onBack: () => void }) {
   const { lesson, stat } = data;
   const [cur, setCur] = useState(0); // 当前段
   const [audio, setAudio] = useState<{ el: HTMLAudioElement; seg: number } | null>(null);
@@ -259,6 +314,10 @@ function LessonDetail({ data, onBack }: { data: { lesson: Lesson; stat: LessonSt
         <button type="button" className="sb-btn" onClick={() => { stopAudio(); onBack(); }}>← 返回</button>
         <span className="sb-detail__cat">{catIcon(lesson.cat)} {lesson.cat}</span>
         {statLive?.done ? <span className="sb-tag sb-tag--done">✅ 已学完</span> : null}
+      </div>
+      <div className="sb-cheer">
+        <img className={`sb-cheer__img${sister.flip ? ' sb-cheer__img--r' : ''}`} src={sister.img} alt={sister.name} />
+        <span>{sister.name}陪你读《{lesson.title}》～卡住了就把提示词丢给 AI，或点段落的朗读按钮听讲解！</span>
       </div>
       <h2 className="sb-detail__title">{lesson.title}</h2>
       <div className="sb-detail__meta">
