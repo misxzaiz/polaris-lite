@@ -8,8 +8,45 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 
 const SB_THEME_KEY = 'study-buddy.theme';
 
+
+/** 五套主题定义（key 对应 CSS data-sb-theme） */
+const SB_THEMES = [
+  { key: 'cream', label: '奶油书店', d1: '#f7f2e9', d2: '#b4691e' },
+  { key: 'sakura', label: '樱花', d1: '#faf3f4', d2: '#c2506e' },
+  { key: 'mint', label: '薄荷夜', d1: '#0d1412', d2: '#5fd4a5' },
+  { key: 'dark', label: '黑夜', d1: '#0e1116', d2: '#4da3ff' },
+  { key: 'light', label: '浅色', d1: '#f5f6f8', d2: '#2f7fe0' },
+] as const;
+
 function loadTheme(): string {
-  try { return localStorage.getItem(SB_THEME_KEY) === 'light' ? 'light' : 'dark'; } catch { return 'dark'; }
+  try {
+    const v = localStorage.getItem(SB_THEME_KEY);
+    return SB_THEMES.some((t) => t.key === v) ? (v as string) : 'cream';
+  } catch { return 'cream'; }
+}
+
+/** SVG 细线图标（过架构门禁：不用 emoji/符号字符） */
+function Icon({ name }: { name: 'book' | 'sun' | 'moon' | 'left' | 'right' }) {
+  const c = { viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 1.8, strokeLinecap: 'round' as const, strokeLinejoin: 'round' as const, 'aria-hidden': true } as const;
+  if (name === 'book') return <svg {...c} width={15} height={15}><path d="M4 5.5A2.5 2.5 0 0 1 6.5 3H20v15.5H6.5A2.5 2.5 0 0 0 4 21z" /><path d="M4 18.5A2.5 2.5 0 0 1 6.5 16H20" /></svg>;
+  if (name === 'sun') return <svg {...c} width={15} height={15}><circle cx={12} cy={12} r={4} /><path d="M12 2.5v2.5M12 19v2.5M2.5 12H5M19 12h2.5M5.3 5.3l1.8 1.8M16.9 16.9l1.8 1.8M18.7 5.3l-1.8 1.8M7.1 16.9l-1.8 1.8" /></svg>;
+  if (name === 'moon') return <svg {...c} width={15} height={15}><path d="M20 14.5A8 8 0 1 1 9.5 4a7 7 0 0 0 10.5 10.5z" /></svg>;
+  if (name === 'left') return <svg {...c} width={15} height={15}><path d="M15 4.5 7.5 12l7.5 7.5" /></svg>;
+  return <svg {...c} width={15} height={15}><path d="M9 4.5 16.5 12 9 19.5" /></svg>;
+}
+
+/** 主题选择条 */
+function ThemeBar({ theme, onPick }: { theme: string; onPick: (k: string) => void }) {
+  return (
+    <div className={"sb-themes"} role="group" aria-label="主题">
+      {SB_THEMES.map((t) => (
+        <button key={t.key} type="button" className={`sb-theme-dot${theme === t.key ? ' sb-theme-dot--on' : ''}`} onClick={() => onPick(t.key)} title={t.label}>
+          <i style={{ ['--d1' as string]: t.d1, ['--d2' as string]: t.d2 }} />
+          {t.label}
+        </button>
+      ))}
+    </div>
+  );
 }
 
 function catIcon(cat: string): string {
@@ -75,6 +112,7 @@ export function StudyPanel() {
   const [stats, setStats] = useState<StatsResp | null>(null);
   const [template, setTemplate] = useState<SbTemplate>(EMPTY_TEMPLATE);
   const [showTpl, setShowTpl] = useState(false);
+  const [showThemes, setShowThemes] = useState(false);
   const [keyword, setKeyword] = useState('');
   const [cat, setCat] = useState('');
   const [page, setPage] = useState(1);
@@ -91,7 +129,7 @@ export function StudyPanel() {
   const viewRef = useRef(view);
   viewRef.current = view;
   useEffect(() => { try { localStorage.setItem(SB_THEME_KEY, theme); } catch { /* ignore */ } }, [theme]);
-  const themeAttr = theme === 'light' ? 'light' : 'dark';
+  const themeAttr = theme;
 
   const loadTemplate = useCallback(async () => {
     try {
@@ -241,19 +279,21 @@ export function StudyPanel() {
     return (
       <div className="sb-root" data-sb-theme={themeAttr}>
         <div className="sb-topbar">
-          <div className="sb-topbar__t">陪读知识库</div>
+          <div className="sb-topbar__t"><Icon name="book" /> 陪读知识库</div>
           <div className="sb-topbar__acts">
             <button type="button" className="sb-iconbtn" title="自定义模板" onClick={() => setShowTpl((v) => !v)}>模板</button>
             <button
               type="button"
               className="sb-iconbtn"
-              title={theme === 'dark' ? '切浅色' : '切黑夜'}
-              onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')}
+              title="主题"
+              onClick={() => setShowThemes((v) => !v)}
             >
-              {theme === 'dark' ? '浅色' : '黑夜'}
+              <Icon name={theme === 'dark' || theme === 'mint' ? 'sun' : 'moon'} />
             </button>
           </div>
         </div>
+
+        {showThemes ? <ThemeBar theme={theme} onPick={(k) => { setTheme(k); }} /> : null}
 
         {showTpl ? (
           <TemplateEditor template={template} onSave={(t) => void saveTemplate(t)} onClose={() => setShowTpl(false)} />
@@ -322,9 +362,9 @@ export function StudyPanel() {
 
         {list && list.maxPage > 1 ? (
           <div className="sb-pager">
-            <button type="button" className="sb-btn" disabled={page <= 1} onClick={() => { const p = page - 1; setPage(p); void loadList({ page: p }); }}>‹ 上一页</button>
+            <button type="button" className="sb-btn" disabled={page <= 1} onClick={() => { const p = page - 1; setPage(p); void loadList({ page: p }); }}><Icon name="left" /> 上一页</button>
             <span className="sb-pager__info">{page} / {list.maxPage}（共 {list.total} 课）</span>
-            <button type="button" className="sb-btn" disabled={page >= list.maxPage} onClick={() => { const p = page + 1; setPage(p); void loadList({ page: p }); }}>下一页 ›</button>
+            <button type="button" className="sb-btn" disabled={page >= list.maxPage} onClick={() => { const p = page + 1; setPage(p); void loadList({ page: p }); }}>下一页 <Icon name="right" /></button>
           </div>
         ) : null}
 
@@ -350,15 +390,15 @@ export function StudyPanel() {
   return (
     <div className="sb-root" data-sb-theme={themeAttr}>
       <div className="sb-topbar">
-        <button type="button" className="sb-iconbtn" onClick={() => { stopAudio(); setView({ page: 'list' }); void loadList({}); }}>←</button>
+        <button type="button" className="sb-iconbtn" onClick={() => { stopAudio(); setView({ page: 'list' }); void loadList({}); }}><Icon name="left" /></button>
         <div className="sb-topbar__t sb-topbar__t--ellipsis">{lesson.title}</div>
         <button
           type="button"
           className="sb-iconbtn"
-          title={theme === 'dark' ? '切浅色' : '切黑夜'}
-          onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')}
+          title="主题"
+          onClick={() => setShowThemes((v) => !v)}
         >
-          {theme === 'dark' ? '浅色' : '黑夜'}
+          <Icon name={theme === 'dark' || theme === 'mint' ? 'sun' : 'moon'} />
         </button>
       </div>
 
