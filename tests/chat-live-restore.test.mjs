@@ -69,3 +69,26 @@ test('chat-lite：发送/续写/恢复共用同一渲染器（不允许第二份
   assert.match(resume, /createLiveTurn\(/, '续写路径必须复用同一渲染器（旧实现另挂 consumer 会顶掉全局消费者）');
   assert.doesNotMatch(src, /setRunnerConsumer\(/, '不允许再直接改 runner 消费者：由 liveTurn 统一按 sessionId 路由');
 });
+
+// ---- 首轮 AI 回复结束 → 自动命名兜底（2026-12-08）----
+test('auto-title：首轮收敛钩子带 sessionId，三条路径都接自动命名兜底', () => {
+  const idx = read('plugins/chat-lite/index.ts');
+  const lt = read('plugins/chat-lite/liveTurn.ts');
+
+  // liveTurn 的 onSettle 契约必须带 sessionId（恢复路径闭包里才有会话 id）
+  assert.match(lt, /onSettle\?: \(sessionId: string\) => void/, 'LiveTurnHooks.onSettle 必须带 sessionId');
+  assert.ok(lt.includes('hooks?.onSettle?.(sid)'), 'settle 触发时必须回传会话 id');
+  assert.ok(lt.includes('hooks?.onSettle?.(sessionId)'), 'attachRunnerLive 转发也必须带会话 id');
+
+  // 发起端（sendToSession）收敛时兜底命名
+  assert.match(idx, /ensureAutoTitleOnSettle\(sid\)/, '发起端 onSettle 必须调自动命名兜底');
+  // 小屋路径（sendViaHouse）同样兜底
+  const house = idx.slice(idx.indexOf('async function sendViaHouse'), idx.indexOf('async function sendViaHouse') + 4000);
+  assert.match(house, /ensureAutoTitleOnSettle\(sid\)/, '小屋成员回复收敛也要兜底命名');
+  // 恢复/切回路径（attachRunnerLive）同样兜底
+  assert.match(lt, /autoTitleOnSettle\(sessionId\)/, '恢复路径 onSettle 也要兜底命名');
+
+  // 口径守卫：仅 title 仍是「新会话」才改（用户/AI 改过名绝不覆盖）
+  assert.match(lt, /s\.title !== '新会话'/, '兜底命名必须保持「新会话」守卫');
+  assert.match(idx, /s\.title !== '新会话'/, '发起端兜底同样保持「新会话」守卫');
+});

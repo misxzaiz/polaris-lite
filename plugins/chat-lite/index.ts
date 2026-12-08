@@ -75,6 +75,22 @@ function ensureAutoTitle(sessionId: string, text: string): void {
   if (t) store.renameSession(sessionId, t);
 }
 
+/**
+ * 首轮 AI 回复结束 → 自动命名（2026-12-08）：
+ * 现状是发消息瞬间就改名（ensureAutoTitle），本钩子补「AI 对话结束后」再兜底一次——
+ * 发送瞬间改名失败（如离线/时序问题）时，首轮收敛后仍能落上标题。
+ * 口径与 ensureAutoTitle 完全一致：title 仍是「新会话」才生效，用户/AI 改过名绝不覆盖。
+ * 由 liveTurn 的 onSettle 触发（done / error / 用户停止 / run-ended 全部收敛路径）。
+ */
+function ensureAutoTitleOnSettle(sessionId: string): void {
+  const store = useSessionStore.getState();
+  const s = store.sessions.find((x) => x.id === sessionId);
+  if (!s || s.title !== '新会话') return;
+  const first = s.messages.find((m) => m.role === 'user');
+  const t = first ? autoTitleFrom(first.content) : '';
+  if (t) store.renameSession(sessionId, t);
+}
+
 /** 空态快捷建议 → 输入框的填写通道（避免为一句「填入草稿」在组件间拉一条状态） */
 type ComposeListener = (text: string) => void;
 const composeListeners = new Set<ComposeListener>();
@@ -120,6 +136,9 @@ function notifyStreamRetry(attempt: number, maxAttempts: number, chars: number):
 function restoredHooks() {
   return {
     onRetry: notifyStreamRetry,
+    onSettle: (): void => {
+      // 重开/切回执行中会话：首轮收敛后同样补自动命名（见 attachRunnerLive 内实现）
+    },
     onEvent: (envelope: StreamEnvelope): void => {
       try { hostApi?.emit('cap.ai.chat.runner:event', envelope); } catch { /* 旁听失败不影响渲染 */ }
     },
@@ -422,7 +441,11 @@ async function sendViaHouse(sid: string, text: string, userId?: string): Promise
     sessionId: sid, assistantId,
     hooks: {
       onRetry: notifyStreamRetry,
-      onSettle: () => { sendNextPending(); },
+      onSettle: () => {
+        // 小屋成员回复收敛：同口径兜底首轮自动命名（house 会话同样适用）
+        ensureAutoTitleOnSettle(sid);
+        sendNextPending();
+      },
       onAuthExpired: () => {
         void hostApi?.dispatch({ target: 'cap.auth', action: 'logout' }).finally(() => window.location.reload());
       },
@@ -688,6 +711,8 @@ export async function sendToSession(sessionId: string, text: string, attachments
       onRetry: notifyStreamRetry,
       onSettle: () => {
         offCap?.();
+        // 首轮 AI 回复结束兜底命名（title==='新会话' 才生效；连续对话队列不影响）
+        ensureAutoTitleOnSettle(sid);
         sendNextPending(); // 流结束：自动派发队列下一条（若有）
         // 回复结束后建议：流收敛且队列无下一条时才生成（连续对话中不出建议，防打扰）
         if (!hasQueuedNext(sid)) requestFollowupFor(sid, assistantId);

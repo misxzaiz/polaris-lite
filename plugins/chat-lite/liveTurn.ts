@@ -28,6 +28,20 @@ import type { AsstBlock } from '@sdk';
 import type { StreamEnvelope } from './runnerTypes';
 import { setRunnerConsumer, setRunnerEndedHook, subscribeRunner, type RunnerAttach } from './runnerBridge';
 
+/**
+ * 首轮 AI 回复结束 → 自动命名兜底（2026-12-08）：
+ * 常规链路在发消息瞬间已由 index.ts ensureAutoTitle 改名；这里是恢复/切回路径
+ * （attachRunnerLive）收敛时的同口径兜底——title 仍是「新会话」才用首条用户消息
+ * 前 40 字命名，用户/AI 改过名绝不覆盖。
+ */
+function autoTitleOnSettle(sessionId: string): void {
+  const s = useSessionStore.getState().sessions.find((x) => x.id === sessionId);
+  if (!s || s.title !== '新会话') return;
+  const first = s.messages.find((m) => m.role === 'user');
+  const t = first ? first.content.replace(/\s+/g, ' ').trim().slice(0, 40) : '';
+  if (t) useSessionStore.getState().renameSession(sessionId, t);
+}
+
 /** 流式阶段看门狗（软提示阈值；不是超时上限，更不是收敛信号） */
 const STREAM_IDLE_TIMEOUT_MS = 120_000;
 /** 工具阶段看门狗（多轮审批 + bash 静默兜底） */
@@ -37,7 +51,7 @@ export interface LiveTurnHooks {
   /** 断流重试的瞬态提示（MessageStream 浮层）；不带=静默 */
   onRetry?: (attempt: number, maxAttempts: number, chars: number) => void;
   /** 收敛后的附加动作（发起端用来泵队列；重开恢复用来补偿对账） */
-  onSettle?: () => void;
+  onSettle?: (sessionId: string) => void;
   /** 登录过期：交回宿主清理会话并回登录视图 */
   onAuthExpired?: () => void;
   /** 事件旁听（ai-events 取证通道）；不带=不投递 */
@@ -283,7 +297,7 @@ export function createLiveTurn(opts: {
     // 会话档单一权威化：runner 编排结束——解除占用，后续 pull 按服务端档案刷新本地镜像
     unmarkRunnerOwned(sid);
     liveTurns.delete(sid);
-    hooks?.onSettle?.();
+    hooks?.onSettle?.(sid);
   };
 
   /**
@@ -485,8 +499,10 @@ export function attachRunnerLive(att: RunnerAttach, hooks?: LiveTurnHooks): bool
     hooks: {
       ...hooks,
       // 收敛后补一次对账：把本轮服务端落档的最终版（含 endedAt）拉回来
-      onSettle: () => {
-        hooks?.onSettle?.();
+      onSettle: (sessionId: string) => {
+        hooks?.onSettle?.(sessionId);
+        // 重开/切回路径同样兜底首轮自动命名（title==='新会话' 才生效）
+        autoTitleOnSettle(sessionId);
         setTimeout(() => { void pullNow(); }, 800);
       },
     },
