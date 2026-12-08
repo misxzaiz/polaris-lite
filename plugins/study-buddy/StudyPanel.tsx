@@ -332,10 +332,10 @@ export function StudyPanel() {
         </div>
 
         <div className="sb-statbar">
-          <span>共 {stats?.totalLessons ?? list?.totalLessons ?? 0} 课</span>
-          <span>已学 {stats?.doneLessons ?? list?.doneLessons ?? 0}</span>
-          <span>连续 {stats?.streak ?? list?.streak ?? 0} 天</span>
-          <span>正确率 {stats?.accuracy != null ? `${stats.accuracy}%` : '—'}</span>
+          <div className="sb-statbar__cell"><div className="sb-statbar__v">{stats?.totalLessons ?? list?.totalLessons ?? 0}</div><div className="sb-statbar__k">课程</div></div>
+          <div className="sb-statbar__cell"><div className="sb-statbar__v">{stats?.doneLessons ?? list?.doneLessons ?? 0}</div><div className="sb-statbar__k">已学完</div></div>
+          <div className="sb-statbar__cell"><div className="sb-statbar__v">{stats?.streak ?? list?.streak ?? 0}</div><div className="sb-statbar__k">连续天数</div></div>
+          <div className="sb-statbar__cell"><div className="sb-statbar__v">{stats?.accuracy != null ? `${stats.accuracy}%` : '—'}</div><div className="sb-statbar__k">正确率</div></div>
         </div>
 
         {msg ? <div className="sb-msg">{msg}</div> : null}
@@ -382,6 +382,14 @@ export function StudyPanel() {
   // ── 渲染：详情 ──
   const lesson = view.lesson!;
   const cur = audio?.seg ?? 0;
+  /** 目录导航：滚动到对应段（找到最近的可滚动祖先容器） */
+  const scrollToSection = (i: number) => {
+    const el = document.getElementById(`sb-sec-${i}`);
+    if (!el) return;
+    const scroller = el.closest('.shell-panel') ?? el.parentElement;
+    if (scroller) scroller.scrollTo({ top: scroller.scrollTop + el.getBoundingClientRect().top - scroller.getBoundingClientRect().top - 8, behavior: 'smooth' });
+    else el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  };
   const sec = lesson.sections[cur];
   const tpl = template.enabled ? template : null;
   const cheerText = tpl?.cheer.text
@@ -421,9 +429,25 @@ export function StudyPanel() {
         </div>
       ) : null}
 
+      {/* 目录导航：段落多时（>4）显示，点击滚动定位 */}
+      {lesson.sections.length > 4 ? (
+        <div className="sb-toc" data-testid="sb-toc">
+          <div className="sb-toc__head">目录 · {lesson.sections.length} 段</div>
+          <div className="sb-toc__list">
+            {lesson.sections.map((s, i) => (
+              <button key={i} type="button" className={`sb-toc__item${i === cur ? ' sb-toc__item--on' : ''}`} onClick={() => scrollToSection(i)}>
+                <span className="sb-toc__num">{i + 1}</span>
+                <span className="sb-toc__txt">{s.h || `第 ${i + 1} 段`}</span>
+                {audio?.seg === i ? <span className="sb-toc__check">播放中</span> : null}
+              </button>
+            ))}
+          </div>
+        </div>
+      ) : null}
+
       <div className="sb-sections">
         {lesson.sections.map((s, i) => (
-          <div key={i} className={`sb-section${i === cur ? ' sb-section--on' : ''}${audio?.seg === i ? ' sb-section--speaking' : ''}`}>
+          <div key={i} id={`sb-sec-${i}`} className={`sb-section${i === cur ? ' sb-section--on' : ''}${audio?.seg === i ? ' sb-section--speaking' : ''}`}>
             <div className="sb-section__head">
               <span className="sb-section__idx">{i + 1}</span>
               {s.h ? <span className="sb-section__h">{s.h}</span> : <span className="sb-section__h sb-section__h--dim">第 {i + 1} 段</span>}
