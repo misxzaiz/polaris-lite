@@ -523,6 +523,17 @@ export function FloatingOrbs() {
   const [openAct, setOpenAct] = useState(false);
   const createSession = useSessionStore((s) => s.createSession);
 
+  // 右侧面板抽屉打开期间保持悬浮球可见（豁免宿主 drawer-open 隐藏规则，见 src/styles.css），
+  // 方便随时切回功能菜单/收起（2026-12-08 小陈要求）。
+  const [panelDrawerOpen, setPanelDrawerOpen] = useState(
+    () => (window as unknown as Record<string, unknown>)[CHANNEL_DRAWER_STATE] === 'panel',
+  );
+  useEffect(() => {
+    const onDrawer = (e: Event) => setPanelDrawerOpen((e as CustomEvent<string>).detail === 'panel');
+    window.addEventListener(CHANNEL_DRAWER_EVENT, onDrawer);
+    return () => window.removeEventListener(CHANNEL_DRAWER_EVENT, onDrawer);
+  }, []);
+
   // 全局互斥：开一个收另一个
   const toggleDir = useCallback(() => { setOpenDir((v) => { if (!v) setOpenAct(false); return !v; }); }, []);
   const toggleAct = useCallback(() => { setOpenAct((v) => { if (!v) setOpenDir(false); return !v; }); }, []);
@@ -564,10 +575,17 @@ export function FloatingOrbs() {
         .catch(() => { /* 通知插件禁用/未授权：静默 */ });
       setOpenAct(false);
     } },
+    // 「打开面板」：切到右侧面板抽屉（等同点顶栏面板按钮），但不收起悬浮球面板——
+    // 方便从面板一键切回其他功能或收起（2026-12-08 小陈提出）。
+    { key: 'act-openpanel', label: '打开面板', run: () => {
+      const w = window as unknown as Record<string, unknown>;
+      w[CHANNEL_DRAWER_STATE] = 'panel';
+      window.dispatchEvent(new CustomEvent(CHANNEL_DRAWER_EVENT, { detail: 'panel' }));
+    } },
   ]), [createSession]);
 
   return (
-    <div className="forb-root">
+    <div className={`forb-root${panelDrawerOpen || openAct ? ' forb-self-panel' : ''}`}>
       {(openDir || openAct) && (
         <div className="forb-scrim" onClick={() => { setOpenDir(false); setOpenAct(false); }} aria-hidden="true" />
       )}

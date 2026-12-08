@@ -664,6 +664,11 @@ body.ws-dragging-tab { cursor: grabbing; }
     pointer-events: none;
     transition: opacity 0.18s ease;
   }
+  /* 悬浮球自身面板展开时不避让（保持可见可点，方便切面板/收起；2026-12-08 小陈要求） */
+  .polaris-lite-shell.drawer-open .slot-overlay-global > .forb-self-panel {
+    opacity: 1;
+    pointer-events: auto;
+  }
 }
 
 
