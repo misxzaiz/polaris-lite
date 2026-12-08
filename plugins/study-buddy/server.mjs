@@ -20,7 +20,7 @@
 import { createRequire } from 'node:module';
 import {
   NS, LESSON_PREFIX, STAT_PREFIX, TEMPLATE_KEY,
-  normalizeLessonInput, normalizeTemplate, toSummary, queryLessons, applyStatAction, streakDays, emptyStat, lessonTooLarge, templateTooLarge,
+  normalizeLessonInput, normalizeTemplate, toSummary, queryLessons, applyStatAction, streakDays, emptyStat, lessonTooLarge, templateTooLarge, upgradeLesson,
 } from './lib/core.mjs';
 
 const require = createRequire(import.meta.url);
@@ -46,8 +46,15 @@ export function createServerPart(options = {}) {
   };
 
   // ── 存储访问 ──────────────────────────────────────────────
+  // 读取统一过 upgradeLesson：旧 {h,b,svg} 段落自动补成 blocks 结构并回写（懒迁移）。
   function loadLesson(id) {
-    return kv().get(NS, lessonKey(id));
+    const raw = kv().get(NS, lessonKey(id));
+    if (!raw) return raw;
+    const [lesson, changed] = upgradeLesson(raw);
+    if (changed) {
+      try { kv().set(NS, lessonKey(id), lesson); } catch { /* 回写失败不阻塞读取 */ }
+    }
+    return lesson;
   }
   function loadStat(id) {
     return kv().get(NS, statKey(id)) ?? emptyStat(id);
@@ -55,8 +62,13 @@ export function createServerPart(options = {}) {
   function allLessons() {
     const out = [];
     for (const k of kv().keysWithPrefix(NS, LESSON_PREFIX)) {
-      const l = kv().get(NS, k);
-      if (l && l.id) out.push(l);
+      const raw = kv().get(NS, k);
+      if (!raw || !raw.id) continue;
+      const [l, changed] = upgradeLesson(raw);
+      if (changed) {
+        try { kv().set(NS, lessonKey(raw.id), l); } catch { /* 同上 */ }
+      }
+      out.push(l);
     }
     return out;
   }

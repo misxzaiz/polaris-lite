@@ -148,6 +148,31 @@ export function renderTemplateText(text, vars = {}) {
 }
 
 /** 归一化完整课程输入 → { lesson, error } */
+/**
+ * 旧结构课程懒升级：V1 早期存的是 {h,b,svg} 段落（无 blocks 字段），
+ * 新面板直接渲染 s.blocks 会 undefined.map 崩掉。读取路径先过这里，
+ * 把旧段落补齐成 {h, blocks:[...]}（b→text、svg→svg block），命中即回写 kv。
+ * 返回 [lesson, changed]：已是新结构则 changed=false 原样返回。
+ */
+export function upgradeLesson(lesson) {
+  if (!lesson || typeof lesson !== 'object' || !Array.isArray(lesson.sections)) return [lesson, false];
+  let changed = false;
+  const sections = lesson.sections.map((s) => {
+    if (s && typeof s === 'object' && Array.isArray(s.blocks)) {
+      // 已是 blocks 结构：原样保留
+      return s;
+    }
+    changed = true;
+    const sec = normalizeSection(s, 0);
+    return sec ?? { h: asTrimmed(s?.h ?? s?.heading).slice(0, MAX_TITLE), blocks: [{ type: 'text', text: asTrimmed(s?.b ?? s?.body).slice(0, MAX_SECTION_TEXT) }].filter((b) => b.text) };
+  });
+  if (!changed) return [lesson, false]; // 全是新结构：原引用返回，不做无谓拷贝
+  const quiz = Array.isArray(lesson.quiz)
+    ? lesson.quiz.filter((q) => q && typeof q === 'object')
+    : lesson.quiz;
+  return [{ ...lesson, sections, quiz }, true];
+}
+
 export function normalizeLessonInput(input, now = Date.now()) {
   if (!input || typeof input !== 'object') return { error: '课程数据必须是对象' };
   const title = asTrimmed(input.title).slice(0, MAX_TITLE);

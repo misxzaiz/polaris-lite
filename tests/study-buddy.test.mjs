@@ -5,7 +5,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  normalizeLessonInput, normalizeTemplate, renderTemplateText, queryLessons, applyStatAction, streakDays, toSummary, matchLesson, newLessonId,
+  normalizeLessonInput, normalizeTemplate, renderTemplateText, queryLessons, applyStatAction, streakDays, toSummary, matchLesson, newLessonId, upgradeLesson,
 } from '../plugins/study-buddy/lib/core.mjs';
 import { createServerPart } from '../plugins/study-buddy/server.mjs';
 
@@ -43,6 +43,68 @@ test('normalizeLessonInput: 旧格式 {h,b,svg} 兼容转 blocks', () => {
   assert.equal(lesson.sections[0].h, '定义');
   assert.equal(lesson.sections[0].blocks[0].type, 'text');
   assert.equal(lesson.sections[0].blocks[0].text, '所有权凭证');
+});
+
+// ── upgradeLesson（旧数据懒迁移）─────────────────────────────
+test('upgradeLesson: 旧 {h,b,svg} 课程读取时补齐 blocks，新结构原样通过', () => {
+  const legacy = {
+    id: 'lesson.x1', title: '旧课', cat: '股票', tags: [],
+    sections: [
+      { h: '什么是K线', b: 'K线是记录价格的图。', svg: '<svg xmlns="http://www.w3.org/2000/svg"></svg>' },
+      { h: '新段', blocks: [{ type: 'text', text: '已经是新结构' }] },
+    ],
+    quiz: [{ q: 'K线记录什么？', options: ['价格', '心情'], answerIndex: 0, explain: '' }],
+    createdAt: 1, updatedAt: 2,
+  };
+  const [up, changed] = upgradeLesson(legacy);
+  assert.equal(changed, true);
+  // 旧段：b → text block 在前，svg 随后（与 normalizeSection 既有顺序一致）
+  assert.equal(up.sections[0].blocks[0].type, 'text');
+  assert.equal(up.sections[0].blocks[0].text, 'K线是记录价格的图。');
+  assert.equal(up.sections[0].blocks[1].type, 'svg');
+  // 新段原样保留
+  assert.deepEqual(up.sections[1].blocks, [{ type: 'text', text: '已经是新结构' }]);
+  // quiz 保留
+  assert.equal(up.quiz.length, 1);
+  // 不改原对象
+  assert.equal(legacy.sections[0].blocks, undefined);
+
+  const modern = makeLesson();
+  const [same, changed2] = upgradeLesson(modern);
+  assert.equal(changed2, false);
+  assert.equal(same, modern);
+});
+
+test('server: 读取旧结构课程自动升级并回写 kv', async () => {
+  const reg = mockRegistry();
+  const part = createServerPart({ registry: reg, getSession: () => ({}) });
+  // 直接往 mock kv 塞一条 V1 旧结构（无 blocks 字段）
+  const kv = reg.getService();
+  const legacyLesson = {
+    id: 'lesson.old1', title: '股票是什么', cat: '股票', tags: [],
+    sections: [{ h: '定义', b: '所有权凭证' }, { h: '交易', b: '低买高卖赚差价。' }],
+    quiz: [], createdAt: 111, updatedAt: 222,
+  };
+  kv.set('study-buddy', 'lesson.old1', legacyLesson);
+
+  const got = await call(part, 'GET', '/api/study/lessons/old1');
+  assert.equal(got.status, 200);
+  const sec0 = got.json.lesson.sections[0];
+  assert.ok(Array.isArray(sec0.blocks), '读取后段落应有 blocks');
+  assert.equal(sec0.blocks[0].type, 'text');
+  assert.equal(sec0.blocks[0].text, '所有权凭证');
+  // 回写：kv 里现在也应是新结构
+  const stored = kv.get('study-buddy', 'lesson.old1');
+  assert.ok(Array.isArray(stored.sections[0].blocks));
+  // 列表路径同样升级（matchLesson 搜正文不炸）
+  const list = await call(part, 'GET', '/api/study/lessons?keyword=低买高卖');
+  assert.equal(list.status, 200);
+  assert.equal(list.json.items.length, 1);
+  // AI 工具 lesson_get 同样升级
+  const tool = reg.tools.get('lesson_get');
+  const r = await tool.invoke({ args: { id: 'old1' } });
+  assert.equal(r.ok, true);
+  assert.equal(JSON.parse(r.stdout).lesson.sections[1].blocks[0].text, '低买高卖赚差价。');
 });
 
 test('normalizeLessonInput: blocks 自由混排 image/video/quote', () => {

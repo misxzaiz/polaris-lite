@@ -1,7 +1,7 @@
 /**
  * StudyPanel：陪读知识库面板（手机优先）。
  *
- * 两级视图：列表（搜索 + 分类 chips + 分页 + 统计条 + 模板欢迎区）↔ 详情（blocks 自由混排 + 语音 + 小测 + AI 带读 + 模板鼓励位）。
+ * 两级视图：列表（搜索 + 分类 chips + 分页 + 统计条 + 模板欢迎区）与 详情（blocks 自由混排 + 语音 + 小测 + AI 带读 + 模板鼓励位）。
  * 主题仅两套：dark（黑夜）/ light（浅色）。模板为用户自定义（无预设），支持 {{lessonTitle}} 等变量。
  */
 import { useCallback, useEffect, useRef, useState } from 'react';
@@ -13,8 +13,8 @@ function loadTheme(): string {
 }
 
 function catIcon(cat: string): string {
-  const map: Record<string, string> = { '股票': '📈', '编程': '💻', '数学': '📐', '英语': '🔤', '理财': '💰' };
-  return map[cat] ?? '📚';
+  const map: Record<string, string> = { '股票': '股', '编程': '码', '数学': '数', '英语': 'EN', '理财': '财' };
+  return map[cat] ?? '课';
 }
 function fmtTime(ts: number | null | undefined): string {
   if (!ts) return '—';
@@ -32,7 +32,7 @@ function renderText(text: string | undefined, vars: Record<string, string>): str
 }
 /** 语音朗读取词：文本 block 全拼 + 标题 */
 function sectionSpeech(sec: { h: string; blocks: SbBlock[] }): string {
-  const body = sec.blocks.map((b) => (b.type === 'text' || b.type === 'quote') ? b.text : ('caption' in b ? (b.caption ?? '') : '')).filter(Boolean).join('。');
+  const body = (sec.blocks ?? []).map((b) => (b.type === 'text' || b.type === 'quote') ? b.text : ('caption' in b ? (b.caption ?? '') : '')).filter(Boolean).join('。');
   return sec.h ? `${sec.h}。${body}` : body;
 }
 
@@ -241,16 +241,16 @@ export function StudyPanel() {
     return (
       <div className="sb-root" data-sb-theme={themeAttr}>
         <div className="sb-topbar">
-          <div className="sb-topbar__t">📚 陪读知识库</div>
+          <div className="sb-topbar__t">陪读知识库</div>
           <div className="sb-topbar__acts">
-            <button type="button" className="sb-iconbtn" title="自定义模板" onClick={() => setShowTpl((v) => !v)}>⚙️</button>
+            <button type="button" className="sb-iconbtn" title="自定义模板" onClick={() => setShowTpl((v) => !v)}>模板</button>
             <button
               type="button"
               className="sb-iconbtn"
               title={theme === 'dark' ? '切浅色' : '切黑夜'}
               onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')}
             >
-              {theme === 'dark' ? '☀️' : '🌙'}
+              {theme === 'dark' ? '浅色' : '黑夜'}
             </button>
           </div>
         </div>
@@ -310,8 +310,8 @@ export function StudyPanel() {
                   <span className="sb-card__cat">{it.cat}</span>
                   <span>{it.sectionCount} 段</span>
                   {it.quizCount > 0 ? <span>· {it.quizCount} 题</span> : null}
-                  <span>· 👁 {it.views}</span>
-                  <span>· ✅ {it.readCount}</span>
+                  <span>· 浏览 {it.views}</span>
+                  <span>· 读完 {it.readCount}</span>
                 </div>
               </div>
               <div className={`sb-card__state${it.done ? ' sb-card__state--done' : ''}`}>{it.done ? '已学完' : '未读完'}</div>
@@ -358,14 +358,14 @@ export function StudyPanel() {
           title={theme === 'dark' ? '切浅色' : '切黑夜'}
           onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')}
         >
-          {theme === 'dark' ? '☀️' : '🌙'}
+          {theme === 'dark' ? '浅色' : '黑夜'}
         </button>
       </div>
 
       <div className="sb-detailmeta">
         <span className="sb-card__cat">{lesson.cat}</span>
-        <span>👁 {view.stat?.views ?? 0}</span>
-        <span>✅ {view.stat?.readCount ?? 0}</span>
+        <span>浏览 {view.stat?.views ?? 0}</span>
+        <span>读完 {view.stat?.readCount ?? 0}</span>
         <span>上次 {fmtTime(view.stat?.lastAt)}</span>
         {view.stat?.done ? <span className="sb-detailmeta__done">已学完</span> : null}
       </div>
@@ -388,10 +388,10 @@ export function StudyPanel() {
               <span className="sb-section__idx">{i + 1}</span>
               {s.h ? <span className="sb-section__h">{s.h}</span> : <span className="sb-section__h sb-section__h--dim">第 {i + 1} 段</span>}
               <button type="button" className="sb-btn sb-btn--small" disabled={ttsBusy} onClick={() => (audio?.seg === i ? stopAudio() : void speakSeg(i))}>
-                {audio?.seg === i ? '⏸ 停止' : '🔊 朗读'}
+                {audio?.seg === i ? '停止' : '朗读'}
               </button>
             </div>
-            {s.blocks.map((b, bi) => {
+            {(s.blocks ?? []).map((b, bi) => {
               if (b.type === 'text') return <p key={bi} className="sb-section__b">{b.text}</p>;
               if (b.type === 'quote') return <blockquote key={bi} className="sb-section__quote">{b.text}</blockquote>;
               if (b.type === 'svg') return <div key={bi} className="sb-section__svg" dangerouslySetInnerHTML={{ __html: safeSvg(b.svg) }} />;
@@ -415,20 +415,20 @@ export function StudyPanel() {
       </div>
 
       <div className="sb-audiobar">
-        <button type="button" className="sb-btn" disabled={ttsBusy || !lesson.sections.length} onClick={() => void speakSeg(0)}>▶ 从头播放</button>
-        <button type="button" className="sb-btn" disabled={!audio || audio.seg <= 0} onClick={() => { if (audio) void speakSeg(audio.seg - 1); }}>⏮ 上一段</button>
-        <button type="button" className="sb-btn" disabled={!audio || audio.seg >= lesson.sections.length - 1} onClick={() => { if (audio) void speakSeg(audio.seg + 1); }}>下一段 ⏭</button>
-        <button type="button" className="sb-btn" onClick={stopAudio}>⏹ 停止</button>
+        <button type="button" className="sb-btn" disabled={ttsBusy || !lesson.sections.length} onClick={() => void speakSeg(0)}>从头播放</button>
+        <button type="button" className="sb-btn" disabled={!audio || audio.seg <= 0} onClick={() => { if (audio) void speakSeg(audio.seg - 1); }}>上一段</button>
+        <button type="button" className="sb-btn" disabled={!audio || audio.seg >= lesson.sections.length - 1} onClick={() => { if (audio) void speakSeg(audio.seg + 1); }}>下一段</button>
+        <button type="button" className="sb-btn" onClick={stopAudio}>停止</button>
       </div>
       {ttsErr ? <div className="sb-msg">{ttsErr}</div> : null}
 
-      <QuizBox quiz={lesson.quiz} onSubmitted={() => void mark('quiz', {})} onMarkRead={() => void mark('read')} />
+      <QuizBox quiz={lesson.quiz ?? []} onSubmitted={() => void mark('quiz', {})} onMarkRead={() => void mark('read')} />
 
       <div className="sb-aid">
-        <div className="sb-aid__title">🤖 让 AI 带我学当前段</div>
+        <div className="sb-aid__title">让 AI 带我学当前段</div>
         <textarea className="sb-aid__ta" readOnly value={`请带我学习《${lesson.title}》第 ${cur + 1} 段${sec?.h ? `「${sec.h}」` : ''}。先讲核心，再结合图表解释，出 1 道小题考我，答对再继续。`} rows={3} onFocus={(e) => e.target.select()} />
         <div className="sb-aid__row">
-          <button type="button" className="sb-btn sb-btn--primary" onClick={() => void copyPrompt()}>{copied ? '✅ 已复制' : '复制提示词'}</button>
+          <button type="button" className="sb-btn sb-btn--primary" onClick={() => void copyPrompt()}>{copied ? '已复制' : '复制提示词'}</button>
           <button type="button" className="sb-btn" onClick={() => { void mark('read'); void mark('done', { done: true }); }}>标记本课已学完</button>
           <button type="button" className="sb-btn" onClick={() => void mark('read')}>记录读完一次</button>
         </div>
@@ -450,12 +450,12 @@ function QuizBox({ quiz, onSubmitted, onMarkRead }: { quiz: QuizItem[]; onSubmit
   };
   return (
     <div className="sb-quiz">
-      <h3 className="sb-quiz__title">🎯 过关小测</h3>
+      <h3 className="sb-quiz__title">过关小测</h3>
       {quiz.map((q, qi) => (
         <div key={qi} className="sb-quiz__item">
           <div className="sb-quiz__q">{qi + 1}. {q.q}</div>
           <div className="sb-quiz__opts">
-            {q.options.map((opt, oi) => {
+            {(q.options ?? []).map((opt, oi) => {
               const picked = answers[qi] === oi;
               const isRight = done && oi === q.answerIndex;
               const isWrongPick = done && picked && oi !== q.answerIndex;
@@ -476,7 +476,7 @@ function QuizBox({ quiz, onSubmitted, onMarkRead }: { quiz: QuizItem[]; onSubmit
       ))}
       {!done ? (
         <button type="button" className="sb-btn sb-btn--primary" disabled={Object.keys(answers).length < quiz.length} onClick={submit}>交卷</button>
-      ) : <div className="sb-quiz__done">已交卷，正确率已记入统计 ✅</div>}
+      ) : <div className="sb-quiz__done">已交卷，正确率已记入统计</div>}
     </div>
   );
 }
@@ -514,7 +514,7 @@ function TemplateEditor({ template, onSave, onClose }: { template: SbTemplate; o
   return (
     <div className="sb-tpl">
       <div className="sb-tpl__head">
-        <span>⚙️ 自定义模板</span>
+        <span>自定义模板</span>
         <label className="sb-tpl__switch">
           <input type="checkbox" checked={draft.enabled} onChange={(e) => setDraft((d) => ({ ...d, enabled: e.target.checked }))} />
           启用

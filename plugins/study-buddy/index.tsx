@@ -20,7 +20,7 @@ function LessonArtifactCard({ data }: { data: { lessonId?: string; title?: strin
   };
   return (
     <button type="button" className="sb-artifact" onClick={go}>
-      <span className="sb-artifact__icon">📚</span>
+      <span className="sb-artifact__icon">课</span>
       <span className="sb-artifact__text">
         <span className="sb-artifact__t">{data?.title ?? '课程卡'}</span>
         <span className="sb-artifact__s">点击进入陪读面板学习</span>
