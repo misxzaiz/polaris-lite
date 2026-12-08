@@ -152,7 +152,10 @@ function useFabDrag(key: string, ballRef: React.RefObject<HTMLDivElement | null>
   const [pos, setPos] = useState<Pt>(() => {
     try {
       const saved = JSON.parse(localStorage.getItem(POS_KEY) ?? '{}') as Record<string, Pt>;
-      if (saved[key] && Number.isFinite(saved[key].x) && Number.isFinite(saved[key].y)) return saved[key];
+      if (saved[key] && Number.isFinite(saved[key].x) && Number.isFinite(saved[key].y)) {
+        // 兜底钳制：历史保存位可能超出当前视口（旋转/窄屏），先拉回屏内防「球点不到」
+        return clampPos(saved[key], BALL, window.innerWidth, window.innerHeight);
+      }
     } catch { /* 忽略坏数据 */ }
     // 默认落位：右缘纵向错开（dir 在上、act 在下 58px），避免两球同点重叠
     return { x: window.innerWidth - 60, y: window.innerHeight * 0.55 + defaultRow * 58 };
@@ -161,6 +164,9 @@ function useFabDrag(key: string, ballRef: React.RefObject<HTMLDivElement | null>
   const [tucked, setTucked] = useState(false);
   const drag = useRef<DragState | null>(null);
   const tuckTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  /** 面板抽屉打开中（外部注入，tuck 禁用）：ref 避免 armTuck 闭包重建 */
+  const panelOpenRef = useRef(false);
+  const setPanelOpenRef = useCallback((v: boolean) => { panelOpenRef.current = v; }, []);
   const posRef = useRef(pos);
   posRef.current = pos;
 
@@ -177,10 +183,10 @@ function useFabDrag(key: string, ballRef: React.RefObject<HTMLDivElement | null>
     tuckTimer.current = setTimeout(() => {
       const el = ballRef.current;
       const p = posRef.current;
-      // 仅贴边（且不在拖拽中）才半隐藏
-      if (el && !drag.current && nearEdge(p, window.innerWidth)) setTucked(true);
+      // 仅贴边（且不在拖拽中、面板抽屉未开）才半隐藏；面板打开时保持完整可见
+      if (el && !drag.current && !panelOpenRef.current && nearEdge(p, window.innerWidth)) setTucked(true);
     }, TUCK_MS);
-  }, [ballRef]);
+  }, [ballRef, panelOpenRef]);
 
   const disarmTuck = useCallback(() => {
     if (tuckTimer.current) { clearTimeout(tuckTimer.current); tuckTimer.current = null; }
@@ -223,7 +229,7 @@ function useFabDrag(key: string, ballRef: React.RefObject<HTMLDivElement | null>
 
   useEffect(() => { armTuck(); return () => { if (tuckTimer.current) clearTimeout(tuckTimer.current); }; }, [armTuck]);
 
-  return { pos, setPos, save, dragging, tucked, disarmTuck, armTuck, handlers: { onPointerDown, onPointerMove, onPointerUp: endDrag, onPointerCancel: endDrag } };
+  return { pos, setPos, save, dragging, tucked, disarmTuck, armTuck, setPanelOpen: setPanelOpenRef, handlers: { onPointerDown, onPointerMove, onPointerUp: endDrag, onPointerCancel: endDrag } };
 }
 
 /* ── 会话菜单（复用侧栏能力：置顶/重命名/清空/删除/工作区） ───── */
@@ -471,11 +477,14 @@ const FALLBACK_PANELS: PanelEntry[] = BUILTIN_PANELS_UNSET ?? BUILTIN_PANELS;
 function Orb(props: {
   kind: 'dir' | 'act';
   open: boolean;
+  /** 右侧面板抽屉打开中：球不半隐藏（保持完整可见可点） */
+  panelDrawerOpen?: boolean;
   onToggle: () => void;
   children: (ballY: number, onLeft: boolean, anchor: Pt) => React.ReactNode;
 }) {
   const ref = useRef<HTMLDivElement | null>(null);
   const drag = useFabDrag(props.kind, ref, () => undefined, props.kind === 'act' ? 1 : 0);
+  useEffect(() => { drag.setPanelOpen?.(!!props.panelDrawerOpen); }, [drag, props.panelDrawerOpen]);
   const { pos } = drag;
   const onLeft = pos.x <= window.innerWidth / 2;
   // 面板展开时球保持原位（不挪动、不贴面板）——面板锚定球旁弹出（panelGeom），球在哪面板在哪
@@ -589,10 +598,10 @@ export function FloatingOrbs() {
       {(openDir || openAct) && (
         <div className="forb-scrim" onClick={() => { setOpenDir(false); setOpenAct(false); }} aria-hidden="true" />
       )}
-      <Orb kind="dir" open={openDir} onToggle={toggleDir}>
+      <Orb kind="dir" open={openDir} panelDrawerOpen={panelDrawerOpen} onToggle={toggleDir}>
         {(_ballY, onLeft, anchor) => <DirectoryPanel onClose={() => setOpenDir(false)} onLeft={onLeft} anchor={anchor} />}
       </Orb>
-      <Orb kind="act" open={openAct} onToggle={toggleAct}>
+      <Orb kind="act" open={openAct} panelDrawerOpen={panelDrawerOpen} onToggle={toggleAct}>
         {(_ballY, onLeft, anchor) => (
           <div className={`forb-pop forb-act${onLeft ? ' pop-left' : ' pop-right'}`} style={{ ...panelStyle(anchor, ACT_W, Math.min(480, window.innerHeight * 0.66)), width: ACT_W }} role="dialog" aria-label="快捷功能">
             <div className="forb-pop-head"><b>快捷功能</b><span className="forb-hd-info">{panels.length + actActions.length} 项</span></div>
