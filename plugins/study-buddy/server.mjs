@@ -19,8 +19,8 @@
  */
 import { createRequire } from 'node:module';
 import {
-  NS, LESSON_PREFIX, STAT_PREFIX,
-  normalizeLessonInput, toSummary, queryLessons, applyStatAction, streakDays, emptyStat, lessonTooLarge,
+  NS, LESSON_PREFIX, STAT_PREFIX, TEMPLATE_KEY,
+  normalizeLessonInput, normalizeTemplate, toSummary, queryLessons, applyStatAction, streakDays, emptyStat, lessonTooLarge, templateTooLarge,
 } from './lib/core.mjs';
 
 const require = createRequire(import.meta.url);
@@ -108,6 +108,16 @@ export function createServerPart(options = {}) {
     return { lesson, created: !prev };
   }
 
+  function getTemplate() {
+    return kv().get(NS, TEMPLATE_KEY) ?? { enabled: false, header: { title: '', subtitle: '', media: null }, cheer: { text: '', media: null } };
+  }
+  function saveTemplate(input) {
+    const t = normalizeTemplate(input);
+    if (templateTooLarge(t)) throw new Error('模板过大（含图片请压缩到 200KB 内）');
+    kv().set(NS, TEMPLATE_KEY, t);
+    return t;
+  }
+
   function deleteLesson(id) {
     const existed = !!loadLesson(id);
     if (existed) {
@@ -167,13 +177,15 @@ export function createServerPart(options = {}) {
       noApproval: true,
       descriptor: descriptor('lesson_save',
         '把一节图文课程保存进陪读知识库（study-buddy），供用户随时在面板复习、语音朗读、AI 带读。' +
-        'sections 为分段数组，每段 {h:小标题, b:正文, svg:可选内联SVG图}；quiz 为可选过关题数组 {q, options[], answerIndex, explain}。' +
-        '带 id 则覆盖更新，不带则新建。返回课程 id。',
+        'sections 为分段数组；每段支持两种写法：旧格式 {h,b,svg}，或新格式 {h, blocks:[...]}——' +
+        'block 可自由混排：{type:"text",text}、{type:"image",url,caption?}、{type:"video",url,caption?}、{type:"svg",svg}、{type:"quote",text}，' +
+        '媒体 url 支持 http(s)、data:image、/api/media/<id> 直链。图文并茂不限于图表，可以用任意图片/视频讲解。' +
+        'quiz 为可选过关题数组 {q, options[], answerIndex, explain}。带 id 则覆盖更新，不带则新建。返回课程 id。',
         {
           title: { type: 'string', description: '课程标题' },
           cat: { type: 'string', description: '分类，如 股票/编程/数学（缺省「未分类」）' },
           tags: { type: 'array', items: { type: 'string' }, description: '标签（可选，≤10 个）' },
-          sections: { type: 'array', description: '分段内容，每段 {h,b,svg?}', items: { type: 'object' } },
+          sections: { type: 'array', description: '分段内容，每段 {h,b,svg?} 或 {h, blocks:[{type,text|url|svg,caption?}]}', items: { type: 'object' } },
           quiz: { type: 'array', description: '过关小测（可选），每题 {q,options,answerIndex,explain}', items: { type: 'object' } },
           id: { type: 'string', description: '课程 id（更新时传；新建省略）' },
         },
@@ -236,9 +248,32 @@ export function createServerPart(options = {}) {
               data: { lessonId: r.lesson.id },
             });
           }
-          return { ok: true, stdout: JSON.stringify(r).slice(0, FEEDBACK_CAP), stderr: '' };
+          return { ok: true, stdout: JSON.stringify({ ...r, template: getTemplate() }).slice(0, FEEDBACK_CAP), stderr: '' };
         } catch (e) {
           return { ok: false, stdout: '', stderr: `[lesson_get] ${e?.message ?? e}` };
+        }
+      },
+    });
+
+    registry.registerTool({
+      name: 'lesson_template',
+      noApproval: true,
+      descriptor: descriptor('lesson_template',
+        '读取或保存陪读知识库的用户自定义模板（欢迎区/鼓励位）。无预设模板，完全由用户自定义；不传 template 参数则为读取当前模板。' +
+        'template 结构：{enabled:boolean, header:{title,subtitle,media:{type:"image"|"video",url}}, cheer:{text,media}}；' +
+        'cheer.text 支持 {{lessonTitle}} {{sectionTitle}} {{course}} 变量。media.url 支持 http(s)/data:image/站点媒体直链。',
+        {
+          template: { type: 'object', description: '要保存的模板；省略则只读取当前模板' },
+        }),
+      invoke: async ({ args }) => {
+        try {
+          if (args?.template) {
+            const t = saveTemplate(args.template);
+            return { ok: true, stdout: JSON.stringify({ ok: true, template: t }).slice(0, FEEDBACK_CAP), stderr: '' };
+          }
+          return { ok: true, stdout: JSON.stringify({ ok: true, template: getTemplate() }).slice(0, FEEDBACK_CAP), stderr: '' };
+        } catch (e) {
+          return { ok: false, stdout: '', stderr: `[lesson_template] ${e?.message ?? e}` };
         }
       },
     });
@@ -346,6 +381,20 @@ export function createServerPart(options = {}) {
 
       if (pathname === '/api/study/stats' && req.method === 'GET') {
         return send(200, overviewStats());
+      }
+
+      if (pathname === '/api/study/template' && req.method === 'GET') {
+        return send(200, getTemplate());
+      }
+
+      if (pathname === '/api/study/template' && req.method === 'POST') {
+        const body = await readBody();
+        if (!body) return send(400, { error: 'bad json' });
+        try {
+          return send(200, { ok: true, template: saveTemplate(body) });
+        } catch (e) {
+          return send(400, { error: String(e?.message ?? e) });
+        }
       }
 
       return send(404, { error: 'not found' });

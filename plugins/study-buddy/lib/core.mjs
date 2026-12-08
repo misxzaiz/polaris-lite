@@ -2,28 +2,37 @@
  * study-buddy 陪读知识库 —— 纯逻辑内核（无 Node 依赖，server 半边与测试共用）。
  *
  * 数据模型（存 kv-store，namespace='study-buddy'）：
- *   lesson.<id>  = Lesson            课程卡（图文分段 + 小测）
+ *   lesson.<id>  = Lesson            课程卡（blocks 自由混排 + 小测）
  *   stat.<id>    = LessonStat        学习记录（浏览/已读/答题/日历）
+ *   template                     = PanelTemplate    用户自定义模板（欢迎区/鼓励位，100% 自定义）
  *
  * 设计要点：
- * - id 稳定：save 时带 id 则覆盖更新（updatedAt 刷新），不带则生成；
- * - 搜索：title/cat/正文（sections.h + sections.b）不区分大小写子串匹配；
- * - 分页：page 从 1 起，size ∈ [1,100]，越界页返回空列表（不报错）；
- * - mark 幂等：同一课重复 mark 只累加计数，不产生重复记录。
+ * - sections 兼容旧格式 {h,b,svg}，内部统一转为 blocks；
+ * - block.type ∈ text|image|video|svg|quote，一段内可任意混排、顺序保留；
+ * - 模板支持变量 {{lessonTitle}} {{sectionTitle}} {{course}}，无预设模板；
+ * - id 稳定：save 带 id 覆盖更新，不带则生成；
+ * - 搜索：title/cat/正文（含 block 文本）不区分大小写；
+ * - 分页：page 从 1 起，size ∈ [1,100]。
  */
 
 export const NS = 'study-buddy';
 export const LESSON_PREFIX = 'lesson.';
 export const STAT_PREFIX = 'stat.';
+export const TEMPLATE_KEY = 'template';
 
 export const MAX_TITLE = 120;
 export const MAX_CAT = 40;
 export const MAX_SECTIONS = 60;
 export const MAX_SECTION_TEXT = 8000;
-export const MAX_SVG = 64 * 1024; // 单段配图上限 64KB
+export const MAX_SVG = 64 * 1024; // 单段 SVG 上限 64KB
 export const MAX_QUIZ = 20;
+export const MAX_BLOCKS = 12; // 单段 block 数上限
+export const MAX_MEDIA_URL = 2048;
+export const MAX_TEMPLATE_JSON = 200 * 1024; // 模板（含用户图片 dataURL）上限 200KB
 
-/** 生成课程 id：可读前缀 + 时间戳 + 随机尾巴（无 crypto 依赖，测试可注入 rand） */
+const BLOCK_TYPES = ['text', 'image', 'video', 'svg', 'quote'];
+
+/** 生成课程 id：可读前缀 + 时间戳 + 随机尾巴 */
 export function newLessonId(now = Date.now(), rand = Math.random) {
   const r = Math.floor(rand() * 1e6).toString(36).padStart(4, '0');
   return `L${now.toString(36)}${r}`;
@@ -31,22 +40,65 @@ export function newLessonId(now = Date.now(), rand = Math.random) {
 
 const asTrimmed = (v) => String(v ?? '').trim();
 
-/** 归一化分段：允许 {h,b,svg} 或 {heading,body,svg} 两种字段名 */
+function checkSvg(s, label) {
+  const t = s.trim();
+  if (t.length > MAX_SVG) throw new Error(`${label} SVG 过大（>${MAX_SVG} bytes）`);
+  if (!/^<svg[\s>]/i.test(t)) throw new Error(`${label} 必须是 <svg> 开头`);
+  if (/<script/i.test(t)) throw new Error('SVG 内不允许 <script>');
+  return t;
+}
+
+function checkMediaUrl(u, label) {
+  const t = asTrimmed(u);
+  if (!t) throw new Error(`${label} 缺少 url`);
+  if (t.length > MAX_MEDIA_URL) throw new Error(`${label} url 过长`);
+  if (!/^(https?:\/\/|data:image\/|\/api\/media\/)/i.test(t)) {
+    throw new Error(`${label} url 仅支持 http(s)/data:image/站点媒体直链`);
+  }
+  return t;
+}
+
+/** 归一化单个 block；非法返回 null（宽松剔除，不阻塞整课） */
+export function normalizeBlock(raw, label = 'block') {
+  if (!raw || typeof raw !== 'object') return null;
+  const type = asTrimmed(raw.type).toLowerCase();
+  if (!BLOCK_TYPES.includes(type)) return null;
+  if (type === 'text' || type === 'quote') {
+    const text = asTrimmed(raw.text ?? raw.b ?? raw.body).slice(0, MAX_SECTION_TEXT);
+    if (!text) return null;
+    return { type, text };
+  }
+  if (type === 'image' || type === 'video') {
+    const url = checkMediaUrl(raw.url ?? raw.src, label);
+    const caption = asTrimmed(raw.caption).slice(0, 300);
+    return { type, url, caption };
+  }
+  // svg
+  const svg = typeof raw.svg === 'string' ? checkSvg(raw.svg, label) : '';
+  if (!svg) return null;
+  return { type: 'svg', svg };
+}
+
+/** 归一化分段：兼容旧 {h,b,svg}；新格式 {h, blocks:[...]}；混用时旧字段排在最前 */
 export function normalizeSection(raw, i) {
   if (!raw || typeof raw !== 'object') return null;
   const h = asTrimmed(raw.h ?? raw.heading).slice(0, MAX_TITLE);
-  const b = asTrimmed(raw.b ?? raw.body).slice(0, MAX_SECTION_TEXT);
-  const svg = typeof raw.svg === 'string' ? raw.svg : '';
-  if (!h && !b && !svg) return null;
-  let svgOut = '';
-  if (svg) {
-    const s = svg.trim();
-    if (s.length > MAX_SVG) throw new Error(`第 ${i + 1} 段配图过大（>${MAX_SVG} bytes）`);
-    if (!/^<svg[\s>]/i.test(s)) throw new Error(`第 ${i + 1} 段配图必须是 <svg> 开头`);
-    if (/<script/i.test(s)) throw new Error('配图内不允许 <script>');
-    svgOut = s;
+  const blocks = [];
+  const rawBlocks = Array.isArray(raw.blocks) ? raw.blocks : [];
+  for (let j = 0; j < rawBlocks.length && blocks.length < MAX_BLOCKS; j++) {
+    let b;
+    try { b = normalizeBlock(rawBlocks[j], `第 ${i + 1} 段第 ${j + 1} 个块`); } catch (e) { throw new Error(e.message); }
+    if (b) blocks.push(b);
   }
-  return { h, b, svg: svgOut };
+  // 旧格式兼容：b → text block，svg → svg block（排最前，保持旧视觉顺序：图上文下）
+  const bText = asTrimmed(raw.b ?? raw.body);
+  const bSvg = typeof raw.svg === 'string' && raw.svg.trim() ? raw.svg.trim() : '';
+  if (bSvg) {
+    try { blocks.unshift({ type: 'svg', svg: checkSvg(bSvg, `第 ${i + 1} 段配图`) }); } catch (e) { throw new Error(e.message); }
+  }
+  if (bText) blocks.unshift({ type: 'text', text: bText.slice(0, MAX_SECTION_TEXT) });
+  if (!h && !blocks.length) return null;
+  return { h, blocks };
 }
 
 /** 归一化小测题 */
@@ -61,7 +113,41 @@ export function normalizeQuizItem(raw, i) {
   return { q, options, answerIndex: ai, explain: exp };
 }
 
-/** 归一化完整课程输入 → { lesson, error }；error 为字符串时表示输入不合法 */
+/** 归一化用户自定义模板（无预设；全空 = 使用面板内置极简默认） */
+export function normalizeTemplate(raw) {
+  if (!raw || typeof raw !== 'object') return { enabled: false, header: { title: '', subtitle: '', media: null }, cheer: { text: '', media: null } };
+  const media = (m) => {
+    if (!m || typeof m !== 'object') return null;
+    const type = asTrimmed(m.type).toLowerCase() === 'video' ? 'video' : 'image';
+    try {
+      const url = checkMediaUrl(m.url, '模板配图');
+      return { type, url };
+    } catch { return null; }
+  };
+  const t = {
+    enabled: !!raw.enabled,
+    header: {
+      title: asTrimmed(raw.header?.title).slice(0, 120),
+      subtitle: asTrimmed(raw.header?.subtitle).slice(0, 300),
+      media: media(raw.header?.media),
+    },
+    cheer: {
+      text: asTrimmed(raw.cheer?.text).slice(0, 500),
+      media: media(raw.cheer?.media),
+    },
+  };
+  return t;
+}
+
+/** 模板变量渲染：支持 {{lessonTitle}} {{sectionTitle}} {{course}}；未提供时移除整个占位符所在花括号对 */
+export function renderTemplateText(text, vars = {}) {
+  return String(text ?? '').replace(/\{\{\s*(\w+)\s*\}\}/g, (_, k) => {
+    const v = vars[k];
+    return v == null ? '' : String(v);
+  });
+}
+
+/** 归一化完整课程输入 → { lesson, error } */
 export function normalizeLessonInput(input, now = Date.now()) {
   if (!input || typeof input !== 'object') return { error: '课程数据必须是对象' };
   const title = asTrimmed(input.title).slice(0, MAX_TITLE);
@@ -104,7 +190,7 @@ export function normalizeLessonInput(input, now = Date.now()) {
   return { lesson };
 }
 
-/** 全库课程摘要行（列表用，不含正文，控制载荷） */
+/** 全库课程摘要行（列表用，不含正文） */
 export function toSummary(lesson, stat) {
   return {
     id: lesson.id,
@@ -124,19 +210,20 @@ export function toSummary(lesson, stat) {
   };
 }
 
-/** 搜索匹配：title / cat / tags / 正文关键字，不区分大小写 */
+/** 搜索匹配：title / cat / tags / 正文（含 block 文本），不区分大小写 */
 export function matchLesson(lesson, keyword) {
   const kw = asTrimmed(keyword).toLowerCase();
   if (!kw) return true;
   if (lesson.title.toLowerCase().includes(kw)) return true;
   if (lesson.cat.toLowerCase().includes(kw)) return true;
   if ((lesson.tags ?? []).some((t) => t.toLowerCase().includes(kw))) return true;
-  return lesson.sections.some((s) => s.h.toLowerCase().includes(kw) || s.b.toLowerCase().includes(kw));
+  return lesson.sections.some((s) =>
+    s.h.toLowerCase().includes(kw) ||
+    s.blocks.some((b) => (b.text ?? '').toLowerCase().includes(kw)));
 }
 
 /**
  * 列表查询：过滤 → 排序（updatedAt 降序）→ 分页。
- * query: { keyword?, cat?, page?, size?, done? }，done='1'/true 只看已学完，'0'/false 只看未完。
  */
 export function queryLessons(lessons, stats, query = {}) {
   const kw = asTrimmed(query.keyword);
@@ -172,10 +259,6 @@ function todayKey(now = Date.now()) {
 
 /**
  * 学习记录更新（纯函数）：action ∈ view|read|quiz|done|reset。
- * - view：浏览详情 +1（同一次打开重复计数由调用方节流，这里只做幂等累加）
- * - read：完整读完 +1，并记入学习日历（days 去重，最多保留 400 天）
- * - quiz：答题 { right: boolean }，累计正确率
- * - done：标记已学完（可传 { done: false } 取消）
  */
 export function applyStatAction(stat, action, args = {}, now = Date.now()) {
   const s = stat ?? emptyStat(args.id ?? '');
@@ -219,7 +302,7 @@ export function applyStatAction(stat, action, args = {}, now = Date.now()) {
   return next;
 }
 
-/** 连续学习天数（以 days 升序日键计算，含今天或昨天均算连续中） */
+/** 连续学习天数 */
 export function streakDays(days, now = Date.now()) {
   if (!Array.isArray(days) || !days.length) return 0;
   const set = new Set(days);
@@ -228,7 +311,6 @@ export function streakDays(days, now = Date.now()) {
     const p = (n) => String(n).padStart(2, '0');
     return `${x.getFullYear()}-${p(x.getMonth() + 1)}-${p(x.getDate())}`;
   };
-  // 从今天开始往前找；今天没学则从昨天开始（连续不断档）
   if (!set.has(key(d))) d.setDate(d.getDate() - 1);
   let n = 0;
   while (set.has(key(d))) {
@@ -242,4 +324,10 @@ export function streakDays(days, now = Date.now()) {
 export function lessonTooLarge(lesson) {
   try { return Buffer ? Buffer.byteLength(JSON.stringify(lesson), 'utf8') > 900 * 1024 : false; }
   catch { return JSON.stringify(lesson).length > 900 * 1024; }
+}
+
+/** 模板 JSON 体积检查 */
+export function templateTooLarge(t) {
+  try { return Buffer ? Buffer.byteLength(JSON.stringify(t), 'utf8') > MAX_TEMPLATE_JSON : false; }
+  catch { return JSON.stringify(t).length > MAX_TEMPLATE_JSON; }
 }

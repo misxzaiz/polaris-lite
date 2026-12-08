@@ -1,59 +1,48 @@
 /**
  * StudyPanel：陪读知识库面板（手机优先）。
  *
- * 两级视图：列表（搜索 + 分类 chips + 分页 + 统计条）↔ 详情（分段图文 + 语音 + 小测 + AI 带读）。
- * 数据走 /api/study/*（服务端 kv）；语音接 voice-tts /api/voice-tts/speak（按段合成音频播放）。
+ * 两级视图：列表（搜索 + 分类 chips + 分页 + 统计条 + 模板欢迎区）↔ 详情（blocks 自由混排 + 语音 + 小测 + AI 带读 + 模板鼓励位）。
+ * 主题仅两套：dark（黑夜）/ light（浅色）。模板为用户自定义（无预设），支持 {{lessonTitle}} 等变量。
  */
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import jianxiaImg from './assets/jianxia.webp';
-import jianwanImg from './assets/jianwan.webp';
+import { useCallback, useEffect, useRef, useState } from 'react';
 
-const CAT_ICONS: Record<string, string> = { '股票': '📈', '编程': '💻', '数学': '📐', '英语': '🔤', '理财': '💰', '未分类': '📦' };
 const SB_THEME_KEY = 'study-buddy.theme';
-const SB_THEMES: { id: string; label: string; color: string }[] = [
-  { id: 'book', label: '奶油书店', color: '#FF9F5A' },
-  { id: 'sakura', label: '樱花', color: '#F27BA5' },
-  { id: 'mint', label: '薄荷夜', color: '#5EEAD4' },
-];
+
 function loadTheme(): string {
-  try { return localStorage.getItem(SB_THEME_KEY) || 'book'; } catch { return 'book'; }
-}
-/** 按小时段选姐妹：白天见夏陪读，晚上见晚营业 */
-function pickSister(): { img: string; name: string; flip: boolean } {
-  const h = new Date().getHours();
-  return h >= 18 || h < 6
-    ? { img: jianwanImg, name: '见晚', flip: true }
-    : { img: jianxiaImg, name: '见夏', flip: false };
-}
-function heroLine(): string {
-  const h = new Date().getHours();
-  if (h < 6) return `夜这么深了还学？陪着你，学完这页就去休息～`;
-  if (h < 11) return `早上好呀，今天也一起进步一点点！`;
-  if (h < 14) return `午后容易犯困，先挑个短课热热身？`;
-  if (h < 18) return `下午好！今天想攻下哪个知识点？`;
-  if (h < 22) return `晚上思路清晰，最适合啃硬骨头啦～`;
-  return `夜深啦，学完这段就早点休息哦～`;
+  try { return localStorage.getItem(SB_THEME_KEY) === 'light' ? 'light' : 'dark'; } catch { return 'dark'; }
 }
 
-function catIcon(cat: string): string { return CAT_ICONS[cat] ?? '📚'; }
+function catIcon(cat: string): string {
+  const map: Record<string, string> = { '股票': '📈', '编程': '💻', '数学': '📐', '英语': '🔤', '理财': '💰' };
+  return map[cat] ?? '📚';
+}
 function fmtTime(ts: number | null | undefined): string {
   if (!ts) return '—';
   const d = new Date(ts);
   const p = (n: number) => String(n).padStart(2, '0');
   return `${d.getMonth() + 1}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
 }
-/** 极简 SVG 转义（详情正文里 svg 来自 AI/导入，渲染前去掉危险标签兜底） */
+/** SVG 兜底清洗（去 script 与内联事件） */
 function safeSvg(svg: unknown): string {
   return String(svg ?? '').replace(/<script[\s\S]*?<\/script>/gi, '').replace(/\son\w+="[^"]*"/gi, '');
 }
-
-interface LessonSummary {
-  id: string; title: string; cat: string; tags: string[];
-  sectionCount: number; quizCount: number;
-  views: number; readCount: number; quizRight: number; quizTotal: number;
-  lastAt: number | null; done: boolean; createdAt: number; updatedAt: number;
+/** 渲染模板变量 */
+function renderText(text: string | undefined, vars: Record<string, string>): string {
+  return String(text ?? '').replace(/\{\{\s*(\w+)\s*\}\}/g, (_, k) => vars[k] ?? '');
 }
-interface LessonSection { h: string; b: string; svg: string }
+/** 语音朗读取词：文本 block 全拼 + 标题 */
+function sectionSpeech(sec: { h: string; blocks: SbBlock[] }): string {
+  const body = sec.blocks.map((b) => (b.type === 'text' || b.type === 'quote') ? b.text : ('caption' in b ? (b.caption ?? '') : '')).filter(Boolean).join('。');
+  return sec.h ? `${sec.h}。${body}` : body;
+}
+
+type SbBlock =
+  | { type: 'text'; text: string }
+  | { type: 'quote'; text: string }
+  | { type: 'image'; url: string; caption?: string }
+  | { type: 'video'; url: string; caption?: string }
+  | { type: 'svg'; svg: string };
+interface LessonSection { h: string; blocks: SbBlock[] }
 interface QuizItem { q: string; options: string[]; answerIndex: number; explain: string }
 interface Lesson {
   id: string; title: string; cat: string; tags: string[];
@@ -63,288 +52,364 @@ interface LessonStat {
   id: string; views: number; readCount: number; quizRight: number; quizTotal: number;
   days: string[]; lastAt: number | null; done: boolean;
 }
+interface SbMedia { type: 'image' | 'video'; url: string }
+interface SbTemplate {
+  enabled: boolean;
+  header: { title: string; subtitle: string; media: SbMedia | null };
+  cheer: { text: string; media: SbMedia | null };
+}
+const EMPTY_TEMPLATE: SbTemplate = { enabled: false, header: { title: '', subtitle: '', media: null }, cheer: { text: '', media: null } };
+
+interface LessonSummary {
+  id: string; title: string; cat: string; tags: string[];
+  sectionCount: number; quizCount: number;
+  views: number; readCount: number; quizRight: number; quizTotal: number;
+  lastAt: number | null; done: boolean; createdAt: number; updatedAt: number;
+}
 interface ListResp { items: LessonSummary[]; total: number; page: number; size: number; maxPage: number; streak: number; totalLessons: number; doneLessons: number }
 interface StatsResp { totalLessons: number; doneLessons: number; views: number; readCount: number; quizRight: number; quizTotal: number; accuracy: number | null; streak: number; days: string[] }
 
 export function StudyPanel() {
-  const [view, setView] = useState<{ page: string; lesson?: Lesson; stat?: LessonStat }>({ page: 'list' });
+  const [view, setView] = useState<{ page: 'list' | 'detail'; lesson?: Lesson; stat?: LessonStat }>({ page: 'list' });
   const [list, setList] = useState<ListResp | null>(null);
   const [stats, setStats] = useState<StatsResp | null>(null);
+  const [template, setTemplate] = useState<SbTemplate>(EMPTY_TEMPLATE);
+  const [showTpl, setShowTpl] = useState(false);
   const [keyword, setKeyword] = useState('');
   const [cat, setCat] = useState('');
   const [page, setPage] = useState(1);
   const [size, setSize] = useState(10);
-  const [loading, setLoading] = useState(false);
+  const [, setLoading] = useState(false);
   const [msg, setMsg] = useState('');
   const [cats, setCats] = useState<string[]>([]);
   const [theme, setTheme] = useState<string>(loadTheme);
-  const sister = useMemo(pickSister, []);
+  const [copied, setCopied] = useState(false);
+  const [ttsBusy, setTtsBusy] = useState(false);
+  const [ttsErr, setTtsErr] = useState('');
+  const [audio, setAudio] = useState<{ seg: number } | null>(null);
+  const audioRef = useRef<HTMLAudioElement | null>(null);
+  const viewRef = useRef(view);
+  viewRef.current = view;
   useEffect(() => { try { localStorage.setItem(SB_THEME_KEY, theme); } catch { /* ignore */ } }, [theme]);
-  const themeAttrs = SB_THEMES.some((t) => t.id === theme) ? { 'data-sb-theme': theme } : { 'data-sb-theme': 'book' };
+  const themeAttr = theme === 'light' ? 'light' : 'dark';
 
-  const loadList = useCallback(async (opts: { page?: number; size?: number; keyword?: string; cat?: string; skipCats?: boolean } = {}) => {
-    const p = opts.page ?? page;
-    const s = opts.size ?? size;
-    const kw = opts.keyword ?? keyword;
-    const c = opts.cat ?? cat;
+  const loadTemplate = useCallback(async () => {
+    try {
+      const r = await fetch('/api/study/template');
+      if (r.ok) { const j = await r.json(); setTemplate({ ...EMPTY_TEMPLATE, ...(j ?? {}) }); }
+    } catch { /* 静默：模板缺失用默认 */ }
+  }, []);
+
+  const loadList = useCallback(async (opts: { page?: number; size?: number; keyword?: string; cat?: string } = {}) => {
     setLoading(true);
     try {
-      const q = new URLSearchParams({ page: String(p), size: String(s) });
+      const q = new URLSearchParams();
+      q.set('page', String(opts.page ?? page));
+      q.set('size', String(opts.size ?? size));
+      const kw = opts.keyword ?? keyword;
+      const c = opts.cat ?? cat;
       if (kw.trim()) q.set('keyword', kw.trim());
       if (c) q.set('cat', c);
-      const res = await fetch(`/api/study/lessons?${q}`);
-      const j = await res.json() as ListResp & { error?: string };
-      if (!res.ok) throw new Error(j.error ?? `HTTP ${res.status}`);
+      const r = await fetch(`/api/study/lessons?${q.toString()}`);
+      if (r.status === 401) { setMsg('请先登录'); return; }
+      const j = await r.json();
       setList(j);
-      // 分类 chips 从全量摘要推（数量少时不单独请求）
-      if (!opts.skipCats) {
-        const all = await fetch('/api/study/lessons?size=100').then((r) => r.json()).catch(() => null) as ListResp | null;
-        if (all) setCats([...new Set(all.items.map((it) => it.cat))]);
-      }
-    } catch (e) {
-      setMsg(`加载失败：${(e as Error).message}`);
+      const catsSet = new Set<string>();
+      for (const it of j.items ?? []) if (it.cat) catsSet.add(it.cat);
+      setCats((prev) => {
+        const merged = new Set([...prev, ...catsSet]);
+        return [...merged].sort();
+      });
+      setMsg('');
+    } catch {
+      setMsg('加载失败，稍后再试');
     } finally {
       setLoading(false);
     }
   }, [page, size, keyword, cat]);
 
-  useEffect(() => { void loadList({ skipCats: cats.length > 0 }); /* eslint-disable-next-line */ }, [page, size, cat]);
-  useEffect(() => { fetch('/api/study/stats').then((r) => r.json()).then((j: StatsResp) => setStats(j)).catch(() => {}); }, []);
+  const loadStats = useCallback(async () => {
+    try {
+      const r = await fetch('/api/study/stats');
+      if (r.ok) setStats(await r.json());
+    } catch { /* ignore */ }
+  }, []);
 
-  const search = () => { setPage(1); void loadList({ page: 1, keyword }); };
-  const openLesson = async (row: LessonSummary) => {
+  useEffect(() => { void loadTemplate(); void loadStats(); void loadList({ page: 1 }); /* eslint-disable-line */ }, []);
+
+  const openLesson = useCallback(async (id: string) => {
     setLoading(true);
     try {
-      const res = await fetch(`/api/study/lessons/${encodeURIComponent(row.id)}`);
-      const j = await res.json() as { lesson: Lesson; stat: LessonStat; error?: string };
-      if (!res.ok) throw new Error(j.error ?? `HTTP ${res.status}`);
-      setView({ page: 'detail', lesson: j.lesson, stat: j.stat } as unknown as { page: string });
-      void fetch(`/api/study/lessons/${encodeURIComponent(row.id)}/mark`, {
+      const r = await fetch(`/api/study/lessons/${encodeURIComponent(id)}`);
+      if (!r.ok) { setMsg('课程不存在或已删除'); return; }
+      const j = await r.json();
+      setView({ page: 'detail', lesson: j.lesson, stat: j.stat });
+      void fetch(`/api/study/lessons/${encodeURIComponent(id)}/mark`, {
         method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'view' }),
-      });
-    } catch (e) { setMsg(`打开失败：${(e as Error).message}`); } finally { setLoading(false); }
-  };
+      }).then(() => loadStats()).catch(() => { /* ignore */ });
+    } catch {
+      setMsg('打开失败');
+    } finally {
+      setLoading(false);
+    }
+  }, [loadStats]);
 
-  if (view.page === 'detail' && view.lesson) {
+  const mark = useCallback(async (action: string, extra: Record<string, unknown> = {}) => {
+    const cur = viewRef.current;
+    if (!cur.lesson) return;
+    try {
+      await fetch(`/api/study/lessons/${encodeURIComponent(cur.lesson.id)}/mark`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action, ...extra }),
+      });
+      void loadStats();
+    } catch { /* ignore */ }
+  }, [loadStats]);
+
+  const saveTemplate = useCallback(async (t: SbTemplate) => {
+    try {
+      const r = await fetch('/api/study/template', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(t),
+      });
+      const j = await r.json();
+      if (!r.ok) { setMsg(j?.error ?? '模板保存失败'); return; }
+      setTemplate({ ...EMPTY_TEMPLATE, ...(j.template ?? {}) });
+      setMsg('');
+    } catch { setMsg('模板保存失败'); }
+  }, []);
+
+  // ── 语音：voice-tts → media-push 直链 ──
+  const stopAudio = useCallback(() => {
+    audioRef.current?.pause();
+    audioRef.current = null;
+    setAudio(null);
+    setTtsBusy(false);
+  }, []);
+
+  const speakSeg = useCallback(async (i: number) => {
+    const cur = viewRef.current;
+    const sec = cur.lesson?.sections[i];
+    if (!sec) return;
+    stopAudio();
+    setTtsBusy(true);
+    setTtsErr('');
+    try {
+      const text = sectionSpeech(sec);
+      if (!text.trim()) { setTtsErr('该段没有可朗读的文字'); return; }
+      const r1 = await fetch('/api/voice-tts/speak', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ text: text.slice(0, 1800), voice: 'xiaochen' }),
+      });
+      const j1 = await r1.json().catch(() => null);
+      const outFile = j1?.outFile ?? j1?.data?.outFile;
+      if (!outFile) { setTtsErr('语音合成失败'); return; }
+      const r2 = await fetch('/api/media/push', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ path: outFile, title: `陪读-第${i + 1}段` }),
+      });
+      const j2 = await r2.json().catch(() => null);
+      const url = j2?.url ?? j2?.data?.url;
+      if (!url) { setTtsErr('语音文件推送失败'); return; }
+      const a = new Audio(url);
+      audioRef.current = a;
+      setAudio({ seg: i });
+      a.onended = () => { setAudio(null); audioRef.current = null; };
+      a.onerror = () => { setAudio(null); audioRef.current = null; setTtsErr('音频播放失败'); };
+      await a.play();
+    } catch {
+      setTtsErr('语音服务暂不可用');
+    } finally {
+      setTtsBusy(false);
+    }
+  }, [stopAudio]);
+
+  const copyPrompt = useCallback(async () => {
+    const cur = viewRef.current;
+    if (!cur.lesson) return;
+    const idx = audio?.seg ?? 0;
+    const sec = cur.lesson.sections[idx];
+    const text = [
+      `请带我学习《${cur.lesson.title}》第 ${idx + 1} 段${sec?.h ? `「${sec.h}」` : ''}。`,
+      '要求：1) 先用 2-3 句话讲清楚这段核心；2) 结合段落里的图表/图片解释；3) 出 1 道小题考我；4) 我答对后再进入下一段。',
+    ].join('\n');
+    try { await navigator.clipboard.writeText(text); setCopied(true); setTimeout(() => setCopied(false), 1600); } catch { /* ignore */ }
+  }, [audio]);
+
+  // ── 渲染：列表 ──
+  if (view.page === 'list') {
+    const tpl = template.enabled ? template : null;
     return (
-      <div {...themeAttrs}>
-        <LessonDetail data={{ lesson: view.lesson, stat: view.stat! }} sister={sister} onBack={() => { setView({ page: 'list' }); void loadList({ skipCats: true }); }} />
+      <div className="sb-root" data-sb-theme={themeAttr}>
+        <div className="sb-topbar">
+          <div className="sb-topbar__t">📚 陪读知识库</div>
+          <div className="sb-topbar__acts">
+            <button type="button" className="sb-iconbtn" title="自定义模板" onClick={() => setShowTpl((v) => !v)}>⚙️</button>
+            <button
+              type="button"
+              className="sb-iconbtn"
+              title={theme === 'dark' ? '切浅色' : '切黑夜'}
+              onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')}
+            >
+              {theme === 'dark' ? '☀️' : '🌙'}
+            </button>
+          </div>
+        </div>
+
+        {showTpl ? (
+          <TemplateEditor template={template} onSave={(t) => void saveTemplate(t)} onClose={() => setShowTpl(false)} />
+        ) : null}
+
+        {tpl && (tpl.header.title || tpl.header.subtitle || tpl.header.media) ? (
+          <div className="sb-welcome">
+            {tpl.header.media ? (
+              tpl.header.media.type === 'video'
+                ? <video className="sb-welcome__media" src={tpl.header.media.url} controls playsInline />
+                : <img className="sb-welcome__media" src={tpl.header.media.url} alt="" />
+            ) : null}
+            {tpl.header.title ? <div className="sb-welcome__t">{renderText(tpl.header.title, { course: '陪读知识库' })}</div> : null}
+            {tpl.header.subtitle ? <div className="sb-welcome__s">{renderText(tpl.header.subtitle, { course: '陪读知识库' })}</div> : null}
+          </div>
+        ) : null}
+
+        <div className="sb-search">
+          <input
+            className="sb-search__input"
+            placeholder="搜索课程：标题 / 分类 / 正文"
+            value={keyword}
+            onChange={(e) => { setKeyword(e.target.value); }}
+            onKeyDown={(e) => { if (e.key === 'Enter') { setPage(1); void loadList({ page: 1 }); } }}
+          />
+          <button type="button" className="sb-btn sb-btn--primary" onClick={() => { setPage(1); void loadList({ page: 1 }); }}>搜索</button>
+        </div>
+
+        <div className="sb-chips">
+          <button type="button" className={`sb-chip${cat === '' ? ' sb-chip--on' : ''}`} onClick={() => { setCat(''); setPage(1); void loadList({ cat: '', page: 1 }); }}>全部</button>
+          {cats.map((c) => (
+            <button key={c} type="button" className={`sb-chip${cat === c ? ' sb-chip--on' : ''}`} onClick={() => { setCat(c); setPage(1); void loadList({ cat: c, page: 1 }); }}>
+              {catIcon(c)} {c}
+            </button>
+          ))}
+        </div>
+
+        <div className="sb-statbar">
+          <span>共 {stats?.totalLessons ?? list?.totalLessons ?? 0} 课</span>
+          <span>已学 {stats?.doneLessons ?? list?.doneLessons ?? 0}</span>
+          <span>连续 {stats?.streak ?? list?.streak ?? 0} 天</span>
+          <span>正确率 {stats?.accuracy != null ? `${stats.accuracy}%` : '—'}</span>
+        </div>
+
+        {msg ? <div className="sb-msg">{msg}</div> : null}
+
+        <div className="sb-list">
+          {(list?.items ?? []).map((it) => (
+            <button key={it.id} type="button" className="sb-card" onClick={() => void openLesson(it.id)}>
+              <div className="sb-card__icon">{catIcon(it.cat)}</div>
+              <div className="sb-card__main">
+                <div className="sb-card__t">{it.title}</div>
+                <div className="sb-card__meta">
+                  <span className="sb-card__cat">{it.cat}</span>
+                  <span>{it.sectionCount} 段</span>
+                  {it.quizCount > 0 ? <span>· {it.quizCount} 题</span> : null}
+                  <span>· 👁 {it.views}</span>
+                  <span>· ✅ {it.readCount}</span>
+                </div>
+              </div>
+              <div className={`sb-card__state${it.done ? ' sb-card__state--done' : ''}`}>{it.done ? '已学完' : '未读完'}</div>
+            </button>
+          ))}
+          {list && list.items.length === 0 ? <div className="sb-empty">没有找到课程。让我给你存一节？说「帮我存一节xx课」就行～</div> : null}
+        </div>
+
+        {list && list.maxPage > 1 ? (
+          <div className="sb-pager">
+            <button type="button" className="sb-btn" disabled={page <= 1} onClick={() => { const p = page - 1; setPage(p); void loadList({ page: p }); }}>‹ 上一页</button>
+            <span className="sb-pager__info">{page} / {list.maxPage}（共 {list.total} 课）</span>
+            <button type="button" className="sb-btn" disabled={page >= list.maxPage} onClick={() => { const p = page + 1; setPage(p); void loadList({ page: p }); }}>下一页 ›</button>
+          </div>
+        ) : null}
+
+        <div className="sb-sizer">
+          每页
+          {[10, 20, 50].map((n) => (
+            <button key={n} type="button" className={`sb-chip${size === n ? ' sb-chip--on' : ''}`} onClick={() => { setSize(n); setPage(1); void loadList({ size: n, page: 1 }); }}>{n}</button>
+          ))}
+          条
+        </div>
       </div>
     );
   }
 
+  // ── 渲染：详情 ──
+  const lesson = view.lesson!;
+  const cur = audio?.seg ?? 0;
+  const sec = lesson.sections[cur];
+  const tpl = template.enabled ? template : null;
+  const cheerText = tpl?.cheer.text
+    ? renderText(tpl.cheer.text, { lessonTitle: lesson.title, sectionTitle: sec?.h ?? '', course: '陪读知识库' })
+    : '';
   return (
-    <div className="sb-panel" {...themeAttrs}>
-      <div className="sb-hero">
-        <img className={`sb-hero__img${sister.flip ? ' sb-hero__img--r' : ''}`} src={sister.img} alt={sister.name} />
-        <div className="sb-hero__bubble"><b>{sister.name}</b>：{heroLine()}</div>
+    <div className="sb-root" data-sb-theme={themeAttr}>
+      <div className="sb-topbar">
+        <button type="button" className="sb-iconbtn" onClick={() => { stopAudio(); setView({ page: 'list' }); void loadList({}); }}>←</button>
+        <div className="sb-topbar__t sb-topbar__t--ellipsis">{lesson.title}</div>
+        <button
+          type="button"
+          className="sb-iconbtn"
+          title={theme === 'dark' ? '切浅色' : '切黑夜'}
+          onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')}
+        >
+          {theme === 'dark' ? '☀️' : '🌙'}
+        </button>
       </div>
 
-      <div className="sb-themer">
-        <span>主题</span>
-        {SB_THEMES.map((t) => (
-          <button
-            key={t.id}
-            type="button"
-            className={`sb-themer__dot${theme === t.id ? ' sb-themer__dot--on' : ''}`}
-            style={{ background: t.color }}
-            title={t.label}
-            onClick={() => setTheme(t.id)}
-          >{theme === t.id ? '✓' : ''}</button>
-        ))}
-        <span style={{ opacity: 0.8 }}>{SB_THEMES.find((t) => t.id === theme)?.label ?? ''}</span>
+      <div className="sb-detailmeta">
+        <span className="sb-card__cat">{lesson.cat}</span>
+        <span>👁 {view.stat?.views ?? 0}</span>
+        <span>✅ {view.stat?.readCount ?? 0}</span>
+        <span>上次 {fmtTime(view.stat?.lastAt)}</span>
+        {view.stat?.done ? <span className="sb-detailmeta__done">已学完</span> : null}
       </div>
 
-      <div className="sb-statsbar">
-        <span><b>{stats?.totalLessons ?? list?.totalLessons ?? 0}</b>课</span>
-        <span><b>{stats?.doneLessons ?? list?.doneLessons ?? 0}</b>已学</span>
-        <span><b>{stats?.accuracy != null ? `${stats.accuracy}%` : '—'}</b>正确率</span>
-        <span><b>{stats?.streak ?? 0}</b>连续天数 🔥</span>
-      </div>
-
-      <div className="sb-searchrow">
-        <input
-          className="sb-search"
-          value={keyword}
-          placeholder="搜索标题 / 分类 / 正文…"
-          onChange={(e) => setKeyword(e.target.value)}
-          onKeyDown={(e) => { if (e.key === 'Enter') search(); }}
-        />
-        <button type="button" className="sb-btn sb-btn--primary" onClick={search}>搜索</button>
-      </div>
-
-      <div className="sb-chips">
-        <button type="button" className={`sb-chip${cat === '' ? ' sb-chip--on' : ''}`} onClick={() => { setCat(''); setPage(1); }}>全部</button>
-        {cats.map((c) => (
-          <button key={c} type="button" className={`sb-chip${cat === c ? ' sb-chip--on' : ''}`} onClick={() => { setCat(c); setPage(1); }}>
-            {catIcon(c)} {c}
-          </button>
-        ))}
-      </div>
-
-      {msg ? <div className="sb-msg">{msg}</div> : null}
-
-      <div className="sb-list">
-        {loading && !list ? <div className="sb-empty">加载中…</div> : null}
-        {list && list.items.length === 0 ? <div className="sb-empty">还没有课程。让 AI 用 lesson_save 存一课进来～</div> : null}
-        {list?.items.map((row) => (
-          <button key={row.id} type="button" className="sb-card" onClick={() => void openLesson(row)}>
-            <div className="sb-card__top">
-              <span className="sb-card__cat">{catIcon(row.cat)} {row.cat}</span>
-              {row.done ? <span className="sb-tag sb-tag--done">✅ 已学完</span>
-                : row.readCount > 0 ? <span className="sb-tag sb-tag--doing">学习中</span>
-                  : <span className="sb-tag">未读</span>}
-            </div>
-            <div className="sb-card__title">{row.title}</div>
-            <div className="sb-card__meta">
-              <span>📄 {row.sectionCount} 段</span>
-              {row.quizCount > 0 ? <span>🎯 {row.quizCount} 题</span> : null}
-              <span>👀 {row.views}</span>
-              {row.quizTotal > 0 ? <span>✅ {row.quizRight}/{row.quizTotal}</span> : null}
-              <span className="sb-card__time">{fmtTime(row.lastAt ?? row.updatedAt)}</span>
-            </div>
-          </button>
-        ))}
-      </div>
-
-      <div className="sb-pager">
-        <select className="sb-sizesel" value={size} onChange={(e) => { setSize(Number(e.target.value)); setPage(1); }}>
-          {[10, 20, 50].map((n) => <option key={n} value={n}>{n} 条/页</option>)}
-        </select>
-        <button type="button" className="sb-btn" disabled={!list || list.page <= 1} onClick={() => setPage((p) => Math.max(1, p - 1))}>‹ 上一页</button>
-        <span className="sb-pageinfo">{list ? `${list.page} / ${list.maxPage}` : '—'}</span>
-        <button type="button" className="sb-btn" disabled={!list || list.page >= list.maxPage} onClick={() => setPage((p) => p + 1)}>下一页 ›</button>
-      </div>
-    </div>
-  );
-}
-
-// ── 详情视图 ─────────────────────────────────────────────────
-
-function LessonDetail({ data, sister, onBack }: { data: { lesson: Lesson; stat: LessonStat }; sister: { img: string; name: string; flip: boolean }; onBack: () => void }) {
-  const { lesson, stat } = data;
-  const [cur, setCur] = useState(0); // 当前段
-  const [audio, setAudio] = useState<{ el: HTMLAudioElement; seg: number } | null>(null);
-  const [ttsBusy, setTtsBusy] = useState(false);
-  const [ttsErr, setTtsErr] = useState('');
-  const [answers, setAnswers] = useState<Record<number, number>>({}); // {qi: choiceIndex}
-  const [quizDone, setQuizDone] = useState(false);
-  const [statLive, setStatLive] = useState<LessonStat | null>(stat);
-  const [copied, setCopied] = useState(false);
-  const audioRef = useRef<HTMLAudioElement | null>(null);
-
-  const mark = useCallback(async (action: string, extra: Record<string, unknown> = {}) => {
-    try {
-      const res = await fetch(`/api/study/lessons/${encodeURIComponent(lesson.id)}/mark`, {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ action, ...extra }),
-      });
-      const j = await res.json() as { stat?: LessonStat };
-      if (res.ok && j.stat) setStatLive(j.stat);
-    } catch { /* 记录失败不打断学习 */ }
-  }, [lesson.id]);
-
-  // 语音：voice-tts 合成 → media-push 落盘 → 拿 /api/media/<id>.wav 直链播放
-  const speakSeg = useCallback(async (idx: number) => {
-    const seg = lesson.sections[idx];
-    if (!seg) return;
-    setCur(idx);
-    setTtsErr('');
-    stopAudio();
-    setTtsBusy(true);
-    try {
-      const sp = await fetch('/api/voice-tts/speak', {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ text: (seg.h ? seg.h + '。' : '') + seg.b }),
-      });
-      const sj = await sp.json() as { outFile?: string; error?: string };
-      if (!sp.ok || !sj.outFile) throw new Error(sj.error ?? `HTTP ${sp.status}`);
-      const pm = await fetch('/api/media/push', {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ path: sj.outFile, sessionId: 'study-buddy' }),
-      });
-      const pj = await pm.json() as { url?: string; error?: string };
-      if (!pm.ok || !pj.url) throw new Error(pj.error ?? `HTTP ${pm.status}`);
-      const el = new Audio(pj.url);
-      audioRef.current = el;
-      setAudio({ el, seg: idx });
-      el.onended = () => { setAudio(null); audioRef.current = null; };
-      await el.play();
-    } catch (e) {
-      setTtsErr(`语音播放失败：${(e as Error).message}`);
-    } finally {
-      setTtsBusy(false);
-    }
-  }, [lesson.sections]);
-
-  const stopAudio = () => {
-    if (audioRef.current) { try { audioRef.current.pause(); } catch { /* */ } audioRef.current = null; }
-    setAudio(null);
-  };
-  useEffect(() => () => stopAudio(), []);
-
-  const aiPrompt = useMemo(() => {
-    const seg = lesson.sections[cur];
-    return `请带我学习《${lesson.title}》的「${seg?.h || `第${cur + 1}段`}」这一段：先检查我的理解，再逐个提问帮我击破知识点，讲不清就用图/比喻。本段内容：${(seg?.b ?? '').slice(0, 200)}…学完帮我调用 lesson_mark 记录进度（id=${lesson.id}）。`;
-  }, [lesson, cur]);
-
-  const copyPrompt = async () => {
-    try {
-      await navigator.clipboard.writeText(aiPrompt);
-      setCopied(true);
-      window.setTimeout(() => setCopied(false), 1500);
-    } catch { /* 剪贴板不可用静默 */ }
-  };
-
-  const submitQuiz = () => {
-    let right = 0;
-    for (const [qiStr, choice] of Object.entries(answers)) {
-      const qi = Number(qiStr);
-      const q = lesson.quiz[qi];
-      const ok = q && q.answerIndex === choice;
-      if (ok) right += 1;
-      void mark('quiz', { qi, choice });
-    }
-    setQuizDone(true);
-    return right;
-  };
-  return (
-    <div className="sb-detail">
-      <div className="sb-detail__bar">
-        <button type="button" className="sb-btn" onClick={() => { stopAudio(); onBack(); }}>← 返回</button>
-        <span className="sb-detail__cat">{catIcon(lesson.cat)} {lesson.cat}</span>
-        {statLive?.done ? <span className="sb-tag sb-tag--done">✅ 已学完</span> : null}
-      </div>
-      <div className="sb-cheer">
-        <img className={`sb-cheer__img${sister.flip ? ' sb-cheer__img--r' : ''}`} src={sister.img} alt={sister.name} />
-        <span>{sister.name}陪你读《{lesson.title}》～卡住了就把提示词丢给 AI，或点段落的朗读按钮听讲解！</span>
-      </div>
-      <h2 className="sb-detail__title">{lesson.title}</h2>
-      <div className="sb-detail__meta">
-        <span>👀 {statLive?.views ?? 0}</span>
-        <span>📖 读完 {statLive?.readCount ?? 0} 次</span>
-        {statLive?.quizTotal ? <span>🎯 {statLive.quizRight}/{statLive.quizTotal}</span> : null}
-        <span>🕒 {fmtTime(statLive?.lastAt)}</span>
-      </div>
+      {tpl?.cheer && (cheerText || tpl.cheer.media) ? (
+        <div className="sb-cheer">
+          {tpl.cheer.media ? (
+            tpl.cheer.media.type === 'video'
+              ? <video className="sb-cheer__media" src={tpl.cheer.media.url} controls playsInline />
+              : <img className="sb-cheer__media" src={tpl.cheer.media.url} alt="" />
+          ) : null}
+          {cheerText ? <div className="sb-cheer__t">{cheerText}</div> : null}
+        </div>
+      ) : null}
 
       <div className="sb-sections">
-        {lesson.sections.map((seg, i) => (
+        {lesson.sections.map((s, i) => (
           <div key={i} className={`sb-section${i === cur ? ' sb-section--on' : ''}${audio?.seg === i ? ' sb-section--speaking' : ''}`}>
             <div className="sb-section__head">
               <span className="sb-section__idx">{i + 1}</span>
-              {seg.h ? <span className="sb-section__h">{seg.h}</span> : <span className="sb-section__h sb-section__h--dim">第 {i + 1} 段</span>}
-              <button
-                type="button"
-                className="sb-btn sb-btn--small"
-                title="朗读本段"
-                disabled={ttsBusy}
-                onClick={() => (audio?.seg === i ? stopAudio() : void speakSeg(i))}
-              >
+              {s.h ? <span className="sb-section__h">{s.h}</span> : <span className="sb-section__h sb-section__h--dim">第 {i + 1} 段</span>}
+              <button type="button" className="sb-btn sb-btn--small" disabled={ttsBusy} onClick={() => (audio?.seg === i ? stopAudio() : void speakSeg(i))}>
                 {audio?.seg === i ? '⏸ 停止' : '🔊 朗读'}
               </button>
             </div>
-            {seg.svg ? <div className="sb-section__svg" dangerouslySetInnerHTML={{ __html: safeSvg(seg.svg) }} /> : null}
-            {seg.b ? <p className="sb-section__b">{seg.b}</p> : null}
+            {s.blocks.map((b, bi) => {
+              if (b.type === 'text') return <p key={bi} className="sb-section__b">{b.text}</p>;
+              if (b.type === 'quote') return <blockquote key={bi} className="sb-section__quote">{b.text}</blockquote>;
+              if (b.type === 'svg') return <div key={bi} className="sb-section__svg" dangerouslySetInnerHTML={{ __html: safeSvg(b.svg) }} />;
+              if (b.type === 'image') {
+                return (
+                  <figure key={bi} className="sb-section__media">
+                    <img src={b.url} alt={b.caption ?? ''} loading="lazy" />
+                    {b.caption ? <figcaption>{b.caption}</figcaption> : null}
+                  </figure>
+                );
+              }
+              return (
+                <figure key={bi} className="sb-section__media">
+                  <video src={b.url} controls playsInline preload="metadata" />
+                  {b.caption ? <figcaption>{b.caption}</figcaption> : null}
+                </figure>
+              );
+            })}
           </div>
         ))}
       </div>
@@ -357,50 +422,146 @@ function LessonDetail({ data, sister, onBack }: { data: { lesson: Lesson; stat: 
       </div>
       {ttsErr ? <div className="sb-msg">{ttsErr}</div> : null}
 
-      {lesson.quiz.length > 0 ? (
-        <div className="sb-quiz">
-          <h3 className="sb-quiz__title">🎯 过关小测</h3>
-          {lesson.quiz.map((q, qi) => (
-            <div key={qi} className="sb-quiz__item">
-              <div className="sb-quiz__q">{qi + 1}. {q.q}</div>
-              <div className="sb-quiz__opts">
-                {q.options.map((opt, oi) => {
-                  const picked = answers[qi] === oi;
-                  const revealed = quizDone;
-                  const isRight = revealed && oi === q.answerIndex;
-                  const isWrongPick = revealed && picked && oi !== q.answerIndex;
-                  return (
-                    <button
-                      key={oi}
-                      type="button"
-                      className={`sb-quiz__opt${picked ? ' sb-quiz__opt--picked' : ''}${isRight ? ' sb-quiz__opt--right' : ''}${isWrongPick ? ' sb-quiz__opt--wrong' : ''}`}
-                      onClick={() => { if (!quizDone) setAnswers((a) => ({ ...a, [qi]: oi })); }}
-                    >
-                      {String.fromCharCode(65 + oi)}. {opt}
-                    </button>
-                  );
-                })}
-              </div>
-              {quizDone && answers[qi] != null ? <div className="sb-quiz__explain">{q.explain || (q.answerIndex === answers[qi] ? '回答正确！' : '再想想～')}</div> : null}
-            </div>
-          ))}
-          {!quizDone ? (
-            <button type="button" className="sb-btn sb-btn--primary" disabled={Object.keys(answers).length < lesson.quiz.length} onClick={submitQuiz}>
-              交卷
-            </button>
-          ) : <div className="sb-quiz__done">已交卷，正确率已记入统计 ✅</div>}
-        </div>
-      ) : null}
+      <QuizBox quiz={lesson.quiz} onSubmitted={() => void mark('quiz', {})} onMarkRead={() => void mark('read')} />
 
       <div className="sb-aid">
         <div className="sb-aid__title">🤖 让 AI 带我学当前段</div>
-        <textarea className="sb-aid__ta" readOnly value={aiPrompt} rows={3} onFocus={(e) => e.target.select()} />
+        <textarea className="sb-aid__ta" readOnly value={`请带我学习《${lesson.title}》第 ${cur + 1} 段${sec?.h ? `「${sec.h}」` : ''}。先讲核心，再结合图表解释，出 1 道小题考我，答对再继续。`} rows={3} onFocus={(e) => e.target.select()} />
         <div className="sb-aid__row">
           <button type="button" className="sb-btn sb-btn--primary" onClick={() => void copyPrompt()}>{copied ? '✅ 已复制' : '复制提示词'}</button>
           <button type="button" className="sb-btn" onClick={() => { void mark('read'); void mark('done', { done: true }); }}>标记本课已学完</button>
           <button type="button" className="sb-btn" onClick={() => void mark('read')}>记录读完一次</button>
         </div>
       </div>
+    </div>
+  );
+}
+
+/** 小测盒子：选择 → 交卷判分 → 记录 */
+function QuizBox({ quiz, onSubmitted, onMarkRead }: { quiz: QuizItem[]; onSubmitted: () => void; onMarkRead: () => void }) {
+  const [answers, setAnswers] = useState<Record<number, number>>({});
+  const [done, setDone] = useState(false);
+  useEffect(() => { setAnswers({}); setDone(false); }, [quiz]);
+  if (!quiz.length) return null;
+  const submit = () => {
+    setDone(true);
+    onSubmitted();
+    onMarkRead();
+  };
+  return (
+    <div className="sb-quiz">
+      <h3 className="sb-quiz__title">🎯 过关小测</h3>
+      {quiz.map((q, qi) => (
+        <div key={qi} className="sb-quiz__item">
+          <div className="sb-quiz__q">{qi + 1}. {q.q}</div>
+          <div className="sb-quiz__opts">
+            {q.options.map((opt, oi) => {
+              const picked = answers[qi] === oi;
+              const isRight = done && oi === q.answerIndex;
+              const isWrongPick = done && picked && oi !== q.answerIndex;
+              return (
+                <button
+                  key={oi}
+                  type="button"
+                  className={`sb-quiz__opt${picked ? ' sb-quiz__opt--picked' : ''}${isRight ? ' sb-quiz__opt--right' : ''}${isWrongPick ? ' sb-quiz__opt--wrong' : ''}`}
+                  onClick={() => { if (!done) setAnswers((a) => ({ ...a, [qi]: oi })); }}
+                >
+                  {String.fromCharCode(65 + oi)}. {opt}
+                </button>
+              );
+            })}
+          </div>
+          {done && answers[qi] != null ? <div className="sb-quiz__explain">{q.explain || (q.answerIndex === answers[qi] ? '回答正确！' : '再想想～')}</div> : null}
+        </div>
+      ))}
+      {!done ? (
+        <button type="button" className="sb-btn sb-btn--primary" disabled={Object.keys(answers).length < quiz.length} onClick={submit}>交卷</button>
+      ) : <div className="sb-quiz__done">已交卷，正确率已记入统计 ✅</div>}
+    </div>
+  );
+}
+
+/** 用户自定义模板编辑器：欢迎区 + 鼓励位，支持图片/视频与变量；无预设 */
+function TemplateEditor({ template, onSave, onClose }: { template: SbTemplate; onSave: (t: SbTemplate) => void; onClose: () => void }) {
+  const [draft, setDraft] = useState<SbTemplate>(template);
+  const fileRef = useRef<HTMLInputElement | null>(null);
+  const fileTarget = useRef<'header' | 'cheer'>('header');
+  const [err, setErr] = useState('');
+
+  const setHeader = (patch: Partial<SbTemplate['header']>) => setDraft((d) => ({ ...d, header: { ...d.header, ...patch } }));
+  const setCheer = (patch: Partial<SbTemplate['cheer']>) => setDraft((d) => ({ ...d, cheer: { ...d.cheer, ...patch } }));
+
+  const pickFile = (target: 'header' | 'cheer') => {
+    fileTarget.current = target;
+    fileRef.current?.click();
+  };
+  const onFile = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const f = e.target.files?.[0];
+    if (!f) return;
+    if (f.size > 150 * 1024) { setErr('图片请压缩到 150KB 内（模板整体上限 200KB）'); return; }
+    const reader = new FileReader();
+    reader.onload = () => {
+      const url = String(reader.result ?? '');
+      const media = { type: 'image' as const, url };
+      if (fileTarget.current === 'header') setHeader({ media });
+      else setCheer({ media });
+      setErr('');
+    };
+    reader.readAsDataURL(f);
+    e.target.value = '';
+  };
+
+  return (
+    <div className="sb-tpl">
+      <div className="sb-tpl__head">
+        <span>⚙️ 自定义模板</span>
+        <label className="sb-tpl__switch">
+          <input type="checkbox" checked={draft.enabled} onChange={(e) => setDraft((d) => ({ ...d, enabled: e.target.checked }))} />
+          启用
+        </label>
+      </div>
+      <div className="sb-tpl__grid">
+        <div className="sb-tpl__col">
+          <div className="sb-tpl__label">欢迎区（列表顶部）</div>
+          <input className="sb-tpl__input" placeholder="标题，可空" value={draft.header.title} onChange={(e) => setHeader({ title: e.target.value })} />
+          <input className="sb-tpl__input" placeholder="副标题，可空" value={draft.header.subtitle} onChange={(e) => setHeader({ subtitle: e.target.value })} />
+          <MediaPick label="欢迎图/视频" media={draft.header.media} onPick={() => pickFile('header')} onUrl={(u) => setHeader({ media: u ? { type: 'image', url: u } : null })} onClear={() => setHeader({ media: null })} />
+        </div>
+        <div className="sb-tpl__col">
+          <div className="sb-tpl__label">鼓励位（详情页）</div>
+          <textarea className="sb-tpl__input" rows={3} placeholder="鼓励文案，支持 {{lessonTitle}} {{sectionTitle}} {{course}}" value={draft.cheer.text} onChange={(e) => setCheer({ text: e.target.value })} />
+          <MediaPick label="鼓励图/视频" media={draft.cheer.media} onPick={() => pickFile('cheer')} onUrl={(u) => setCheer({ media: u ? { type: 'image', url: u } : null })} onClear={() => setCheer({ media: null })} />
+        </div>
+      </div>
+      {err ? <div className="sb-msg">{err}</div> : null}
+      <div className="sb-tpl__acts">
+        <button type="button" className="sb-btn sb-btn--primary" onClick={() => { onSave(draft); onClose(); }}>保存模板</button>
+        <button type="button" className="sb-btn" onClick={onClose}>取消</button>
+      </div>
+      <input ref={fileRef} type="file" accept="image/*" style={{ display: 'none' }} onChange={onFile} />
+    </div>
+  );
+}
+
+function MediaPick({ label, media, onPick, onUrl, onClear }: { label: string; media: SbMedia | null; onPick: () => void; onUrl: (u: string) => void; onClear: () => void }) {
+  const [urlDraft, setUrlDraft] = useState('');
+  return (
+    <div className="sb-tpl__media">
+      <div className="sb-tpl__media-row">
+        <span className="sb-tpl__label2">{label}</span>
+        <button type="button" className="sb-btn sb-btn--small" onClick={onPick}>传图片</button>
+        {media ? <button type="button" className="sb-btn sb-btn--small" onClick={onClear}>移除</button> : null}
+      </div>
+      {media ? (
+        <div className="sb-tpl__preview">
+          {media.type === 'video' ? <video src={media.url} /> : <img src={media.url} alt="" />}
+        </div>
+      ) : (
+        <div className="sb-tpl__media-row">
+          <input className="sb-tpl__input" placeholder="或填图片/视频 URL" value={urlDraft} onChange={(e) => setUrlDraft(e.target.value)} />
+          <button type="button" className="sb-btn sb-btn--small" onClick={() => { if (urlDraft.trim()) { onUrl(urlDraft.trim()); setUrlDraft(''); } }}>设置</button>
+        </div>
+      )}
     </div>
   );
 }
