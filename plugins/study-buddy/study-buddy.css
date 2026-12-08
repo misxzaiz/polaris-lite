@@ -119,19 +119,27 @@
 .sb-topbar { display: flex; align-items: center; gap: 10px; margin-bottom: 12px; }
 /* 2026-12-08 详情页顶栏吸顶：滚动时返回键/段导航固定顶部，不用拉回顶部才能返回
    （吸顶后需自带底色+底边线，否则滚动内容从底下透出——同 tab 条残影教训） */
+/* 详情页（有吸顶栏时）：padding 必须归零——sticky 元素永远无法越过包含块的 padding 区，
+   顶部留 padding 时吸顶栏最多吸到 padding 下缘，14px 缝里滚动内容照常穿过（实测复现）。
+   间距由吸顶栏（padding+楔子）和 .sb-sections（左右 padding）自己持有 */
+.sb-root:has(> .sb-topbar--sticky) { padding: 0 0 110px; }
+.sb-sections { padding: 0 14px 12px; }
 .sb-topbar--sticky {
   position: sticky;
   top: 0;
   z-index: 8;
   background: var(--sb-bg);
-  /* 2026-12-08：上边也要负抵消（原来只抵左右），否则吸顶栏上缘留 14px 缝，
-     滚动内容从缝里透出（实测 gapToRootTop=14px 复现） */
-  margin: -14px -14px 10px;
-  padding: 14px 14px 8px;
-  border-top: 10px solid var(--sb-bg); /* 楔子填满 root 顶 padding 缝隙，杜绝透出 */
+  margin: 0;
+  padding: 10px 14px 8px;
   border-bottom: 1px solid var(--sb-border);
   box-shadow: var(--sb-shadow-soft);
 }
+/* 目录卡与鼓励位也跟随左右 padding */
+.sb-root:has(> .sb-topbar--sticky) .sb-toc,
+.sb-root:has(> .sb-topbar--sticky) .sb-cheer,
+.sb-root:has(> .sb-topbar--sticky) .sb-quiz,
+.sb-root:has(> .sb-topbar--sticky) .sb-audiobar,
+.sb-root:has(> .sb-topbar--sticky) .sb-aid { margin-left: 14px; margin-right: 14px; }
 .sb-topbar--sticky .sb-topbar { margin-bottom: 6px; }
 .sb-backbtn { color: var(--sb-text); }
 .sb-segnav { display: flex; align-items: center; gap: 7px; }
