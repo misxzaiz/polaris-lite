@@ -81,3 +81,4 @@ nul
 # APK 产物：统一放 versions/，不加入 git
 /versions/
 /versions/*.apk
+.polaris-lite-settle-test/
