@@ -43,6 +43,7 @@ function useArtplayer(mode: 'native' | 'hls', url: string, containerRef: React.R
       return () => { art.destroy(false); };
     }
 
+    // ArtPlayer 5.x 类型要求 customType 必须为 object；native 模式给空对象占位
     const customType = mode === 'hls'
       ? {
           m3u8: function playM3u8(this: Artplayer, video: HTMLVideoElement, src: string) {
@@ -54,7 +55,7 @@ function useArtplayer(mode: 'native' | 'hls', url: string, containerRef: React.R
             this.hls = hls;
           },
         }
-      : undefined;
+      : {};
 
     const art = new Artplayer({
       container: el,
