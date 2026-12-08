@@ -13,6 +13,6 @@
   },
   "server": {
     "androidScheme": "https",
-    "allowNavigation": ["localhost", "127.0.0.1"]
+    "allowNavigation": ["localhost", "127.0.0.1", "*"]
   }
 }
