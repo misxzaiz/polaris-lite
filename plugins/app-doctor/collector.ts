@@ -137,6 +137,27 @@ export function installAppDoctor(): void {
     });
   }, 60_000);
 
+  // 5b. 网络变化观测（2026-12-08）：弱网/切换是否与反代上游失败、SSE 断连同时发生？
+  //     现有 heap 采样的 effectiveType 60s 才一次且颗粒粗（4g 覆盖强弱差异），
+  //     这里监听 connection 变化事件（类型/上下行/rtt/省流模式）逐次留痕。
+  try {
+    const conn = (navigator as unknown as { connection?: EventTarget & Record<string, unknown> }).connection;
+    if (conn && typeof conn.addEventListener === 'function') {
+      const snap = () => ({
+        type: conn.effectiveType, down: conn.downlink, rtt: conn.rtt,
+        save: conn.saveData, kind: conn.type,
+      });
+      conn.addEventListener('change', () => {
+        push({ kind: 'net.change', level: 'info', msg: 'connection change', data: snap() });
+      });
+      // 首条基线：知道切换前处于什么网络
+      push({ kind: 'net.change', level: 'debug', msg: 'connection baseline', data: snap() });
+    }
+  } catch { /* 不影响主应用 */ }
+
+  // 5c. 原生反代错误留痕对齐：上游失败/pipe 异常已经带 kind=net.upstream/net.proxy，
+  //     这里无需重复监听 lifecycle（第 3 节已有 visibilitychange）。
+
   // 6. 原生桥入口（安卓壳 eval 注入调用）
   (window as unknown as Record<string, unknown>).__appDoctorPush = nativePush;
 

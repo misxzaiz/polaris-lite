@@ -27,7 +27,7 @@ const LEVELS = new Set(['debug', 'info', 'warn', 'error', 'fatal']);
 const KINDS = new Set([
   'js.error', 'js.unhandledrejection', 'js.console',
   'native.crash', 'native.log', 'native.bridge',
-  'net.sse', 'net.http', 'perf.sample', 'lifecycle', 'custom',
+  'net.sse', 'net.http', 'net.change', 'net.upstream', 'net.proxy', 'perf.sample', 'lifecycle', 'custom',
 ]);
 
 function pickStr(v, n = 500) {
@@ -99,7 +99,7 @@ export function createServerPart(options = {}) {
     return written;
   }
 
-  function readLogs({ limit = 200, level = '', kind = '', since = 0 } = {}) {
+  function readLogs({ limit = 200, level = '', kind = '', kindPrefix = '', since = 0 } = {}) {
     if (!existsSync(file)) return [];
     const cap = Math.min(Math.max(Number(limit) || 200, 1), 1000);
     const sinceN = Number(since) || 0;
@@ -115,6 +115,7 @@ export function createServerPart(options = {}) {
           if (sinceN && (e.at ?? 0) < sinceN) continue;
           if (level && e.level !== level) continue;
           if (kind && e.kind !== kind) continue;
+          if (kindPrefix && !String(e.kind || '').startsWith(kindPrefix)) continue;
           out.push(e);
         } catch { /* 坏行跳过 */ }
       }
@@ -194,6 +195,7 @@ export function createServerPart(options = {}) {
           limit: q.get('limit') ?? 200,
           level: q.get('level') ?? '',
           kind: q.get('kind') ?? '',
+          kindPrefix: q.get('kindPrefix') ?? '',
           since: q.get('since') ?? 0,
         });
         return sendJson(200, { ok: true, logs });

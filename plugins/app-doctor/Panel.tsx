@@ -46,7 +46,8 @@ export function AppDoctorPanel() {
 
   const load = async () => {
     try {
-      const qs = level ? `?level=${encodeURIComponent(level)}&limit=200` : '?limit=200';
+      const qs = level === 'net' ? '?kindPrefix=net.&limit=200'
+        : level ? `?level=${encodeURIComponent(level)}&limit=200` : '?limit=200';
       const r = await fetch(`/api/app-doctor/logs${qs}`);
       const j = await r.json();
       if (j.ok) setLogs(j.logs as LogEntry[]);
@@ -128,6 +129,12 @@ export function AppDoctorPanel() {
             {lv || '全部'}{stats?.byLevel?.[lv] ? ` ${stats.byLevel[lv]}` : ''}
           </button>
         ))}
+        <button
+          style={{ ...S.btn, borderColor: level === 'net' ? '#D9A441' : 'rgba(255,255,255,.16)', color: level === 'net' ? '#D9A441' : 'inherit' }}
+          onClick={() => setLevel('net')}
+        >
+          网络
+        </button>
       </div>
 
       {selfTest.length > 0 && (
