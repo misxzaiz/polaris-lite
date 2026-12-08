@@ -238,28 +238,33 @@ export function createChatStoreAccess({ dataDir, onAudit = () => {}, onIndexChan
   /**
    * 服务端改名单一权威（AI 智能起名钩子用）：title 非空才生效；会话不存在不建壳
    * （起名只针对已有会话）；版本递增 + 索引广播 + 审计，与 /meta 同语义。
+   * opts.fromTitle：可选前置条件——当前标题等于 fromTitle 时才改名（守卫在服务端
+   * 原子锁内判定，避免异步起名期间用户手动改名被竞态覆盖）。
    * 返回 { ok:true, version } 或 { ok:false, reason }（不抛错——起名是旁路增强）。
    */
-  function renameTitle(sessionId, title) {
+  function renameTitle(sessionId, title, opts = {}) {
     const t = String(title ?? '').replace(/\s+/g, ' ').trim();
-    if (!sessionId || !ID_RE.test(sessionId) || !t) return { ok: false, reason: 'bad-input' };
+    if (!sessionId || !ID_RE.test(sessionId) || !t) return Promise.resolve({ ok: false, reason: 'bad-input' });
+    const from = opts.fromTitle === undefined ? null : String(opts.fromTitle);
+    const task = () => {
+      const rec = readRecord(sessionId);
+      if (!rec?.session || rec?.deletedAt) return { ok: false, reason: 'no-session' };
+      const session = rec.session;
+      if (from !== null && session.title !== from) return { ok: false, reason: 'title-changed' };
+      if (session.title === t) return { ok: true, version: rec.version, noChange: true };
+      session.title = t;
+      const version = (Number(rec?.version) || 0) + 1;
+      writeRecord(sessionId, { version, updatedAt: Date.now(), session });
+      onIndexChange(sessionId);
+      onAudit({ op: 'rename-title', sessionId, version, title: t.slice(0, 48) });
+      return { ok: true, version };
+    };
     try {
-      const result = lock(sessionId, () => {
-        const rec = readRecord(sessionId);
-        if (!rec?.session || rec?.deletedAt) return { ok: false, reason: 'no-session' };
-        const session = rec.session;
-        if (session.title === t) return { ok: true, version: rec.version, noChange: true };
-        session.title = t;
-        const version = (Number(rec?.version) || 0) + 1;
-        writeRecord(sessionId, { version, updatedAt: Date.now(), session });
-        notifyIndex(sessionId);
-        audit({ op: 'rename-title', sessionId, version, title: t.slice(0, 48) });
-        return { ok: true, version };
-      });
+      const result = lock(sessionId, task);
       return result;
     } catch (e) {
-      audit({ op: 'rename-title-fail', sessionId, error: String(e?.message ?? e).slice(0, 120) });
-      return { ok: false, reason: 'error' };
+      onAudit({ op: 'rename-title-fail', sessionId, error: String(e?.message ?? e).slice(0, 120) });
+      return Promise.resolve({ ok: false, reason: 'error' });
     }
   }
 

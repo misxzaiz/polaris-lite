@@ -54,7 +54,7 @@ const RUNS_DIR = 'agent-runs';
 const AUTO_TITLE_TIMEOUT_MS = 12_000;
 
 /** 从模型输出提取干净标题：压空白、去首尾引号与句读、截 12 字、空则 null。 */
-function extractTitle(text) {
+export function extractTitle(text) {
   let t = String(text ?? '').replace(/\s+/g, ' ').trim();
   t = t.replace(/^["'「」『』《》]+|["'「」『』《》]+$/g, '');
   t = t.replace(/[。．.，,！!？?；;：:]+$/g, '').trim();
@@ -1114,10 +1114,12 @@ function syncUserMessage(run, prompt, createdAt, userId, attachments) {
 
   /**
    * 首轮 run 收敛后智能起名（2026-12-08，异步旁路 fire-and-forget）：
-   * - 仅当该会话此前**没有任何 run 记录**（runsBySession 已删当前 run，用审计外的
-   *   会话档首条 assistant 消息存在与否判定「首轮」：首条 user 已落、assistant 恰 1 条）
-   * - 仅当会话标题仍是「新会话」（用户/AI 已命名的绝不覆盖）
-   * - 用当前 run 的引擎 complete() 生成 4-12 字标题；超时/失败静默跳过。
+   * - 「首轮」判定：会话档 user≥1 且 assistant≤1（run 自身的 assistant 消息已在
+   *   syncTurnToSession 落档；多轮对话 assistant>1 直接跳过，绝不重命名老会话）
+   * - 标题守卫：当前标题 ∈ {'新会话', 截断占位名} 才允许覆盖——用户/AI 起的
+   *   正式名绝不动；截断占位名（发消息瞬间前端 ensureAutoTitle 产生的 40 字截断）
+   *   视为占位，可被更短的智能标题替换
+   * - 用当前 run 的引擎 complete() 生成 4-12 字标题；超时/失败静默跳过
    */
   function maybeAutoTitle(run) {
     try {
@@ -1125,13 +1127,17 @@ function syncUserMessage(run, prompt, createdAt, userId, attachments) {
       if (!svc?.readRecord || !run.engine?.complete || !run.model) return;
       const rec = svc.readRecord(run.sessionId);
       const session = rec?.session;
-      if (!session || session.title !== '新会话') return;
+      if (!session) return;
       const msgs = Array.isArray(session.messages) ? session.messages : [];
       const userCount = msgs.filter((m) => m?.role === 'user').length;
       const assistantCount = msgs.filter((m) => m?.role === 'assistant').length;
       if (userCount < 1 || assistantCount > 1) return; // 非首轮（多轮对话不重命名）
       const userText = String(run.userPrompt ?? '').slice(0, 500);
       if (!userText.trim()) return;
+      const placeholder = userText.replace(/\s+/g, ' ').trim().slice(0, 40);
+      const allowedFrom = ['新会话', placeholder].filter(Boolean);
+      const curTitle = String(session.title ?? '');
+      if (!allowedFrom.includes(curTitle)) return; // 用户/AI 已正式命名：绝不动
       const assistantText = msgs.find((m) => m?.role === 'assistant');
       const aText = String(assistantText?.content ?? '').slice(0, 500);
       const system = '你是会话标题生成器。根据用户与助手的对话，输出一个 4 到 12 个字的简短标题：概括对话主题，不加句号标点，不加引号，不要「关于」「对话」这类套话，直接输出标题本身，不要任何解释。';
@@ -1145,11 +1151,15 @@ function syncUserMessage(run, prompt, createdAt, userId, attachments) {
         user,
         maxTokens: 32,
         signal: controller.signal,
-      })).then((r) => {
+      })).then(async (r) => {
         clearTimeout(timer);
         const title = extractTitle(r?.text);
-        if (!title) return;
-        svc.renameTitle(run.sessionId, title);
+        if (!title || title === curTitle) return;
+        // 服务端原子守卫：起名期间用户手动改名（title-changed）则放弃
+        for (const from of allowedFrom) {
+          const res = await svc.renameTitle(run.sessionId, title, { fromTitle: from });
+          if (res?.ok) return;
+        }
       }).catch(() => { clearTimeout(timer); /* 起名失败静默：保留现有标题 */ });
     } catch { /* 起名旁路任何异常都不影响编排收敛 */ }
   }
