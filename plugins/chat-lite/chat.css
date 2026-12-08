@@ -1305,6 +1305,24 @@
 }
 .chat-sync-conflict-item button.primary { border-color: var(--accent); color: var(--accent); }
 
+/* ---- 离线提示条（2026-12-08）：sync 状态 offline 连续两轮后出现在消息流底部 ---- */
+.chat-offline-banner {
+  display: flex; align-items: center; gap: 8px;
+  margin: 8px 4px 0; padding: 8px 12px;
+  border: 1px solid rgba(232, 161, 58, 0.5); border-radius: 8px;
+  background: rgba(232, 161, 58, 0.1);
+  font-size: 12px; color: var(--text);
+}
+.chat-offline-dot {
+  flex: 0 0 auto; width: 8px; height: 8px; border-radius: 50%;
+  background: #e8a13a;
+  animation: chat-offline-pulse 1.6s ease-in-out infinite;
+}
+@keyframes chat-offline-pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.35; }
+}
+
 /* ---- 断流自动重试浮层（2026-11-20「突然中断」修复；瞬态，不进历史） ---- */
 .stream-retry-banner {
   display: flex; align-items: center; gap: 8px;

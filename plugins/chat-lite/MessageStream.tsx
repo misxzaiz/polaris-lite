@@ -421,6 +421,20 @@ export function MessageStream() {
   // 断流自动重试提示（瞬态，不进 store/历史）：引擎每次重试推送 {attempt, max, chars}，
   // 流正常结束/报错时隐藏（retry 由引擎发完最后一次后必然跟着 done/error）
   const [retrying, setRetrying] = useState<{ attempt: number; max: number } | null>(null);
+  // 离线提示条（2026-12-08）：sync 层 pull 失败置 offline、恢复即 idle；
+  // 需要连续两次 offline 才显示（30s 轮询一次，单次失败可能是瞬态抖动，别吓用户）
+  const syncStatus = useSessionStore((s) => s.syncStatus);
+  const offStreak = useRef(0);
+  const [showOffline, setShowOffline] = useState(false);
+  useEffect(() => {
+    if (syncStatus === 'offline') {
+      offStreak.current += 1;
+      if (offStreak.current >= 2) setShowOffline(true);
+    } else {
+      offStreak.current = 0;
+      setShowOffline(false);
+    }
+  }, [syncStatus]);
   useEffect(() => {
     let timer: ReturnType<typeof setTimeout> | null = null;
     const off = onStreamRetry((attempt, max) => {
@@ -608,6 +622,12 @@ export function MessageStream() {
           )}
           <div ref={bottomRef} />
           <FollowupChips />
+          {showOffline && (
+            <div className="chat-offline-banner" role="status">
+              <span className="chat-offline-dot" aria-hidden="true" />
+              网络连接不稳定，消息可能延迟送达；本地编辑已保留，恢复后自动同步。
+            </div>
+          )}
           {forking && (() => {
             const root = overlayRoot();
             return root ? createPortal(
