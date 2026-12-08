@@ -82,3 +82,4 @@ nul
 /versions/
 /versions/*.apk
 .polaris-lite-settle-test/
+run4.tmp.json
