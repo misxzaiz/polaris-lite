@@ -13,6 +13,10 @@
   align-items: stretch;
   min-height: 55px;
   background: var(--bg-translucent);
+  /* 2026-12-08 修复：半透明底(0.92)会让面板滚动内容从 tab 条底下透出形成文字残影
+     （手机端陪读面板实测复现）；叠加毛玻璃模糊彻底遮蔽，同时保留层次感 */
+  backdrop-filter: blur(14px) saturate(1.2);
+  -webkit-backdrop-filter: blur(14px) saturate(1.2);
   border-bottom: 1px solid var(--border);
 }
 /* 左侧渐隐：能向左滚才出现（data-can-left 由 SlotOutlet 实测滚动几何写入） */
