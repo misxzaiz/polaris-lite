@@ -48,6 +48,19 @@ import { reduceEventsToBlocks } from './reduce-blocks.mjs';
 
 const ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
 const RUNS_DIR = 'agent-runs';
+
+/** 智能起名（2026-12-08）：首轮 run 收敛后由服务端异步生成会话标题。
+ *  提示词要求 4-12 字、无标点引号；生成失败/超时静默跳过（兜底仍有截断名）。 */
+const AUTO_TITLE_TIMEOUT_MS = 12_000;
+
+/** 从模型输出提取干净标题：压空白、去首尾引号与句读、截 12 字、空则 null。 */
+function extractTitle(text) {
+  let t = String(text ?? '').replace(/\s+/g, ' ').trim();
+  t = t.replace(/^["'「」『』《》]+|["'「」『』《》]+$/g, '');
+  t = t.replace(/[。．.，,！!？?；;：:]+$/g, '').trim();
+  if (!t) return null;
+  return t.slice(0, 12);
+}
 /** SSE 保活 ping 间隔 */
 const SSE_PING_MS = 15_000;
 /**
@@ -1099,12 +1112,55 @@ function syncUserMessage(run, prompt, createdAt, userId, attachments) {
     }
   }
 
+  /**
+   * 首轮 run 收敛后智能起名（2026-12-08，异步旁路 fire-and-forget）：
+   * - 仅当该会话此前**没有任何 run 记录**（runsBySession 已删当前 run，用审计外的
+   *   会话档首条 assistant 消息存在与否判定「首轮」：首条 user 已落、assistant 恰 1 条）
+   * - 仅当会话标题仍是「新会话」（用户/AI 已命名的绝不覆盖）
+   * - 用当前 run 的引擎 complete() 生成 4-12 字标题；超时/失败静默跳过。
+   */
+  function maybeAutoTitle(run) {
+    try {
+      const svc = chatStoreService();
+      if (!svc?.readRecord || !run.engine?.complete || !run.model) return;
+      const rec = svc.readRecord(run.sessionId);
+      const session = rec?.session;
+      if (!session || session.title !== '新会话') return;
+      const msgs = Array.isArray(session.messages) ? session.messages : [];
+      const userCount = msgs.filter((m) => m?.role === 'user').length;
+      const assistantCount = msgs.filter((m) => m?.role === 'assistant').length;
+      if (userCount < 1 || assistantCount > 1) return; // 非首轮（多轮对话不重命名）
+      const userText = String(run.userPrompt ?? '').slice(0, 500);
+      if (!userText.trim()) return;
+      const assistantText = msgs.find((m) => m?.role === 'assistant');
+      const aText = String(assistantText?.content ?? '').slice(0, 500);
+      const system = '你是会话标题生成器。根据用户与助手的对话，输出一个 4 到 12 个字的简短标题：概括对话主题，不加句号标点，不加引号，不要「关于」「对话」这类套话，直接输出标题本身，不要任何解释。';
+      const user = `用户：${userText}\n助手：${aText || '（无正文）'}\n请输出标题：`;
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), AUTO_TITLE_TIMEOUT_MS);
+      timer.unref?.();
+      Promise.resolve(run.engine.complete({
+        model: run.model,
+        system,
+        user,
+        maxTokens: 32,
+        signal: controller.signal,
+      })).then((r) => {
+        clearTimeout(timer);
+        const title = extractTitle(r?.text);
+        if (!title) return;
+        svc.renameTitle(run.sessionId, title);
+      }).catch(() => { clearTimeout(timer); /* 起名失败静默：保留现有标题 */ });
+    } catch { /* 起名旁路任何异常都不影响编排收敛 */ }
+  }
+
   function finishRun(run) {
     if (run.finished) return;
     run.finished = true;
     run.phase = 'done';
     if (run.heartbeatTimer) { clearInterval(run.heartbeatTimer); run.heartbeatTimer = null; }
     reportLoopState(run, 'done'); // 「执行中」徽标摘除（在 finished 置位后，不进 catch 路径）
+    maybeAutoTitle(run); // 首轮结束智能起名（异步旁路，绝不阻塞收敛）
     fireHook('turn-end', { sessionId: run.sessionId });
     run.controller.abort(); // 兜底：中断残余上游流
     for (const [, a] of run.approvals) a.resolve?.('deny');

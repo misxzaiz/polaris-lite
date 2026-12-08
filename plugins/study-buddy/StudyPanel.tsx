@@ -386,7 +386,7 @@ export function StudyPanel() {
   const scrollToSection = (i: number) => {
     const el = document.getElementById(`sb-sec-${i}`);
     if (!el) return;
-    const scroller = el.closest('.shell-panel') ?? el.parentElement;
+    const scroller = el.closest('.shell-panel') ?? el.closest('.sb-root') ?? el.parentElement;
     if (scroller) scroller.scrollTo({ top: scroller.scrollTop + el.getBoundingClientRect().top - scroller.getBoundingClientRect().top - 8, behavior: 'smooth' });
     else el.scrollIntoView({ behavior: 'smooth', block: 'start' });
   };
@@ -397,9 +397,23 @@ export function StudyPanel() {
     : '';
   return (
     <div className="sb-root" data-sb-theme={themeAttr}>
-      <div className="sb-topbar">
-        <button type="button" className="sb-iconbtn" onClick={() => { stopAudio(); setView({ page: 'list' }); void loadList({}); }}><Icon name="left" /></button>
+      <div className="sb-topbar sb-topbar--sticky">
+        <button type="button" className="sb-iconbtn" title="返回列表" onClick={() => { stopAudio(); setView({ page: 'list' }); void loadList({}); }}><Icon name="left" /></button>
         <div className="sb-topbar__t sb-topbar__t--ellipsis">{lesson.title}</div>
+        {/* 段间导航：顺序/随机/下拉选段 */}
+        <button type="button" className="sb-iconbtn sb-iconbtn--nav" title="上一段" disabled={cur === 0} onClick={() => scrollToSection(cur - 1)}>‹</button>
+        <button type="button" className="sb-iconbtn sb-iconbtn--nav" title="下一段" disabled={cur >= lesson.sections.length - 1} onClick={() => scrollToSection(cur + 1)}>›</button>
+        <button type="button" className="sb-iconbtn sb-iconbtn--nav" title="随机一段" onClick={() => scrollToSection(Math.floor(Math.random() * lesson.sections.length))}>随机</button>
+        <select
+          className="sb-segselect"
+          title="跳到指定段"
+          value={String(cur)}
+          onChange={(e) => scrollToSection(Number(e.target.value))}
+        >
+          {lesson.sections.map((s, i) => (
+            <option key={i} value={i}>{i + 1} · {(s.h || `第 ${i + 1} 段`).slice(0, 14)}</option>
+          ))}
+        </select>
         <button
           type="button"
           className="sb-iconbtn"
