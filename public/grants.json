@@ -519,6 +519,11 @@
       "capabilities": [],
       "provides": [],
       "events": []
+    },
+    "study-buddy": {
+      "capabilities": [],
+      "provides": [],
+      "events": []
     }
   }
 }

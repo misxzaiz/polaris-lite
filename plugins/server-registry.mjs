@@ -94,6 +94,8 @@ const RAW_SERVER_PLUGINS = [
   { id: 'chat-commands', entry: './chat-commands/server.mjs' },
   // video-player：通用视频直链播放（video_play 工具 + /api/video/resolve；mp4/m3u8 直链，零媒体转发）
   { id: 'video-player', entry: './video-player/server.mjs' },
+  // study-buddy：陪读知识库（lesson_save/list/get/mark 工具 + /api/study/* 端点）
+  { id: 'study-buddy', entry: './study-buddy/server.mjs' },
 ];
 
 /** 与前端清单共享 enabled：前端关掉的插件，server 半边也不挂载。

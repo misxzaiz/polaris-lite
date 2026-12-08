@@ -107,6 +107,8 @@ export const PLUGIN_LIST = [
   { id: 'chat-commands', config: 'chat-commands/vite.config.ts', dist: 'chat-commands/dist', order: 51 },
   // video-player = 通用视频直链播放（mp4/webm/mov/mkv/m3u8 直链；ArtPlayer + hls.js；order 60）
   { id: 'video-player', config: 'video-player/vite.config.ts', dist: 'video-player/dist', order: 60 },
+  // study-buddy = 陪读知识库（图文课程卡 + 学习记录 + 语音 + AI 工具 lesson_*；order 61）
+  { id: 'study-buddy', config: 'study-buddy/vite.config.ts', dist: 'study-buddy/dist', order: 61 },
 ].sort((a, b) => a.order - b.order);
 
 /** 是否启用（缺省 true）——server-registry 用它过滤 server 半边 */
