@@ -50,8 +50,23 @@ const ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
 const RUNS_DIR = 'agent-runs';
 
 /** 智能起名（2026-12-08）：首轮 run 收敛后由服务端异步生成会话标题。
- *  提示词要求 4-12 字、无标点引号；生成失败/超时静默跳过（兜底仍有截断名）。 */
+ *  提示词要求 4-12 字、无标点引号；生成失败/超时静默跳过（兜底仍有截断名）。
+ *  2026-12-08 晚改版：**默认关闭**——AI 经 auto_title_config 工具显式开启后才工作；
+ *  可指定专用模型（providerId+modelId，走 real-engine resolveModel），未指定跟随当前会话模型。 */
 const AUTO_TITLE_TIMEOUT_MS = 12_000;
+/** 智能起名配置（kv: agent-runner/auto-title）。缺省=关闭，AI 不主动配置就不开启。 */
+export const AUTO_TITLE_DEFAULTS = { enabled: false, providerId: '', modelId: '' };
+
+/** 配置归一化：非法/缺省回落默认；modelId/providerId 只收安全字符串。 */
+export function normalizeAutoTitle(raw) {
+  const r = raw && typeof raw === 'object' ? raw : {};
+  const str = (v) => (typeof v === 'string' ? v.trim().slice(0, 120) : '');
+  return {
+    enabled: r.enabled === true,
+    providerId: str(r.providerId),
+    modelId: str(r.modelId),
+  };
+}
 
 /** 从模型输出提取干净标题：压空白、去首尾引号与句读、截 12 字、空则 null。 */
 export function extractTitle(text) {
@@ -467,6 +482,50 @@ function syncUserMessage(run, prompt, createdAt, userId, attachments) {
   // 领域工具由各插件 server 半边自注册；重复注册由 registry fail-fast。
   if (registry) {
     registerOrchestrationTools(registry, { askInteractive });
+    // auto_title_config：智能起名开关/专用模型配置（2026-12-08 晚）。
+    // 默认关闭——AI 不主动配置就不开启；开启后首轮结束才生成标题。
+    // 放在 runner 里注册（orchestration-tools 无 kv 句柄）：直接复用 readKvSync/writeKvSync。
+    if (registry.registerTool && !registry.getTool?.('auto_title_config')) {
+      registry.registerTool({
+        name: 'auto_title_config',
+        noApproval: true,
+        descriptor: {
+          type: 'function',
+          function: {
+            name: 'auto_title_config',
+            description:
+              '查看或设置「首轮对话结束自动生成会话标题」功能。不传任何参数=查看当前配置；' +
+              '传 enabled=true 开启（可同时指定 providerId+modelId 用专用模型起名，缺省跟随会话当前模型）；' +
+              '传 enabled=false 关闭。配置持久化，全局生效。',
+            parameters: {
+              type: 'object',
+              properties: {
+                enabled: { type: 'boolean', description: '是否开启自动起名（缺省=仅查看）' },
+                providerId: { type: 'string', description: '专用供应商 id（可选，如 prov-localhost-9850）' },
+                modelId: { type: 'string', description: '专用模型 id（可选，如 kimi-k3）' },
+              },
+            },
+          },
+        },
+        invoke: async ({ args }) => {
+          const cur = normalizeAutoTitle(readKvSync('agent-runner', 'auto-title'));
+          const hasSet = args && (args.enabled !== undefined || args.providerId !== undefined || args.modelId !== undefined);
+          if (hasSet) {
+            const next = normalizeAutoTitle({
+              enabled: args.enabled !== undefined ? args.enabled === true : cur.enabled,
+              providerId: args.providerId !== undefined ? args.providerId : cur.providerId,
+              modelId: args.modelId !== undefined ? args.modelId : cur.modelId,
+            });
+            writeKvSync('agent-runner', 'auto-title', next);
+            const saved = normalizeAutoTitle(readKvSync('agent-runner', 'auto-title'));
+            const mode = saved.enabled ? (saved.providerId || saved.modelId ? `已开启（专用模型 ${saved.providerId || '(默认供应商)'}/${saved.modelId || '(供应商默认)'}）` : '已开启（跟随会话当前模型）') : '已关闭';
+            return { ok: true, stdout: `自动起名配置已保存：${mode}`, stderr: '', config: saved };
+          }
+          const mode = cur.enabled ? (cur.providerId || cur.modelId ? `开启（专用模型 ${cur.providerId || '(默认供应商)'}/${cur.modelId || '(供应商默认)'}）` : '开启（跟随会话当前模型）') : '关闭（默认；AI 可用本工具开启）';
+          return { ok: true, stdout: `自动起名当前配置：${mode}`, stderr: '', config: cur };
+        },
+      });
+    }
   }
 
   function engineTurn(run, args) {
@@ -1120,9 +1179,14 @@ function syncUserMessage(run, prompt, createdAt, userId, attachments) {
    *   正式名绝不动；截断占位名（发消息瞬间前端 ensureAutoTitle 产生的 40 字截断）
    *   视为占位，可被更短的智能标题替换
    * - 用当前 run 的引擎 complete() 生成 4-12 字标题；超时/失败静默跳过
+   * - **默认关闭**：kv（agent-runner/auto-title）enabled=true 才工作；
+   *   配置 providerId/modelId 则用 real-engine resolveModel 解析专用模型，否则跟随会话模型
    */
   function maybeAutoTitle(run) {
     try {
+      // 默认关闭：AI 经 auto_title_config 显式开启才工作（不主动配置就不开启）
+      const cfg = normalizeAutoTitle(readKvSync('agent-runner', 'auto-title'));
+      if (!cfg.enabled) return;
       const svc = chatStoreService();
       if (!svc?.readRecord || !run.engine?.complete || !run.model) return;
       const rec = svc.readRecord(run.sessionId);
@@ -1142,11 +1206,20 @@ function syncUserMessage(run, prompt, createdAt, userId, attachments) {
       const aText = String(assistantText?.content ?? '').slice(0, 500);
       const system = '你是会话标题生成器。根据用户与助手的对话，输出一个 4 到 12 个字的简短标题：概括对话主题，不加句号标点，不加引号，不要「关于」「对话」这类套话，直接输出标题本身，不要任何解释。';
       const user = `用户：${userText}\n助手：${aText || '（无正文）'}\n请输出标题：`;
+      // 模型选择：配置指定了 provider/model → 用 real-engine 适配器重新 resolveModel；
+      // 否则跟随当前会话模型（run.model）。resolve 失败回落当前会话模型。
+      let titleModel = run.model;
+      if (cfg.providerId || cfg.modelId) {
+        const realEngine = registry?.getEngine?.('real');
+        const resolved = realEngine?.resolveModel?.({ providerId: cfg.providerId || undefined, modelId: cfg.modelId || undefined });
+        if (resolved) titleModel = resolved;
+      }
+      if (!titleModel) return;
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), AUTO_TITLE_TIMEOUT_MS);
       timer.unref?.();
       Promise.resolve(run.engine.complete({
-        model: run.model,
+        model: titleModel,
         system,
         user,
         maxTokens: 32,
