@@ -31,7 +31,6 @@ function DialogIcon() {
 }
 import { WorkspacePicker } from './WorkspacePicker';
 import { CHANNEL_PANEL_INTENT, CHANNEL_DRAWER_STATE, CHANNEL_DRAWER_EVENT } from '@sdk';
-import { getChatHost } from './index';
 
 /* ── 常量 ─────────────────────────────────────────────────────── */
 
@@ -578,10 +577,11 @@ export function FloatingOrbs() {
   }, [openAct]);
   const actActions = useMemo(() => ([
     { key: 'act-new', label: '新建会话', run: () => { createSession(); setOpenAct(false); } },
-    { key: 'act-notify', label: '发通知', run: () => {
-      // 经宿主 cap 总线推通知（notification-center 的 cap.ui.notify；toast + inbox 同路）
-      void getChatHost()?.dispatch({ target: 'cap.ui.notify', action: 'push', payload: { title: '悬浮球通知', body: '来自功能菜单的测试通知', level: 'info' } })
-        .catch(() => { /* 通知插件禁用/未授权：静默 */ });
+    // 「关闭面板」：把右侧面板抽屉收到 'none'（2026-12-09 小陈要求替换原「发通知」）。
+    { key: 'act-closepanel', label: '关闭面板', run: () => {
+      const w = window as unknown as Record<string, unknown>;
+      w[CHANNEL_DRAWER_STATE] = 'none';
+      window.dispatchEvent(new CustomEvent(CHANNEL_DRAWER_EVENT, { detail: 'none' }));
       setOpenAct(false);
     } },
     // 「打开面板」：切到右侧面板抽屉（等同点顶栏面板按钮），但不收起悬浮球面板——
