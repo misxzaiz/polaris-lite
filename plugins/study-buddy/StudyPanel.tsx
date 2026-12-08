@@ -387,7 +387,7 @@ export function StudyPanel() {
     const el = document.getElementById(`sb-sec-${i}`);
     if (!el) return;
     const scroller = el.closest('.shell-panel') ?? el.closest('.sb-root') ?? el.parentElement;
-    if (scroller) scroller.scrollTo({ top: scroller.scrollTop + el.getBoundingClientRect().top - scroller.getBoundingClientRect().top - 8, behavior: 'smooth' });
+    if (scroller) scroller.scrollTo({ top: scroller.scrollTop + el.getBoundingClientRect().top - scroller.getBoundingClientRect().top - 96, behavior: 'smooth' });
     else el.scrollIntoView({ behavior: 'smooth', block: 'start' });
   };
   const sec = lesson.sections[cur];
@@ -397,31 +397,36 @@ export function StudyPanel() {
     : '';
   return (
     <div className="sb-root" data-sb-theme={themeAttr}>
-      <div className="sb-topbar sb-topbar--sticky">
-        <button type="button" className="sb-iconbtn" title="返回列表" onClick={() => { stopAudio(); setView({ page: 'list' }); void loadList({}); }}><Icon name="left" /></button>
-        <div className="sb-topbar__t sb-topbar__t--ellipsis">{lesson.title}</div>
-        {/* 段间导航：顺序/随机/下拉选段 */}
-        <button type="button" className="sb-iconbtn sb-iconbtn--nav" title="上一段" disabled={cur === 0} onClick={() => scrollToSection(cur - 1)}>‹</button>
-        <button type="button" className="sb-iconbtn sb-iconbtn--nav" title="下一段" disabled={cur >= lesson.sections.length - 1} onClick={() => scrollToSection(cur + 1)}>›</button>
-        <button type="button" className="sb-iconbtn sb-iconbtn--nav" title="随机一段" onClick={() => scrollToSection(Math.floor(Math.random() * lesson.sections.length))}>随机</button>
-        <select
-          className="sb-segselect"
-          title="跳到指定段"
-          value={String(cur)}
-          onChange={(e) => scrollToSection(Number(e.target.value))}
-        >
-          {lesson.sections.map((s, i) => (
-            <option key={i} value={i}>{i + 1} · {(s.h || `第 ${i + 1} 段`).slice(0, 14)}</option>
-          ))}
-        </select>
-        <button
-          type="button"
-          className="sb-iconbtn"
-          title="主题"
-          onClick={() => setShowThemes((v) => !v)}
-        >
-          <Icon name={theme === 'dark' || theme === 'mint' ? 'sun' : 'moon'} />
-        </button>
+      {/* 吸顶区两行：行1 返回+标题+主题；行2 段导航（上一段/下一段/随机+下拉占满）。
+          拆两行避免一行塞太挤导致「随机」竖排、下拉文字截断（2026-12-08 小陈反馈截图病灶） */}
+      <div className="sb-topbar--sticky">
+        <div className="sb-topbar">
+          <button type="button" className="sb-iconbtn sb-backbtn" title="返回列表" onClick={() => { stopAudio(); setView({ page: 'list' }); void loadList({}); }}><Icon name="left" /></button>
+          <div className="sb-topbar__t sb-topbar__t--ellipsis">{lesson.title}</div>
+          <button
+            type="button"
+            className="sb-iconbtn"
+            title="主题"
+            onClick={() => setShowThemes((v) => !v)}
+          >
+            <Icon name={theme === 'dark' || theme === 'mint' ? 'sun' : 'moon'} />
+          </button>
+        </div>
+        <div className="sb-segnav">
+          <button type="button" className="sb-iconbtn sb-iconbtn--nav" title="上一段" disabled={cur === 0} onClick={() => scrollToSection(cur - 1)}>上一段</button>
+          <button type="button" className="sb-iconbtn sb-iconbtn--nav" title="随机一段" onClick={() => scrollToSection(Math.floor(Math.random() * lesson.sections.length))}>随机</button>
+          <button type="button" className="sb-iconbtn sb-iconbtn--nav" title="下一段" disabled={cur >= lesson.sections.length - 1} onClick={() => scrollToSection(cur + 1)}>下一段</button>
+          <select
+            className="sb-segselect"
+            title="跳到指定段"
+            value={String(cur)}
+            onChange={(e) => scrollToSection(Number(e.target.value))}
+          >
+            {lesson.sections.map((s, i) => (
+              <option key={i} value={i}>{i + 1} · {(s.h || `第 ${i + 1} 段`).slice(0, 14)}</option>
+            ))}
+          </select>
+        </div>
       </div>
 
       <div className="sb-detailmeta">
@@ -465,8 +470,8 @@ export function StudyPanel() {
             <div className="sb-section__head">
               <span className="sb-section__idx">{i + 1}</span>
               {s.h ? <span className="sb-section__h">{s.h}</span> : <span className="sb-section__h sb-section__h--dim">第 {i + 1} 段</span>}
-              <button type="button" className="sb-btn sb-btn--small" disabled={ttsBusy} onClick={() => (audio?.seg === i ? stopAudio() : void speakSeg(i))}>
-                {audio?.seg === i ? '停止' : '朗读'}
+              <button type="button" className={`sb-btn sb-btn--small sb-speak${audio?.seg === i ? ' sb-speak--on' : ''}`} disabled={ttsBusy} onClick={() => (audio?.seg === i ? stopAudio() : void speakSeg(i))}>
+                {audio?.seg === i ? '停止朗读' : '朗读'}
               </button>
             </div>
             {(s.blocks ?? []).map((b, bi) => {
