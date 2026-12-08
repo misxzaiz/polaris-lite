@@ -91,6 +91,21 @@ function advanceOrigin(cloneDir, branch) {
   return ahead;
 }
 
+/**
+ * 测试布局里没有 pm2，但开发机 PATH 上有全局 pm2——findPm2Bin 的 PATH 兜底
+ * 会命中它导致 detached 分支测不到。把 where/which 钉成「找不到」，
+ * 需要 pm2 分支的用例再用 stubPm2Bin 显式提供。
+ */
+function hideGlobalPm2() {
+  const realSpawnSync = spawnSync;
+  return (cmd, args, opts) => {
+    if ((cmd === 'where' || cmd === 'which') && String(args?.[0] ?? '').startsWith('pm2')) {
+      return { status: 1, stdout: '', stderr: '' };
+    }
+    return realSpawnSync(cmd, args, opts);
+  };
+}
+
 /** worker 脚本占位：只做存在性检查，永远不会被执行 */
 function stubWorker(srcDir) {
   mkdirSync(join(srcDir, 'scripts'), { recursive: true });
@@ -103,7 +118,7 @@ const cloneDirOf = (srcDir) => resolve(dirname(srcDir), basename(srcDir) + '-982
 
 test('未启用：未登录也先返回 404，9825 生产拿到产物也打不动', async () => {
   const { dataDir } = layout();
-  const mw = createServerPart({ dataDir, getSession: () => ({ user: 'root' }), enabled: false });
+  const mw = createServerPart({ spawnSync: hideGlobalPm2(), dataDir, getSession: () => ({ user: 'root' }), enabled: false });
   const res = await call(mw, '/api/deploy/status');
   assert.equal(res.state.status, 404);
   assert.equal(res.json().code, 'DEPLOY_DISABLED');
@@ -114,7 +129,7 @@ test('未启用：未登录也先返回 404，9825 生产拿到产物也打不�
 
 test('未登录：401，三个端点一致，不因 method 差异漏门禁', async () => {
   const { dataDir } = layout();
-  const mw = createServerPart({ dataDir, getSession: () => null, enabled: true });
+  const mw = createServerPart({ spawnSync: hideGlobalPm2(), dataDir, getSession: () => null, enabled: true });
   for (const [url, method] of [['/api/deploy/status', 'GET'], ['/api/deploy/run', 'POST'], ['/api/deploy/ack', 'POST']]) {
     const res = await call(mw, url, { method, body: method === 'POST' ? '{}' : undefined });
     assert.equal(res.state.status, 401, `${method} ${url}`);
@@ -124,7 +139,7 @@ test('未登录：401，三个端点一致，不因 method 差异漏门禁', asy
 
 test('非部署路径直接 next()，不吞别的端点', async () => {
   const { dataDir } = layout();
-  const mw = createServerPart({ dataDir, getSession: () => null, enabled: true });
+  const mw = createServerPart({ spawnSync: hideGlobalPm2(), dataDir, getSession: () => null, enabled: true });
   let nexted = false;
   await mw(makeReq('/api/chat/sessions'), makeRes(), () => { nexted = true; });
   assert.equal(nexted, true);
@@ -134,7 +149,7 @@ test('端口即环境：PORT=9826 默认开启；PLITE_DEPLOY_PANEL=0 可强制�
   const { dataDir } = layout();
   const savedPort = process.env.PORT;
   const savedFlag = process.env.PLITE_DEPLOY_PANEL;
-  const probe = async () => (await call(createServerPart({ dataDir, getSession: () => null }), '/api/deploy/status')).state.status;
+  const probe = async () => (await call(createServerPart({ spawnSync: hideGlobalPm2(), dataDir, getSession: () => null }), '/api/deploy/status')).state.status;
   try {
     process.env.PORT = '9826';
     delete process.env.PLITE_DEPLOY_PANEL;
@@ -159,7 +174,7 @@ test('端口即环境：PORT=9826 默认开启；PLITE_DEPLOY_PANEL=0 可强制�
 
 test('status：没有 clone 时也必须 200（面板要能说「读不到目标版本」而不是白屏）', async () => {
   const { srcDir, dataDir } = layout();
-  const mw = createServerPart({ dataDir, getSession: () => ({ user: 'root' }), enabled: true });
+  const mw = createServerPart({ spawnSync: hideGlobalPm2(), dataDir, getSession: () => ({ user: 'root' }), enabled: true });
   const res = await call(mw, '/api/deploy/status');
   assert.equal(res.state.status, 200);
   const body = res.json();
@@ -182,7 +197,7 @@ test('status：当前版本读版本戳，目标版本/落后数读 clone 的 or
     sha: 'a'.repeat(40), subject: 'old', time: '2026-01-01T00:00:00.000Z',
   }), 'utf8');
 
-  const mw = createServerPart({ dataDir, getSession: () => ({ user: 'root' }), enabled: true });
+  const mw = createServerPart({ spawnSync: hideGlobalPm2(), dataDir, getSession: () => ({ user: 'root' }), enabled: true });
   const body = (await call(mw, '/api/deploy/status')).json();
   assert.equal(body.current.sha, 'a'.repeat(40));
   assert.equal(body.target.sha, ahead);
@@ -195,7 +210,7 @@ test('status：进程已死的 running job 判为 stale（异常中断不能把�
   writeFileSync(join(dataDir, 'deploy', 'job.json'), JSON.stringify({
     id: 'dead0001', status: 'running', phase: '安装依赖', pid: 999_999,
   }), 'utf8');
-  const mw = createServerPart({ dataDir, getSession: () => ({ user: 'root' }), enabled: true });
+  const mw = createServerPart({ spawnSync: hideGlobalPm2(), dataDir, getSession: () => ({ user: 'root' }), enabled: true });
   const { job } = (await call(mw, '/api/deploy/status')).json();
   assert.equal(job.status, 'stale');
   assert.ok(job.error);
@@ -207,7 +222,7 @@ test('status：日志只读尾部，不把整份构建日志回传给前端', as
   mkdirSync(stateDir, { recursive: true });
   writeFileSync(join(stateDir, 'job.json'), JSON.stringify({ id: 'big00001', status: 'running', phase: '构建前端', pid: process.pid }), 'utf8');
   writeFileSync(join(stateDir, 'job-big00001.log'), ('x'.repeat(200) + '\n').repeat(200), 'utf8');
-  const mw = createServerPart({ dataDir, getSession: () => ({ user: 'root' }), enabled: true });
+  const mw = createServerPart({ spawnSync: hideGlobalPm2(), dataDir, getSession: () => ({ user: 'root' }), enabled: true });
   const { job } = (await call(mw, '/api/deploy/status')).json();
   assert.ok(job.logTail.length <= 40 * 201, '尾部只留 40 行');
   assert.ok(job.logTail.split('\n').length <= 40);
@@ -221,7 +236,7 @@ test('run：已在跑 → 409 不并发构建', async () => {
   writeFileSync(join(dataDir, 'deploy', 'job.json'), JSON.stringify({
     id: 'live0001', status: 'running', phase: '构建前端', pid: process.pid,
   }), 'utf8');
-  const mw = createServerPart({
+  const mw = createServerPart({ spawnSync: hideGlobalPm2(),
     dataDir, getSession: () => ({ user: 'root' }), enabled: true,
     spawn: () => { throw new Error('不该被调用'); },
   });
@@ -248,7 +263,7 @@ test('run：job.json 先于 spawn 落盘，pid 在 spawn 后补写（worker 必�
     return { pid: 4242, unref() { /* no-op */ } };
   };
 
-  const mw = createServerPart({ dataDir, getSession: () => ({ user: 'root', id: 'root' }), enabled: true, spawn: fakeSpawn });
+  const mw = createServerPart({ spawnSync: hideGlobalPm2(), dataDir, getSession: () => ({ user: 'root', id: 'root' }), enabled: true, spawn: fakeSpawn });
   const res = await call(mw, '/api/deploy/run', { method: 'POST', body: '{}' });
   assert.equal(res.state.status, 202);
   const { jobId, targetSha } = res.json();
@@ -274,7 +289,7 @@ test('run：缺 worker 脚本 → 500；读不到 origin/master → 409，都带
   const a = layout();
   mkdirSync(cloneDirOf(a.srcDir), { recursive: true });
   initClone(cloneDirOf(a.srcDir));
-  const noWorker = createServerPart({
+  const noWorker = createServerPart({ spawnSync: hideGlobalPm2(),
     dataDir: a.dataDir, getSession: () => ({ user: 'root' }), enabled: true,
     spawn: () => { throw new Error('不该被调用'); },
   });
@@ -284,7 +299,7 @@ test('run：缺 worker 脚本 → 500；读不到 origin/master → 409，都带
 
   const b = layout(); // 另一套布局：worker 有、clone 没有
   stubWorker(b.srcDir);
-  const noTarget = createServerPart({
+  const noTarget = createServerPart({ spawnSync: hideGlobalPm2(),
     dataDir: b.dataDir, getSession: () => ({ user: 'root' }), enabled: true,
     spawn: () => { throw new Error('不该被调用'); },
   });
@@ -297,7 +312,7 @@ test('run：spawn 抛错时 job 收尾成失败（不留 running 幽灵；202 �
   const { srcDir, dataDir } = layout();
   stubWorker(srcDir);
   initClone(cloneDirOf(srcDir));
-  const mw = createServerPart({
+  const mw = createServerPart({ spawnSync: hideGlobalPm2(),
     dataDir, getSession: () => ({ user: 'root' }), enabled: true,
     spawn: () => { throw new Error('EACCES'); },
   });
@@ -353,8 +368,32 @@ test('run：默认用 pm2 托管 worker（--no-autorestart，父进程是 daemon
   assert.deepEqual(start.args.slice(2, 6), ['--name', 'plite-deploy-9826', '--no-autorestart', '--']);
   assert.deepEqual(start.args.slice(6), [dataDir, jobId, srcDir], 'dataDir / jobId / srcDir 必须作为 argv 传给 worker');
   assert.equal(start.shell, true, 'Windows 下 .cmd 需要 shell');
+  assert.match(start.bin, /pm2(.cmd)?$/i, 'pm2 路径必须指向 .bin 下的可执行文件');
 
   assert.equal(jobAtLaunch?.targetSha, target, 'job.json 必须在拉起 worker 之前就带 targetSha');
+  const job = JSON.parse(readFileSync(join(dataDir, 'deploy', 'job.json'), 'utf8'));
+  assert.equal(job.launcher, 'pm2');
+});
+
+test('run：本体 node_modules 残缺（无 .bin/pm2）时，回退用 clone 的 pm2 托管（2026-12-08 误报「已中断」根因）', async () => {
+  const { srcDir, dataDir } = layout();
+  stubWorker(srcDir);
+  const cloneDir = cloneDirOf(srcDir);
+  initClone(cloneDir);
+  stubPm2Bin(cloneDir); // 本体没有 pm2，clone 有（deploy 刚 npm ci 过的常态）
+
+  let usedPm2 = false;
+  const mw = createServerPart({
+    dataDir, getSession: () => ({ user: 'root' }), enabled: true,
+    spawnSync: (_bin, args) => {
+      if (args[0] === 'start') usedPm2 = true;
+      return { status: 0, stdout: '', stderr: '' };
+    },
+    spawn: () => { throw new Error('clone 有 pm2 时绝不能退回 detached'); },
+  });
+  const res = await call(mw, '/api/deploy/run', { method: 'POST', body: '{}' });
+  assert.equal(res.state.status, 202);
+  assert.equal(usedPm2, true, '必须用 clone 的 pm2 托管 worker');
   const job = JSON.parse(readFileSync(join(dataDir, 'deploy', 'job.json'), 'utf8'));
   assert.equal(job.launcher, 'pm2');
 });
@@ -390,7 +429,7 @@ test('status：刚投递、pid 还没写回来的空窗期不算「已中断」�
   const write = (startedAt) => writeFileSync(join(stateDir, 'job.json'), JSON.stringify({
     id: 'warm0001', status: 'queued', phase: '排队', pid: null, startedAt,
   }), 'utf8');
-  const mw = createServerPart({ dataDir, getSession: () => ({ user: 'root' }), enabled: true });
+  const mw = createServerPart({ spawnSync: hideGlobalPm2(), dataDir, getSession: () => ({ user: 'root' }), enabled: true });
 
   write(new Date().toISOString());
   assert.equal((await call(mw, '/api/deploy/status')).json().job.status, 'queued', '1s 内的空窗期不能误判');
@@ -410,7 +449,7 @@ test('notice：成功且未确认 → 补弹一次；ack 后消失；旧 id 的�
     endedAt: '2026-01-01T00:01:00.000Z', phase: '完成', notified: false,
   }), 'utf8');
 
-  const mw = createServerPart({ dataDir, getSession: () => ({ user: 'root' }), enabled: true });
+  const mw = createServerPart({ spawnSync: hideGlobalPm2(), dataDir, getSession: () => ({ user: 'root' }), enabled: true });
   const s1 = (await call(mw, '/api/deploy/status')).json();
   assert.deepEqual(s1.notice, {
     id: 'job00001', sha: 'b'.repeat(40), endedAt: '2026-01-01T00:01:00.000Z', phase: '完成',
@@ -434,7 +473,7 @@ test('notice：失败不推成功通知（失败时页面还在，直接看 job 
   writeFileSync(join(dataDir, 'deploy', 'last-run.json'), JSON.stringify({
     id: 'job00002', ok: false, sha: null, error: 'deploy-9826 退出码 1', notified: false,
   }), 'utf8');
-  const mw = createServerPart({ dataDir, getSession: () => ({ user: 'root' }), enabled: true });
+  const mw = createServerPart({ spawnSync: hideGlobalPm2(), dataDir, getSession: () => ({ user: 'root' }), enabled: true });
   const s = (await call(mw, '/api/deploy/status')).json();
   assert.equal(s.notice, null);
   assert.equal(s.lastRun.ok, false);
@@ -479,7 +518,7 @@ test('portable：PLITE_UPDATER=1 且无 .git 时 status 200 + mode=portable + Gi
     throw new Error('unexpected fetch ' + u);
   };
   try {
-    const mw = createServerPart({ dataDir, getSession: () => ({ user: 'root' }) });
+    const mw = createServerPart({ spawnSync: hideGlobalPm2(), dataDir, getSession: () => ({ user: 'root' }) });
     const s = (await call(mw, '/api/deploy/status')).json();
     assert.equal(s.enabled, true);
     assert.equal(s.mode, 'portable');
@@ -501,7 +540,7 @@ test('portable：无 .git 且 GitHub 不可用时 target 为 null、behind 为 n
   const oldFetch = globalThis.fetch;
   globalThis.fetch = async () => { throw new Error('network down'); };
   try {
-    const mw = createServerPart({ dataDir, getSession: () => ({ user: 'root' }) });
+    const mw = createServerPart({ spawnSync: hideGlobalPm2(), dataDir, getSession: () => ({ user: 'root' }) });
     const s = (await call(mw, '/api/deploy/status')).json();
     assert.equal(s.target.sha, null);
     assert.equal(s.behind, null);
@@ -559,7 +598,7 @@ test('portable：restart 端点触发退出码 75（start.cmd 循环重拉）', 
   let exitCode = null;
   process.exit = (code) => { exitCode = code; };
   try {
-    const mw = createServerPart({ dataDir, getSession: () => ({ user: 'root' }) });
+    const mw = createServerPart({ spawnSync: hideGlobalPm2(), dataDir, getSession: () => ({ user: 'root' }) });
     const res = await call(mw, '/api/deploy/restart', { method: 'POST' });
     assert.equal(res.state.status, 200);
     assert.equal(res.json().restarting, true);
