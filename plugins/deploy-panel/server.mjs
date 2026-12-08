@@ -242,12 +242,35 @@ export function createServerPart(options = {}) {
 
   // ── 拉起 worker：pm2 托管优先，detached 仅作无 pm2 时的降级 ─────────────
   const PM2_NAME = 'plite-deploy-9826';
-  const pm2Bin = resolve(srcDir, 'node_modules', '.bin', process.platform === 'win32' ? 'pm2.cmd' : 'pm2');
   const spawnSyncFn = options.spawnSync ?? spawnSync;
 
+  /**
+   * 找一个可用的 pm2：本仓库 → 9826 clone → 全局 PATH。
+   * 本体 node_modules 可能被并发的 npm 操作弄残（2026-12-08：.bin 整目录消失，
+   * existsSync 判「无 pm2」→ 走 detached → worker 被 pm2 restart 连带杀掉，
+   * 面板误报「已中断」）。clone 是最近一次 deploy 刚 npm ci 过的，通常完好。
+   * 返回 null = 真没有 pm2，才降级 detached。
+   */
+  function findPm2Bin() {
+    const candidates = [
+      resolve(srcDir, 'node_modules', '.bin', process.platform === 'win32' ? 'pm2.cmd' : 'pm2'),
+      resolve(cloneDir, 'node_modules', '.bin', process.platform === 'win32' ? 'pm2.cmd' : 'pm2'),
+    ];
+    for (const p of candidates) {
+      if (existsSync(p)) return p;
+    }
+    // 全局 PATH 兜底（能找到就返回名字，调用方用 shell:true 解析）
+    const probe = spawnSyncFn(process.platform === 'win32' ? 'where' : 'which',
+      [process.platform === 'win32' ? 'pm2.cmd' : 'pm2'],
+      { encoding: 'utf8', timeout: 5000, windowsHide: true });
+    const hit = String(probe.stdout ?? '').split(/\r?\n/).map((s) => s.trim()).find(Boolean);
+    return hit || null;
+  }
+
   function launchWorker({ jobId, logFile, workerPath: wp = workerPath }) {
+    const pm2Bin = findPm2Bin();
     // portable 模式强制走 detached：便携包机器上没有 pm2（也不该引入守护框架）
-    if (!portableUpdater && existsSync(pm2Bin) && options.usePm2 !== false) {
+    if (!portableUpdater && pm2Bin && options.usePm2 !== false) {
       try {
         // 上一个 job 的 app 可能还以 stopped 状态留着：先删掉，避免 --name 冲突
         spawnSyncFn(pm2Bin, ['delete', PM2_NAME], {
