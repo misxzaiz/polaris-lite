@@ -455,6 +455,65 @@ export function createServerPart(options = {}) {
     });
   }
   // ------------------------------------------------------------------
+  // chat_rename 工具（AI 可用）：改会话标题（直接落档，不经 HTTP）
+  // ------------------------------------------------------------------
+  // 动机（2026-12-08）：AI 已能经 chat_history search 找到会话，但没有改名
+  // 手段，用户只能手动进侧栏改。改名走 meta 同款语义：title trim + 80 字
+  // 截断；version+1；notifyIndex 扇出让前端 30s 轮询内刷出新标题。
+  // 注意：自动命名（首条消息生成标题）只在 title==='新会话' 时生效，
+  // AI/用户改过的名不会被覆盖——本工具与该逻辑天然兼容。
+  if (options.registry?.registerTool) {
+    options.registry.registerTool({
+      name: 'chat_rename',
+      // 低风险元数据写（与 set_model 同级），无审批成本
+      noApproval: true,
+      descriptor: {
+        type: 'function',
+        function: {
+          name: 'chat_rename',
+          description:
+            '修改一个已存在会话的标题（1-80 字）。sessionId 必填；title 必填（自动 trim，超 80 字截断）。' +
+            '改动会落档并扇出索引，前端侧栏 30s 轮询内可见；会话不存在或已删除返回错误。' +
+            '典型链路：chat_history search/list 拿 sessionId → chat_rename 改名。',
+          parameters: {
+            type: 'object',
+            properties: {
+              sessionId: { type: 'string', description: '会话 id（必填）' },
+              title: { type: 'string', description: '新标题（必填，1-80 字）' },
+            },
+            required: ['sessionId', 'title'],
+          },
+        },
+      },
+      invoke: async ({ args }) => {
+        if (hardOff) return { ok: false, stdout: '', stderr: 'chat-store 已被 PLITE_CHAT_STORE=0 禁用' };
+        try {
+          const sid = String(args?.sessionId ?? '').trim();
+          if (!ID_RE.test(sid)) return { ok: false, stdout: '', stderr: 'sessionId invalid' };
+          const title = String(args?.title ?? '').trim().slice(0, 80);
+          if (!title) return { ok: false, stdout: '', stderr: 'title 需 1-80 字（trim 后非空）' };
+          const applied = await lock(sid, () => {
+            const rec = readRecord(sid);
+            if (!rec || rec.deletedAt) return { error: 'session not found' };
+            rec.session = rec.session ?? { id: sid, messages: [], createdAt: Date.now() };
+            const before = rec.session.title;
+            rec.session.title = title;
+            if (before === title) return { version: Number(rec.version) || 0, unchanged: true };
+            const version = (Number(rec.version) || 0) + 1;
+            writeRecord(sid, { version, updatedAt: Date.now(), session: rec.session });
+            notifyIndex(sid);
+            audit({ op: 'rename', sessionId: sid, from: before ?? null, to: title, version });
+            return { version, title };
+          });
+          if (applied.error) return { ok: false, stdout: '', stderr: applied.error };
+          return { ok: true, stdout: JSON.stringify({ ok: true, sessionId: sid, ...applied }), stderr: '' };
+        } catch (e) {
+          return { ok: false, stdout: '', stderr: String(e?.message ?? e) };
+        }
+      },
+    });
+  }
+  // ------------------------------------------------------------------
   // chat_start 工具（AI 可用）：AI 在对话内发起一个全新独立会话
   // ------------------------------------------------------------------
   // P2（docs/chat-history-tool-plan.md）：内部即 POST /api/agent/start，
