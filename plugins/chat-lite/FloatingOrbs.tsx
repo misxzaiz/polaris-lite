@@ -45,7 +45,6 @@ const SAME_SIDE_GAP = 50;           // 同侧最小垂直间距
 const SPREAD = 25;                  // 同侧冲突上下错开量
 const TOP_SAFE = 66;                // 顶部让位（导航栏）
 const PAGE_DEFAULT = 10;            // 默认每页条数
-const PULL_TRIGGER = 40;            // 下拉翻页触发距离
 const PRESS_MS = 500;               // 长按判定
 const POS_KEY = 'chat-lite.fab.pos.v1';   // { dir:{x,y}, act:{x,y} }
 // 面板宽度唯一事实源（JS 几何与 CSS 必须同值，否则面板会压到球）
@@ -335,7 +334,7 @@ function SessionActionSheet(props: {
 
 /* ── 对话目录面板 ─────────────────────────────────────────────── */
 
-function DirectoryPanel(props: { onClose: () => void; onLeft: boolean; anchor: Pt }) {
+function DirectoryPanel(props: { onClose: () => void; onLeft: boolean; anchor: Pt; open: boolean }) {
   const sessions = useSessionStore((s) => s.sessions);
   const activeId = useSessionStore((s) => s.activeId);
   const runningLoops = useSessionStore((s) => s.runningLoops);
@@ -359,6 +358,8 @@ function DirectoryPanel(props: { onClose: () => void; onLeft: boolean; anchor: P
   const pressPt = useRef<{ x: number; y: number } | null>(null);
 
   useEffect(() => { setPage(1); }, [q, size]);
+  // 面板关闭时重置页码，避免下次打开仍停在大页码（单页显示不全）
+  useEffect(() => { if (!props.open) setPage(1); }, [props.open]);
 
   const all = useMemo(() => visibleSessions(sessions, q), [sessions, q]);
   const pinned = useMemo(() => all.filter((s) => s.pinned), [all]);
@@ -371,24 +372,21 @@ function DirectoryPanel(props: { onClose: () => void; onLeft: boolean; anchor: P
     return s ? (s.title !== '新会话' ? s.title : (s.messages?.[0]?.content?.slice(0, 18) ?? '新会话')) : id;
   };
 
-  // 顶部下拉自动翻页（触摸）
-  const onTouchStart = (e: React.TouchEvent) => {
-    const el = listRef.current;
-    if (!el || el.scrollTop > 0 || q.trim() || !hasMore) return;
-    el.dataset.pullY = String(e.touches[0].clientY);
-  };
-  const onTouchMove = (e: React.TouchEvent) => {
-    const el = listRef.current;
-    if (!el || el.dataset.pullY === undefined) return;
-    const dy = e.touches[0].clientY - Number(el.dataset.pullY);
-    if (dy > 0 && el.scrollTop <= 0) el.dataset.pulling = dy > PULL_TRIGGER ? '1' : '';
-  };
-  const onTouchEnd = () => {
-    const el = listRef.current;
+  // 触底自动翻页（2026-12-09 方案A：IntersectionObserver 哨兵，替代原顶部下拉手势——
+  // 原方案 overscroll-behavior:contain 下下拉距离难达阈值，且语义与分页方向相反）
+  const sentinelRef = useRef<HTMLDivElement | null>(null);
+  useEffect(() => {
+    const el = sentinelRef.current;
     if (!el) return;
-    if (el.dataset.pulling === '1') { setPage((p) => p + 1); }
-    delete el.dataset.pullY; delete el.dataset.pulling;
-  };
+    const io = new IntersectionObserver((entries) => {
+      // 搜索态/无更多时不翻页；rootMargin 提前 60px 预加载，滚动接近底部即触发
+      if (entries[0]?.isIntersecting && hasMoreRef.current) setPage((p) => p + 1);
+    }, { root: el.closest('.forb-list'), rootMargin: '60px' });
+    io.observe(el);
+    return () => io.disconnect();
+  }, []);
+  const hasMoreRef = useRef(hasMore);
+  hasMoreRef.current = hasMore;
 
   const row = (s: (typeof all)[number]) => {
     const running = Boolean(runningLoops[s.id]);
@@ -436,7 +434,7 @@ function DirectoryPanel(props: { onClose: () => void; onLeft: boolean; anchor: P
             {[10, 20, 50].map((n) => <option key={n} value={n}>{n}条/页</option>)}
           </select>
         </div>
-        <div className="forb-list" ref={listRef} onTouchStart={onTouchStart} onTouchMove={onTouchMove} onTouchEnd={onTouchEnd}>
+        <div className="forb-list" ref={listRef}>
           {pinned.length > 0 && <div className="forb-sec">置顶</div>}
           {pinned.map(row)}
           {pinned.length > 0 && <div className="forb-sec">全部会话</div>}
@@ -447,6 +445,8 @@ function DirectoryPanel(props: { onClose: () => void; onLeft: boolean; anchor: P
               加载下一页（{size} 条）▾
             </button>
           )}
+          {/* 触底哨兵：进入视口自动翻页（rootMargin 60px 预加载） */}
+          {hasMore && <div className="forb-sentinel" ref={sentinelRef} aria-hidden="true" />}
         </div>
       </div>
       {menuFor && (
@@ -800,7 +800,7 @@ export function FloatingOrbs() {
         <div className="forb-scrim" onClick={() => { setOpenDir(false); setOpenAct(false); }} aria-hidden="true" />
       )}
       <Orb kind="dir" open={openDir} panelDrawerOpen={panelDrawerOpen} onToggle={toggleDir}>
-        {(_ballY, onLeft, anchor) => <DirectoryPanel onClose={() => setOpenDir(false)} onLeft={onLeft} anchor={anchor} />}
+        {(_ballY, onLeft, anchor) => <DirectoryPanel open={openDir} onClose={() => setOpenDir(false)} onLeft={onLeft} anchor={anchor} />}
       </Orb>
       <Orb kind="act" open={openAct} panelDrawerOpen={panelDrawerOpen} onToggle={toggleAct}>
         {(_ballY, onLeft, anchor) => (
