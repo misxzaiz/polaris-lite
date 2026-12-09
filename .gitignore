@@ -83,3 +83,4 @@ nul
 /versions/*.apk
 .polaris-lite-settle-test/
 run4.tmp.json
+/.ego-tasks/
