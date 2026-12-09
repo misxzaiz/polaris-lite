@@ -61,10 +61,26 @@ test('agent-runner：重复调用护栏豁免 repeatable 工具（sleep 轮询�
   // 工具（sleep）必须从「全重复」判定中排除。
   assert.match(loopSrc, /repeatableTool = \(name\) => registry\?\.getTool\?\.\(name\)\?\.repeatable === true/,
     '护栏必须查适配器 repeatable 标记（工具插件声明，runner 零工具知识）');
-  assert.match(loopSrc, /every\(\(c\) => !repeatableTool\(c\.name\) && dispatchedCalls\.has\(callKey\(c\)\)\)/,
-    '全重复判定必须排除 repeatable 工具');
+  assert.match(loopSrc, /dispatchedCalls\.set\(callKey\(c\), Date\.now\(\)\)/,
+    '已派发记录必须落时间戳（Map key→lastCallAt），时间窗判定依赖它');
+  assert.match(loopSrc, /repeatWindowMs/, '护栏必须读取 repeatWindowMs 配置（时间窗化）');
+  assert.match(loopSrc, /repeatWindowMs <= 0/, 'repeatWindowMs=0 必须回落旧行为（逐字重复即拦）');
+  assert.match(loopSrc, /nowMs - last\) < repeatWindowMs/,
+    '距上次派发 < repeatWindowMs 才判重复（≥ 时间窗放行，合法监测不被误拦）');
   assert.match(read('plugins/chat-store/server.mjs'), /name: 'sleep',[\s\S]{0,200}repeatable: true/,
     'sleep 适配器必须声明 repeatable: true');
+});
+
+test('agent-runner：重复调用护栏时间窗默认 5 秒 + 可关闭 + AI 可配置', () => {
+  // 2026-12-09 /goal：默认 5s、支持 AI 配置（guardrail_set）、支持关闭（0=关闭时间窗）。
+  assert.match(loopSrc, /repeatWindowMs: 5000/, 'GUARDRAIL_DEFAULTS 必须默认 5000ms（5 秒）');
+  assert.match(loopSrc, /repeatWindowMs \?\? GUARDRAIL_DEFAULTS\.repeatWindowMs/, '读取必须缺省回落默认 5 秒');
+  assert.match(loopSrc, /clampInt\(r\.repeatWindowMs[\s\S]{0,120}0, 300000/, '归一化必须夹紧 0..300000（0=关闭，上限 300s）');
+  assert.match(loopSrc, /name: 'guardrail_set'/, '必须注册 AI 工具 guardrail_set');
+  assert.match(loopSrc, /repeatWindowSeconds/, 'guardrail_set 参数必须用秒（repeatWindowSeconds）');
+  assert.match(loopSrc, /args\.repeatWindowSeconds !== undefined \? Math\.round\(Number\(args\.repeatWindowSeconds\) \* 1000\)/,
+    'guardrail_set 必须把秒×1000 落 ms 写库');
+  assert.match(loopSrc, /repeatWindowMs: body\.repeatWindowMs/, 'POST /api/agent/guardrail 必须透传 repeatWindowMs');
 });
 
 test('agent-runner：resume 端点（无 prompt 直续 shadow + 并发单飞）', () => {

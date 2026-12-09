@@ -207,7 +207,9 @@ interface GuardrailCfg {
   enabled: boolean;
   maxTurns: number;
   maxToolCalls: number;
-  defaults: { maxTurns: number; maxToolCalls: number };
+  /** 重复调用护栏时间窗（毫秒）。0=关闭（逐字重复即拦）；>0=距上次派发超该时长放行。 */
+  repeatWindowMs: number;
+  defaults: { maxTurns: number; maxToolCalls: number; repeatWindowMs: number };
 }
 
 /** 循环护栏分区（右栏「设置」面板复用同一实现，导出防漂移） */
@@ -228,9 +230,11 @@ export function GuardrailRows(): JSX.Element | null {
           enabled: !!j.enabled,
           maxTurns: Number(j.maxTurns) || 40,
           maxToolCalls: Number(j.maxToolCalls) || 80,
+          repeatWindowMs: Number.isFinite(Number(j.repeatWindowMs)) ? Number(j.repeatWindowMs) : 5000,
           defaults: {
             maxTurns: Number(j.defaults?.maxTurns) || 40,
             maxToolCalls: Number(j.defaults?.maxToolCalls) || 80,
+            repeatWindowMs: Number.isFinite(Number(j.defaults?.repeatWindowMs)) ? Number(j.defaults?.repeatWindowMs) : 5000,
           },
         });
       }
@@ -240,7 +244,7 @@ export function GuardrailRows(): JSX.Element | null {
   useEffect(() => { void load(); }, [load]);
 
   /** 全量保存（服务端归一化夹紧后回读，以响应为准回填本地态） */
-  const save = useCallback(async (next: { enabled: boolean; maxTurns: number; maxToolCalls: number }): Promise<void> => {
+  const save = useCallback(async (next: { enabled: boolean; maxTurns: number; maxToolCalls: number; repeatWindowMs: number }): Promise<void> => {
     setBusy(true);
     try {
       const r = await fetch(`${SRV.agent}/guardrail`, {
@@ -255,6 +259,7 @@ export function GuardrailRows(): JSX.Element | null {
           enabled: !!j.enabled,
           maxTurns: Number(j.maxTurns) || c.maxTurns,
           maxToolCalls: Number(j.maxToolCalls) || c.maxToolCalls,
+          repeatWindowMs: Number.isFinite(Number(j.repeatWindowMs)) ? Number(j.repeatWindowMs) : c.repeatWindowMs,
           defaults: c.defaults,
         }));
       }
@@ -263,27 +268,30 @@ export function GuardrailRows(): JSX.Element | null {
   }, []);
 
   /** 数字输入：本地即时回显（夹紧上限，下限留给失焦兜底），500ms 防抖落盘——连续点步进器只发一次请求 */
-  const editNum = (key: 'maxTurns' | 'maxToolCalls', raw: string, hi: number): void => {
+  const editNum = (key: 'maxTurns' | 'maxToolCalls' | 'repeatWindowMs', raw: string, hi: number): void => {
     if (!cfg) return;
     const n = Math.round(Number(raw));
-    if (!Number.isFinite(n) || n < 1) return;
-    setCfg({ ...cfg, [key]: Math.min(hi, n) });
+    if (!Number.isFinite(n) || n < 0) return;
+    const v = Math.min(hi, n);
+    setCfg({ ...cfg, [key]: key === 'repeatWindowMs' ? v * 1000 : v });
     if (saveTimer.current) clearTimeout(saveTimer.current);
-    saveTimer.current = setTimeout(() => { void save({ ...cfg, [key]: Math.min(hi, n) }); }, 500);
+    saveTimer.current = setTimeout(() => { void save({ ...cfg, [key]: key === 'repeatWindowMs' ? v * 1000 : v }); }, 500);
   };
 
   /** 失焦兜底：夹紧回合法区间并立即落盘（取消挂起的防抖，避免旧值覆盖新值） */
-  const commitNum = (key: 'maxTurns' | 'maxToolCalls', lo: number, hi: number): void => {
+  const commitNum = (key: 'maxTurns' | 'maxToolCalls' | 'repeatWindowMs', lo: number, hi: number): void => {
     if (!cfg) return;
-    const n = Math.max(lo, Math.min(hi, Math.round(cfg[key]) || lo));
-    setCfg({ ...cfg, [key]: n });
+    const cur = key === 'repeatWindowMs' ? Math.round(cfg[key] / 1000) : Math.round(cfg[key]);
+    const n = Math.max(lo, Math.min(hi, cur || lo));
+    const v = key === 'repeatWindowMs' ? n * 1000 : n;
+    setCfg({ ...cfg, [key]: v });
     if (saveTimer.current) { clearTimeout(saveTimer.current); saveTimer.current = null; }
-    void save({ ...cfg, [key]: n });
+    void save({ ...cfg, [key]: v });
   };
 
   if (!cfg) return null;
 
-  const custom = cfg.maxTurns !== cfg.defaults.maxTurns || cfg.maxToolCalls !== cfg.defaults.maxToolCalls;
+  const custom = cfg.maxTurns !== cfg.defaults.maxTurns || cfg.maxToolCalls !== cfg.defaults.maxToolCalls || cfg.repeatWindowMs !== cfg.defaults.repeatWindowMs;
 
   return (
     <>
@@ -332,12 +340,28 @@ export function GuardrailRows(): JSX.Element | null {
         {custom && (
           <button
             className="chat-model-reset"
-            onClick={() => void save({ ...cfg, maxTurns: cfg.defaults.maxTurns, maxToolCalls: cfg.defaults.maxToolCalls })}
-            title={`恢复默认（${cfg.defaults.maxTurns} 轮 / ${cfg.defaults.maxToolCalls} 次）`}
+            onClick={() => void save({ ...cfg, maxTurns: cfg.defaults.maxTurns, maxToolCalls: cfg.defaults.maxToolCalls, repeatWindowMs: cfg.defaults.repeatWindowMs })}
+            title={`恢复默认（${cfg.defaults.maxTurns} 轮 / ${cfg.defaults.maxToolCalls} 次 / 重复时间窗 ${Math.round(cfg.defaults.repeatWindowMs / 1000)}秒）`}
           >
             恢复默认
           </button>
         )}
+      </div>
+      <div className="chat-assistant-row">
+        <span className="chat-assistant-key">重复时间窗</span>
+        <input
+          className="chat-guard-num"
+          type="number"
+          inputMode="numeric"
+          min={0}
+          max={300}
+          value={Math.round(cfg.repeatWindowMs / 1000)}
+          disabled={busy || !cfg.enabled}
+          onChange={(e) => editNum('repeatWindowMs', e.target.value, 300)}
+          onBlur={() => commitNum('repeatWindowMs', 0, 300)}
+          title="同参工具调用距上次派发超过该秒数才放行执行（0=关闭时间窗，逐字重复即拦）。适合 sleep→read 等间隔监测"
+        />
+        <span className="chat-row-aux" title="距上次派发超过该秒数的同参复用视为合法监测，不再判重复跳过">监测豁免（秒）</span>
       </div>
     </>
   );

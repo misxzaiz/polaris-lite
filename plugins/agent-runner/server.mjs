@@ -93,7 +93,7 @@ const APPROVAL_TIMEOUT_MS = Number(process.env.PLITE_APPROVAL_TIMEOUT_MS ?? 600_
  * 会话设置面板可改（GET/POST /api/agent/guardrail）；run 发起时快照到 run.guardrail，
  * 进行中的 run 不受中途改配置影响。关闭开关 = 不设上限（跑到模型收敛或用户中断）。
  */
-const GUARDRAIL_DEFAULTS = { enabled: true, maxTurns: 40, maxToolCalls: 80 };
+const GUARDRAIL_DEFAULTS = { enabled: true, maxTurns: 40, maxToolCalls: 80, repeatWindowMs: 5000 };
 
 /** 循环护栏配置归一化：非法/缺省字段回落默认，数值取整并夹紧（1..上限）防手滑写 0/负数卡死循环。 */
 function normalizeGuardrail(raw) {
@@ -102,10 +102,15 @@ function normalizeGuardrail(raw) {
     const n = Math.round(Number(v));
     return Number.isFinite(n) && n >= lo ? Math.min(hi, n) : dflt;
   };
+  // repeatWindowMs：重复调用护栏的时间窗（毫秒）。0 = 关闭时间窗（回落旧行为：
+  // 逐字重复即判重复，无时间豁免）；>0 = 距上次派发超过该时长才放行执行（合法监测
+  // 如 sleep→read 轮询不再被误拦）。上限 300s 防 AI 误设超大值。
+  const repeatWindowMs = clampInt(r.repeatWindowMs ?? GUARDRAIL_DEFAULTS.repeatWindowMs, 0, 300000, GUARDRAIL_DEFAULTS.repeatWindowMs);
   return {
     enabled: r.enabled !== false,
     maxTurns: clampInt(r.maxTurns ?? GUARDRAIL_DEFAULTS.maxTurns, 1, 1000, GUARDRAIL_DEFAULTS.maxTurns),
     maxToolCalls: clampInt(r.maxToolCalls ?? GUARDRAIL_DEFAULTS.maxToolCalls, 1, 10000, GUARDRAIL_DEFAULTS.maxToolCalls),
+    repeatWindowMs,
   };
 }
 /** 截断结果喂回模型的上下限（对齐 FEEDBACK_CAP） */
@@ -526,6 +531,57 @@ function syncUserMessage(run, prompt, createdAt, userId, attachments) {
         },
       });
     }
+    // guardrail_set：AI 可读写的循环护栏配置（2026-12-09）。
+    // 默认 5 秒时间窗、支持关闭（repeatWindowSeconds=0）、AI 可配置（如任务需
+    // 长间隔监测时临时调大，或显式关闭避免误拦）。复用 readGuardrail/writeKvSync
+    // （同 auto_title_config 模式，runner 自带 kv 句柄）。参数用秒（×1000 落 ms）。
+    if (registry.registerTool && !registry.getTool?.('guardrail_set')) {
+      registry.registerTool({
+        name: 'guardrail_set',
+        noApproval: true,
+        descriptor: {
+          type: 'function',
+          function: {
+            name: 'guardrail_set',
+            description:
+              '查看或设置「循环护栏」配置（防失控空转 + 重复调用时间窗）。不传任何参数=查看当前配置；' +
+              '传 enabled=false 关闭护栏（不设轮数/次数上限，慎用）；' +
+              'repeatWindowSeconds=重复调用护栏的时间窗（秒，默认 5；0=关闭时间窗=逐字重复即拦；' +
+              '调大适合 sleep→read 等长间隔监测，避免同参复用被误判收敛）。' +
+              'maxTurns/maxToolCalls=单次任务轮数/工具调用上限。配置持久化，新 run 生效。',
+            parameters: {
+              type: 'object',
+              properties: {
+                enabled: { type: 'boolean', description: '是否开启循环护栏（false=不设轮数/次数上限）' },
+                repeatWindowSeconds: { type: 'number', description: '重复调用时间窗（秒，默认 5；0=关闭时间窗）' },
+                maxTurns: { type: 'number', description: '单次任务最多连续对话轮数' },
+                maxToolCalls: { type: 'number', description: '单次任务最多工具调用总次数' },
+              },
+            },
+          },
+        },
+        invoke: async ({ args }) => {
+          const cur = readGuardrail();
+          const hasSet = args && (args.enabled !== undefined || args.repeatWindowSeconds !== undefined || args.maxTurns !== undefined || args.maxToolCalls !== undefined);
+          if (hasSet) {
+            const next = normalizeGuardrail({
+              enabled: args.enabled !== undefined ? args.enabled === true : cur.enabled,
+              repeatWindowMs: args.repeatWindowSeconds !== undefined ? Math.round(Number(args.repeatWindowSeconds) * 1000) : cur.repeatWindowMs,
+              maxTurns: args.maxTurns !== undefined ? args.maxTurns : cur.maxTurns,
+              maxToolCalls: args.maxToolCalls !== undefined ? args.maxToolCalls : cur.maxToolCalls,
+            });
+            writeKvSync('agent-runner', 'guardrail', next);
+            const saved = normalizeGuardrail(readKvSync('agent-runner', 'guardrail'));
+            const ms = Number(saved.repeatWindowMs ?? GUARDRAIL_DEFAULTS.repeatWindowMs);
+            const win = ms <= 0 ? '关闭（逐字重复即拦）' : `${(ms / 1000).toFixed(ms % 1000 === 0 ? 0 : 1)}秒`;
+            return { ok: true, stdout: `护栏配置已保存：${saved.enabled ? `开启（${saved.maxTurns}轮/${saved.maxToolCalls}次，重复时间窗 ${win}）` : '关闭（不限）'}`, stderr: '', config: { ...saved, repeatWindowSeconds: Math.round(ms / 1000) } };
+          }
+          const ms = Number(cur.repeatWindowMs ?? GUARDRAIL_DEFAULTS.repeatWindowMs);
+          const win = ms <= 0 ? '关闭（逐字重复即拦）' : `${(ms / 1000).toFixed(ms % 1000 === 0 ? 0 : 1)}秒`;
+          return { ok: true, stdout: `护栏当前配置：${cur.enabled ? `开启（${cur.maxTurns}轮/${cur.maxToolCalls}次，重复时间窗 ${win}）` : '关闭（不限）'}`, stderr: '', config: { ...cur, repeatWindowSeconds: Math.round(ms / 1000) } };
+        },
+      });
+    }
   }
 
   function engineTurn(run, args) {
@@ -815,8 +871,10 @@ function syncUserMessage(run, prompt, createdAt, userId, attachments) {
       // 流出的 callId，runner 自己的回放段据此去重，保证每个调用只发一次卡/结果。
       const streamedCards = new Set();
       const streamedResults = new Set();
-      // 本 run 已派发（真实执行）过的调用签名（name+arguments）——重复调用护栏的去重源
-      const dispatchedCalls = new Set();
+      // 本 run 已派发（真实执行）过的调用签名（name+arguments）——重复调用护栏的去重源。
+      // 2026-12-09 时间窗化：Set 改 Map（key→lastCallAt 时间戳），支持「sleep→read 轮询」
+      // 等间隔监测的合法复用（距上次派发 ≥ repeatWindowMs 放行执行，防空转语义不变）。
+      const dispatchedCalls = new Map();
       const onToolCall = (c) => {
         if (!c?.id) return;
         streamedCards.add(c.id);
@@ -1074,13 +1132,28 @@ function syncUserMessage(run, prompt, createdAt, userId, attachments) {
         //      「先说一句进度再继续」的合法 text+tool 模式不受影响）；
         //   2) 正文非空（把正文视为收敛信号；正文为空时不视为收敛，但也不再
         //      原样执行重复调用——以工具结果形式回一条 nudge，逼下一轮产出正文）。
+        // 2026-12-09 时间窗化：重复判定加 repeatWindowMs 豁免——距上次派发 ≥ 该时长
+        // 的「同参复用」视为合法（sleep→read 轮询等间隔监测），不再判重复跳过。
         const callKey = (c) => `${c.name}::${String(c.arguments ?? '')}`;
         // repeatable 工具豁免（2026-11-28）：sleep 等轮询原语的同参重复调用是设计内
         // 用法（chat_start/continue 异步结果的 sleep→read 轮询），护栏不把它当
         // 「已收敛」信号——实测曾把第 2 次 sleep(seconds:20) 判成重复而提前收敛。
         const repeatableTool = (name) => registry?.getTool?.(name)?.repeatable === true;
+        const grRepeat = run.guardrail ?? GUARDRAIL_DEFAULTS;
+        const repeatWindowMs = Number(grRepeat.repeatWindowMs ?? GUARDRAIL_DEFAULTS.repeatWindowMs);
+        const nowMs = Date.now();
+        // 判重复：签名已派发过，且时间窗未到（repeatWindowMs=0 时任何重复都判重复，
+        // 回落旧行为；>0 时距上次派发 < repeatWindowMs 才算重复，超窗放行）。
+        const isRepeat = (c) => {
+          if (repeatableTool(c.name)) return false;
+          const k = callKey(c);
+          const last = dispatchedCalls.get(k);
+          if (last === undefined) return false;
+          if (repeatWindowMs <= 0) return true;
+          return (nowMs - last) < repeatWindowMs;
+        };
         const allRepeat = result.toolCalls.length > 0
-          && result.toolCalls.every((c) => !repeatableTool(c.name) && dispatchedCalls.has(callKey(c)));
+          && result.toolCalls.every((c) => isRepeat(c));
         if (allRepeat) {
           const hasText = result.text.trim().length > 0;
           for (const call of result.toolCalls) {
@@ -1104,7 +1177,7 @@ function syncUserMessage(run, prompt, createdAt, userId, attachments) {
           }
           continue; // 空正文 + 全重复：不发正文（无 delta），直接下一轮（nudge 在 shadow 里）
         }
-        for (const c of result.toolCalls) dispatchedCalls.add(callKey(c));
+        for (const c of result.toolCalls) dispatchedCalls.set(callKey(c), Date.now());
 
         // assistant.tool_calls 入 shadow（协议成对）
         run.shadow.push({
@@ -2040,7 +2113,7 @@ ${goal.text.trim().slice(0, 400)}
       if (!kvService()) return send(res, 503, { error: 'kv-store 未注册，护栏配置不可用', code: 'KV_UNAVAILABLE' });
       let body;
       try { body = JSON.parse((await readBody(req)) || '{}'); } catch { return send(res, 400, { error: 'bad json', code: 'BAD_REQUEST' }); }
-      const next = normalizeGuardrail({ enabled: body.enabled, maxTurns: body.maxTurns, maxToolCalls: body.maxToolCalls });
+      const next = normalizeGuardrail({ enabled: body.enabled, maxTurns: body.maxTurns, maxToolCalls: body.maxToolCalls, repeatWindowMs: body.repeatWindowMs });
       writeKvSync('agent-runner', 'guardrail', next);
       // 回读确认（写失败/坏值不静默）：返回实际持久化的值
       const saved = readGuardrail();
