@@ -50,7 +50,7 @@ const PRESS_MS = 500;               // 长按判定
 const POS_KEY = 'chat-lite.fab.pos.v1';   // { dir:{x,y}, act:{x,y} }
 // 面板宽度唯一事实源（JS 几何与 CSS 必须同值，否则面板会压到球）
 const DIR_W = (vw: number) => Math.min(vw * 0.78, 340);  // 目录面板：手机端约 3/4 屏宽
-const ACT_W = 240;                                        // 功能面板
+const ACT_W = 250;                                        // 功能面板（v6 +10px 给右侧字母导航让位）
 const PAGE_KEY = 'chat-lite.fab.pagesize.v1';
 /** 功能菜单：点击数 kv（namespace=chat-lite，key=act-clicks，value={面板id:次数}）。
  * 单 key 存全量：展开时一次读全量，点开时内存 +1 + 异步回写（fire-and-forget）；
@@ -751,6 +751,25 @@ export function FloatingOrbs() {
 
   const sections = useMemo(() => partitionPanels(filtered, (e) => pinnedList.includes(e.id)), [filtered, pinnedList, dataVersion]);
 
+  // 右侧字母导航（2026-12-09 v6）：仅拼音分区（置顶区无字母不进导航）
+  const navLetters = useMemo(() => sections.map((s) => s.letter).filter((l): l is string => !!l), [sections]);
+  const actScrollRef = useRef<HTMLDivElement | null>(null);
+  const [curLetter, setCurLetter] = useState('');
+  const jumpToLetter = useCallback((L: string) => {
+    const el = actScrollRef.current?.querySelector<HTMLElement>(`[data-letter="${L}"]`);
+    el?.scrollIntoView({ block: 'start', behavior: 'smooth' });
+  }, []);
+  const onActScroll = useCallback(() => {
+    const box = actScrollRef.current;
+    if (!box) return;
+    const top = box.getBoundingClientRect().top;
+    let cur = '';
+    box.querySelectorAll<HTMLElement>('[data-letter]').forEach((el) => {
+      if (el.getBoundingClientRect().top - top <= 10) cur = el.dataset.letter || '';
+    });
+    setCurLetter(cur);
+  }, []);
+
   /** 轻点格子：管理模式=切换置顶；普通模式=执行动作并 +1（角标红点→数字） */
   const onCellActivate = useCallback((id: string, _title: string, action: () => void) => {
     if (managing) { toggleActPinned(id); setPinnedList([...getActPinned()]); setDataVersion((v) => v + 1); return; }
@@ -789,10 +808,10 @@ export function FloatingOrbs() {
             <div className="forb-pop-head">
               <b>快捷功能</b>
               <span className="forb-hd-info">{allEntries.length} 项 · 置顶 {pinnedList.length}</span>
-              <input className="forb-act-q" type="search" placeholder="🔍 名称/首字母" value={q}
+              <input className="forb-act-q" type="search" placeholder="名称/首字母" value={q}
                 onChange={(e) => setQ(e.target.value)} aria-label="搜索快捷功能" />
               <button type="button" className={`forb-mgr-btn${managing ? ' done' : ''}`}
-                onClick={() => { setManaging((v) => !v); setQ(''); }}>{managing ? '✓ 完成' : '⚙ 管理'}</button>
+                onClick={() => { setManaging((v) => !v); setQ(''); }}>{managing ? '完成' : '管理'}</button>
             </div>
             {managing && (
               <div className="forb-act-mtool">
@@ -802,14 +821,14 @@ export function FloatingOrbs() {
               </div>
             )}
             {!managing && pinnedList.length >= PIN_WARN_N && (
-              <div className="forb-act-warn">⚠ 已置顶 {pinnedList.length} 个：置顶较多，拼音分区已基本失效</div>
+              <div className="forb-act-warn">已置顶 {pinnedList.length} 个：置顶较多，拼音分区已基本失效</div>
             )}
-            <div className="forb-act-scroll">
+            <div className="forb-act-scroll" ref={actScrollRef} onScroll={onActScroll}>
               {filtered.length === 0 && <div className="forb-empty">无匹配「{q.trim()}」的功能</div>}
               {sections.map((sec) => (
-                <div key={sec.letter || '📌'} className="forb-act-sec">
-                  {sec.letter && <div className="forb-act-letter">{sec.letter}</div>}
-                  {!sec.letter && <div className="forb-act-letter pin">📌 置顶</div>}
+                <div key={sec.letter || 'pinned'} className="forb-act-sec">
+                  {sec.letter && <div className="forb-act-letter" data-letter={sec.letter}>{sec.letter}</div>}
+                  {!sec.letter && <div className="forb-act-letter pin">置顶</div>}
                   <div className="forb-act-grid">
                     {sec.items.map((e) => {
                       const n = clicks[e.id] ?? (e.id.startsWith('act-') ? 1 : 0);
@@ -820,7 +839,7 @@ export function FloatingOrbs() {
                           onPointerDown={(ev) => onCellPointerDown(ev, e.id, e.title)}
                           onPointerUp={clearPress} onPointerLeave={clearPress} onPointerCancel={clearPress}>
                           {(managing || n === 0) && <span className={`forb-act-badge ${n === 0 ? 'zero' : 'num'}`}>{n > 99 ? '99+' : n}</span>}
-                          {pinnedList.includes(e.id) && <span className="forb-act-pinflag">📌</span>}
+                          {pinnedList.includes(e.id) && <span className="forb-act-pinflag" aria-label="已置顶" />}
                           {e.title}
                         </button>
                       );
@@ -829,6 +848,14 @@ export function FloatingOrbs() {
                 </div>
               ))}
             </div>
+            {navLetters.length > 0 && (
+              <div className="forb-act-nav" aria-label="字母导航">
+                {navLetters.map((L) => (
+                  <button key={L} type="button" className={L === curLetter ? 'on' : ''}
+                    onClick={() => jumpToLetter(L)}>{L}</button>
+                ))}
+              </div>
+            )}
           </div>
         )}
       </Orb>
@@ -841,7 +868,7 @@ export function FloatingOrbs() {
           <div className="forb-sheet-title">{menuFor.title}</div>
           <button type="button" className="forb-act-menu-btn amber" onClick={() => {
             toggleActPinned(menuFor.id); setPinnedList([...getActPinned()]); setDataVersion((v) => v + 1); setMenuFor(null);
-          }}>{pinnedList.includes(menuFor.id) ? '☆ 取消置顶' : '📌 置顶'}</button>
+          }}>{pinnedList.includes(menuFor.id) ? '取消置顶' : '设为置顶'}</button>
           <button type="button" className="forb-act-menu-btn" onClick={() => {
             const it = allEntries.find((x) => x.id === menuFor.id);
             setMenuFor(null);

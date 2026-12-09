@@ -66,7 +66,7 @@
 .forb-pop.forb-dir .forb-list { flex: 1; max-height: none; }
 .forb-pop.forb-act { height: min(480px, 66vh); display: flex; flex-direction: column; }
 .forb-pop.forb-act .forb-act-scroll { flex: 1; max-height: none; }
-/* 手机端：目录面板约 3/4 屏宽；功能面板 240px（与 panelGeom 的 panelW 一致，防重叠计算才准）；位置全部由 panelGeom 内联给定 */
+/* 手机端：目录面板约 3/4 屏宽；功能面板 250px（与 panelGeom 的 panelW 一致，防重叠计算才准）；位置全部由 panelGeom 内联给定 */
 @media (max-width: 767px) {
   .forb-pop.pop-right:not(.forb-act) { right: auto; left: auto; width: min(78vw, 340px); }
   .forb-pop.pop-left:not(.forb-act) { left: auto; right: auto; width: min(78vw, 340px); }
@@ -89,7 +89,7 @@
   animation: forb-fade 0.15s ease;
 }
 @keyframes forb-fade { from { opacity: 0; } to { opacity: 1; } }
-.forb-act { width: 240px; }
+.forb-act { width: 250px; }
 @keyframes forb-in { from { opacity: 0; transform: scale(0.96); } to { opacity: 1; transform: scale(1); } }
 .forb-pop-head {
   display: flex; align-items: center; gap: 6px;
@@ -150,16 +150,16 @@
   text-align: center; word-break: break-all;
 }
 .forb-act-cell:active { background: var(--accent-weak, #efe7d6); }
-/* 置顶格：金边 + 左上 📌 角标（星标交互不做在格子上，太大不好按） */
+/* 置顶格：金边 + 左上琥珀竖条角签（v6 去 emoji：不用 📌 字符，纯色块标记） */
 .forb-act-cell.pinned {
   border: 1px solid rgba(212, 164, 74, 0.65);
   background: linear-gradient(180deg, rgba(232, 176, 75, 0.10), var(--bg, #f6f1e7));
 }
 .forb-act-pinflag {
-  position: absolute; top: -1px; left: -1px;
-  font-size: 9px; line-height: 1; padding: 2px 5px;
-  background: var(--accent, #d4a44a); color: #20180a;
-  border-radius: 10px 0 10px 0; font-weight: 700;
+  position: absolute; top: 0; left: 0;
+  width: 3px; height: 100%;
+  background: var(--accent, #d4a44a);
+  border-radius: 10px 0 0 10px;
 }
 /* 右上角角标：0 = 红点（未用过），>0 = 灰底数字（点击数） */
 .forb-act-badge {
@@ -213,6 +213,21 @@
   color: var(--text-sub, #8a857a); padding: 5px 10px 1px;
 }
 .forb-act-letter.pin { color: #8a6a2f; }
+/* 右侧字母导航（v6 新增）：贴面板右缘的迷你字母列，点按跳分区，当前分区高亮 */
+.forb-act-nav {
+  position: absolute; top: 46px; bottom: 10px; right: 2px;
+  width: 18px; z-index: 5;
+  display: flex; flex-direction: column; justify-content: center; gap: 1px;
+  pointer-events: auto;
+}
+.forb-act-nav button {
+  border: none; background: none; cursor: pointer;
+  font-size: 9px; line-height: 1.1; padding: 1px 0;
+  color: var(--text-sub, #8a857a); text-align: center;
+  border-radius: 4px; font-weight: 600;
+}
+.forb-act-nav button:active { background: var(--bg, #f6f1e7); }
+.forb-act-nav button.on { color: var(--accent, #d4a44a); font-weight: 800; }
 /* 长按置顶操作单（复用会话动作单样式，窄一些） */
 .forb-act-menu { width: 148px; padding: 6px 8px 8px; }
 .forb-act-menu-btn {
