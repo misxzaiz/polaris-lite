@@ -1,4 +1,5 @@
 .lm-card {
+  position: relative; /* 锚定内部绝对定位元素（缩放按钮列等）的基准 */
   border: 1px solid var(--border, #2a3648);
   border-radius: 10px;
   overflow: hidden;
