@@ -5,8 +5,14 @@
  * 主题仅两套：dark（黑夜）/ light（浅色）。模板为用户自定义（无预设），支持 {{lessonTitle}} 等变量。
  */
 import { useCallback, useEffect, useRef, useState } from 'react';
+import {
+  VOICES, SPEECH_STYLES, sectionToQueueItems,
+  loadTtsPref, saveTtsPref, saveTtsPos, recommendVoice,
+} from './lib/tts-orchestrator.mjs';
 
 const SB_THEME_KEY = 'study-buddy.theme';
+type TtsMode = 'lesson' | 'cat' | 'all';
+interface TtsPref { voice: string; styleKey: string; mode: TtsMode; readTitle: boolean; autoNext: boolean; [k: string]: unknown }
 
 
 /** 五套主题定义（key 对应 CSS data-sb-theme） */
@@ -67,12 +73,7 @@ function safeSvg(svg: unknown): string {
 function renderText(text: string | undefined, vars: Record<string, string>): string {
   return String(text ?? '').replace(/\{\{\s*(\w+)\s*\}\}/g, (_, k) => vars[k] ?? '');
 }
-/** 语音朗读取词：文本 block 全拼 + 标题 */
-function sectionSpeech(sec: { h: string; blocks: SbBlock[] }): string {
-  const body = (sec.blocks ?? []).map((b) => (b.type === 'text' || b.type === 'quote') ? b.text : ('caption' in b ? (b.caption ?? '') : '')).filter(Boolean).join('。');
-  return sec.h ? `${sec.h}。${body}` : body;
-}
-
+/** 朗读取词已迁至 lib/tts-orchestrator.mjs（清洗+分片）。 */
 type SbBlock =
   | { type: 'text'; text: string }
   | { type: 'quote'; text: string }
@@ -130,10 +131,7 @@ export function StudyPanel() {
   const [audio, setAudio] = useState<{ seg: number } | null>(null);
   const [viewSeg, setViewSeg] = useState(0);
   const [maxSeen, setMaxSeen] = useState(0);
-  const audioRef = useRef<HTMLAudioElement | null>(null);
   const scrollToSectionRef = useRef<((i: number) => void) | null>(null);
-  const viewRef = useRef(view);
-  viewRef.current = view;
   useEffect(() => { try { localStorage.setItem(SB_THEME_KEY, theme); } catch { /* ignore */ } }, [theme]);
   const themeAttr = theme;
 
@@ -243,53 +241,213 @@ export function StudyPanel() {
     } catch { setMsg('模板保存失败'); }
   }, []);
 
-  // ── 语音：voice-tts → media-push 直链 ──
+  // ── 语音：队列连播编排（voice-tts → media-push 直链）──
+  // 状态：queue=扁平播放队列；qPos=当前队列下标；ttsOn=连播进行中；
+  // pref=音色/风格/连播范围/读标题偏好（localStorage 持久化）。
+  const [queue, setQueue] = useState<{ lessonId: string; sectionIndex: number; chunkIndex: number; chunkTotal: number; text: string }[]>([]);
+  const [qPos, setQPos] = useState(-1);
+  const [ttsOn, setTtsOn] = useState(false);
+  const [pref, setPref] = useState<TtsPref>(() => loadTtsPref() as TtsPref);
+  const [showTtsCfg, setShowTtsCfg] = useState(false);
+  const [lessonVoice, setLessonVoice] = useState<{ voice: string; styleKey: string; note?: string } | null>(null);
+  const audioRef = useRef<HTMLAudioElement | null>(null);
+  const queueRef = useRef(queue); queueRef.current = queue;
+  const qPosRef = useRef(qPos); qPosRef.current = qPos;
+  const prefRef = useRef(pref); prefRef.current = pref;
+  const ttsOnRef = useRef(ttsOn); ttsOnRef.current = ttsOn;
+  const viewRef = useRef(view);
+  viewRef.current = view;
+
+  useEffect(() => { saveTtsPref(pref); }, [pref]);
+
+  // 当前课的 AI/手设音色配置（打开课程时拉取）
+  useEffect(() => {
+    const id = view.lesson?.id;
+    setLessonVoice(null);
+    if (!id) return;
+    let dead = false;
+    (async () => {
+      try {
+        const r = await fetch(`/api/study/lessons/${encodeURIComponent(id)}/voice`);
+        if (!r.ok) return;
+        const j = await r.json();
+        if (!dead && j?.cfg) setLessonVoice(j.cfg);
+      } catch { /* ignore */ }
+    })();
+    return () => { dead = true; };
+  }, [view.lesson?.id]);
+
+  // 生效音色/风格：每课配置 > 用户全局偏好
+  const effVoice = lessonVoice?.voice || pref.voice || 'mimo_default';
+  const effStyleKey = lessonVoice?.styleKey || pref.styleKey || 'default';
+  const effStyle = (SPEECH_STYLES.find((s) => s.key === effStyleKey) ?? SPEECH_STYLES[0]).style;
+
+  // 互引 ref（playAt ↔ continueWithNextLesson 循环依赖解法）
+  const playAtRef = useRef<((p: number) => void) | null>(null);
+  const continueNextRef = useRef<(() => Promise<boolean>) | null>(null);
+
   const stopAudio = useCallback(() => {
-    audioRef.current?.pause();
+    ttsOnRef.current = false; setTtsOn(false);
+    const a = audioRef.current;
+    if (a) { a.onended = null; a.onerror = null; a.pause(); }
     audioRef.current = null;
     setAudio(null);
     setTtsBusy(false);
   }, []);
 
-  const speakSeg = useCallback(async (i: number) => {
-    const cur = viewRef.current;
-    const sec = cur.lesson?.sections[i];
-    if (!sec) return;
-    stopAudio();
+  /** 合成一段文本 → 可播放 URL */
+  const synth = useCallback(async (text: string, voice: string, style: string): Promise<string> => {
+    const r1 = await fetch('/api/voice-tts/speak', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ text, voice, style: style || undefined }),
+    });
+    const j1 = await r1.json().catch(() => null);
+    if (r1.status === 401) throw new Error('语音需要登录后使用');
+    if (r1.status === 500 && j1?.code === 'NO_API_KEY') throw new Error('语音未配置：请在「电台」面板填入语音服务 Key');
+    const outFile = j1?.outFile ?? j1?.data?.outFile;
+    if (!outFile) throw new Error(`语音合成失败${j1?.error ? `：${String(j1.error).slice(0, 80)}` : ''}`);
+    const r2 = await fetch('/api/media/push', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ path: outFile, title: '陪读朗读' }),
+    });
+    const j2 = await r2.json().catch(() => null);
+    const url = j2?.url ?? j2?.data?.url;
+    if (!url) throw new Error(`语音文件推送失败${j2?.error ? `：${String(j2.error).slice(0, 80)}` : ''}`);
+    return url;
+  }, []);
+
+  // 语音缓存：同一文本不重复合成（key=voice|style|text）
+  const synthCacheRef = useRef(new Map<string, string>());
+  const getAudioUrl = useCallback(async (text: string, voice: string, style: string): Promise<string> => {
+    const key = `${voice}|${style}|${text}`;
+    const hit = synthCacheRef.current.get(key);
+    if (hit) return hit;
+    const url = await synth(text, voice, style);
+    if (synthCacheRef.current.size > 80) synthCacheRef.current.clear();
+    synthCacheRef.current.set(key, url);
+    return url;
+  }, [synth]);
+
+  /** 队列构建本地包装（sections → orchestrator 结构） */
+  function buildQueueFromLessons(lessons: Lesson[], p: TtsPref) {
+    const out: { lessonId: string; sectionIndex: number; chunkIndex: number; chunkTotal: number; text: string }[] = [];
+    for (const l of lessons) {
+      for (let si = 0; si < (l.sections?.length ?? 0); si++) {
+        out.push(...sectionToQueueItems(l.id, si, l.sections[si], { readTitle: p.readTitle }));
+      }
+    }
+    return out;
+  }
+
+  /** 播放队列中 pos 项；ended 后自动下一项；队列走完按 pref.mode 自动切下一篇续播 */
+  const playAt = useCallback((pos: number) => {
+    const q = queueRef.current;
+    const item = q[pos];
+    if (!item) { setTtsOn(false); setAudio(null); setTtsBusy(false); return; }
     setTtsBusy(true);
     setTtsErr('');
+    (async () => {
+      try {
+        const url = await getAudioUrl(item.text, effVoice, effStyle);
+        if (!ttsOnRef.current) return; // 期间被停止
+        const a = new Audio(url);
+        audioRef.current = a;
+        setAudio({ seg: item.sectionIndex });
+        setQPos(pos);
+        setViewSeg(item.sectionIndex);
+        saveTtsPos({ lessonId: item.lessonId, sectionIndex: item.sectionIndex });
+        // 预取下一项（消除段间等待）
+        const nxt = q[pos + 1];
+        if (nxt && !synthCacheRef.current.has(`${effVoice}|${effStyle}|${nxt.text}`)) {
+          void getAudioUrl(nxt.text, effVoice, effStyle).catch(() => { /* 播放时再报 */ });
+        }
+        a.onended = () => {
+          audioRef.current = null;
+          if (!ttsOnRef.current) return;
+          if (pos + 1 < q.length) playAtRef.current?.(pos + 1);
+          else void continueNextRef.current?.();
+        };
+        a.onerror = () => {
+          audioRef.current = null;
+          // 单段失败：跳过继续（连播不因一段挂掉而中断）
+          if (ttsOnRef.current && pos + 1 < q.length) playAtRef.current?.(pos + 1);
+          else { setTtsOn(false); setAudio(null); setTtsBusy(false); setTtsErr('音频播放失败，已停止'); }
+        };
+        await a.play();
+      } catch (e) {
+        const m = String((e as Error)?.message ?? e);
+        // 单项失败也跳过继续，尽量把连播跑下去
+        if (ttsOnRef.current && pos + 1 < q.length) { playAtRef.current?.(pos + 1); return; }
+        setTtsErr(/Failed to fetch|NetworkError|Load failed/i.test(m) ? '语音服务不可用（voice-tts 插件未运行或网络异常）' : (m || '语音服务暂不可用'));
+        setTtsOn(false); setAudio(null); setTtsBusy(false);
+      }
+    })();
+  }, [effVoice, effStyle, getAudioUrl]);
+  playAtRef.current = playAt;
+
+  /** 连播到尾后：按 pref.mode 切下一篇，重建队列继续 */
+  const continueWithNextLesson = useCallback(async (): Promise<boolean> => {
+    const cur = viewRef.current;
+    const curId = cur.lesson?.id;
+    if (!curId || !prefRef.current.autoNext) { setTtsOn(false); setAudio(null); setTtsBusy(false); return false; }
+    const pool = prefRef.current.mode === 'all' ? index : index.filter((it) => it.cat === cur.lesson?.cat);
+    const i = pool.findIndex((it) => it.id === curId);
+    const next = i >= 0 ? pool[i + 1] : null;
+    if (!next) { setTtsOn(false); setAudio(null); setTtsBusy(false); setMsg('连播结束：已到最后一篇'); return false; }
     try {
-      const text = sectionSpeech(sec);
-      if (!text.trim()) { setTtsErr('该段没有可朗读的文字'); return; }
-      const r1 = await fetch('/api/voice-tts/speak', {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ text: text.slice(0, 1800), voice: 'mimo_default' }),
-      });
-      const j1 = await r1.json().catch(() => null);
-      if (r1.status === 401) { setTtsErr('语音需要登录后使用'); return; }
-      if (r1.status === 500 && j1?.code === 'NO_API_KEY') { setTtsErr('语音未配置：请在「电台」面板填入语音服务 Key'); return; }
-      const outFile = j1?.outFile ?? j1?.data?.outFile;
-      if (!outFile) { setTtsErr(`语音合成失败${j1?.error ? `：${String(j1.error).slice(0, 80)}` : ''}`); return; }
-      const r2 = await fetch('/api/media/push', {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ path: outFile, title: `陪读-第${i + 1}段` }),
-      });
-      const j2 = await r2.json().catch(() => null);
-      const url = j2?.url ?? j2?.data?.url;
-      if (!url) { setTtsErr(`语音文件推送失败${j2?.error ? `：${String(j2.error).slice(0, 80)}` : ''}`); return; }
-      const a = new Audio(url);
-      audioRef.current = a;
-      setAudio({ seg: i });
-      a.onended = () => { setAudio(null); audioRef.current = null; };
-      a.onerror = () => { setAudio(null); audioRef.current = null; setTtsErr('音频播放失败'); };
-      await a.play();
-    } catch (e) {
-      const m = String((e as Error)?.message ?? e);
-      setTtsErr(/Failed to fetch|NetworkError|Load failed/i.test(m) ? '语音服务不可用（voice-tts 插件未运行或网络异常）' : '语音服务暂不可用');
-    } finally {
-      setTtsBusy(false);
+      const r = await fetch(`/api/study/lessons/${encodeURIComponent(next.id)}`);
+      if (!r.ok) throw new Error('load fail');
+      const j = await r.json();
+      const lesson: Lesson = j.lesson;
+      const q = buildQueueFromLessons([lesson], prefRef.current);
+      if (!q.length) return continueWithNextLesson(); // 空课跳过，继续找下一篇
+      setQueue(q); queueRef.current = q;
+      setView({ page: 'detail', lesson, stat: j.stat });
+      setViewSeg(0); setMaxSeen(0);
+      setQPos(0);
+      setAudio({ seg: 0 });
+      playAtRef.current?.(0);
+      return true;
+    } catch {
+      setTtsOn(false); setTtsBusy(false);
+      return false;
     }
-  }, [stopAudio]);
+  }, [index]);
+  continueNextRef.current = continueWithNextLesson;
+
+  /** 开始连播：mode=lesson 本篇 / cat 同分类 / all 全局；fromSection 从指定段起 */
+  const startTts = useCallback(async (fromSection = 0) => {
+    const cur = viewRef.current;
+    if (!cur.lesson) return;
+    stopAudio();
+    const head = buildQueueFromLessons([cur.lesson], pref).filter((it) => it.sectionIndex >= fromSection);
+    if (!head.length) { setTtsErr('该课程没有可朗读的文字'); return; }
+    let full = head;
+    const mode = pref.mode;
+    if (mode !== 'lesson' && pref.autoNext) {
+      const pool = (mode === 'all' ? index : index.filter((it) => it.cat === cur.lesson?.cat));
+      const start = pool.findIndex((it) => it.id === cur.lesson!.id);
+      const rest = pool.slice(start + 1).slice(0, 20); // 一次最多预载 20 篇，防超大队列
+      const nextLessons: Lesson[] = [];
+      for (const it of rest) {
+        try {
+          const r = await fetch(`/api/study/lessons/${encodeURIComponent(it.id)}`);
+          if (!r.ok) continue;
+          const j = await r.json();
+          nextLessons.push(j.lesson);
+        } catch { /* 跳过加载失败课程 */ }
+      }
+      full = [...head, ...buildQueueFromLessons(nextLessons, pref)];
+    }
+    setQueue(full); queueRef.current = full;
+    setTtsOn(true); ttsOnRef.current = true;
+    playAtRef.current?.(0);
+  }, [index, pref, stopAudio]);
+
+  /** 朗读指定段（队列定位到该段起点） */
+  const speakSeg = useCallback((i: number) => {
+    void startTts(i);
+  }, [startTts]);
 
   const copyPrompt = useCallback(async () => {
     const cur = viewRef.current;
@@ -554,8 +712,8 @@ export function StudyPanel() {
             <div className="sb-section__head">
               <span className="sb-section__idx">{i + 1}</span>
               {s.h ? <span className="sb-section__h">{s.h}</span> : <span className="sb-section__h sb-section__h--dim">第 {i + 1} 段</span>}
-              <button type="button" className={`sb-btn sb-btn--small sb-speak${audio?.seg === i ? ' sb-speak--on' : ''}`} disabled={ttsBusy} onClick={() => (audio?.seg === i ? stopAudio() : void speakSeg(i))}>
-                {audio?.seg === i ? '停止朗读' : '朗读'}
+              <button type="button" className={`sb-btn sb-btn--small sb-speak${audio?.seg === i ? ' sb-speak--on' : ''}`} disabled={ttsBusy && audio?.seg !== i} onClick={() => (audio?.seg === i && ttsOn ? stopAudio() : speakSeg(i))}>
+                {audio?.seg === i && ttsOn ? '停止' : '从这段听'}
               </button>
             </div>
             {(s.blocks ?? []).map((b, bi) => {
@@ -582,11 +740,50 @@ export function StudyPanel() {
       </div>
 
       <div className="sb-audiobar">
-        <button type="button" className="sb-btn" disabled={ttsBusy || !lesson.sections.length} onClick={() => void speakSeg(0)}>从头播放</button>
-        <button type="button" className="sb-btn" disabled={!audio || audio.seg <= 0} onClick={() => { if (audio) void speakSeg(audio.seg - 1); }}>上一段</button>
-        <button type="button" className="sb-btn" disabled={!audio || audio.seg >= lesson.sections.length - 1} onClick={() => { if (audio) void speakSeg(audio.seg + 1); }}>下一段</button>
-        <button type="button" className="sb-btn" onClick={stopAudio}>停止</button>
+        <button type="button" className={`sb-btn sb-btn--primary${ttsOn ? ' sb-speak--on' : ''}`} disabled={ttsBusy && !ttsOn} onClick={() => (ttsOn ? stopAudio() : void startTts(cur))}>
+          {ttsOn ? '⏸ 停止连播' : '▶ 开始连播'}
+        </button>
+        <button type="button" className="sb-btn" disabled={!audio || audio.seg <= 0} onClick={() => { if (audio) speakSeg(audio.seg - 1); }}>上一段</button>
+        <button type="button" className="sb-btn" disabled={!audio || audio.seg >= lesson.sections.length - 1} onClick={() => { if (audio) speakSeg(audio.seg + 1); }}>下一段</button>
+        <button type="button" className="sb-btn" onClick={() => setShowTtsCfg((v) => !v)} title="朗读设置（音色/风格/连播范围）">设置</button>
       </div>
+      {ttsOn ? (
+        <div className="sb-ttsstatus">
+          正在连播：{queue[Math.max(qPos, 0)] ? `第 ${queue[Math.max(qPos, 0)].sectionIndex + 1} 段${queue[Math.max(qPos, 0)].chunkTotal > 1 ? `（分片 ${queue[Math.max(qPos, 0)].chunkIndex + 1}/${queue[Math.max(qPos, 0)].chunkTotal}）` : ''}` : '…'} · 队列 {Math.max(qPos + 1, 0)}/{queue.length} · {pref.mode === 'lesson' ? '仅本篇' : pref.mode === 'cat' ? '同分类连播' : '全局连播'}{lessonVoice ? ` · 音色=${lessonVoice.voice}${lessonVoice.note ? `（${lessonVoice.note}）` : ''}` : ''}
+        </div>
+      ) : null}
+      {showTtsCfg ? (
+        <TtsSettings
+          pref={pref}
+          lessonVoice={lessonVoice}
+          onPref={(p) => setPref(p)}
+          onLessonVoice={async (cfg) => {
+            const id = view.lesson?.id;
+            if (!id) return;
+            try {
+              const r = await fetch(`/api/study/lessons/${encodeURIComponent(id)}/voice`, {
+                method: 'POST', headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(cfg ?? {}),
+              });
+              const j = await r.json().catch(() => null);
+              if (r.ok && j?.ok) { setLessonVoice(j.cfg); setMsg('已保存本课音色'); }
+              else setMsg(j?.error ?? '保存失败');
+            } catch { setMsg('保存失败'); }
+          }}
+          onAiRecommend={async () => {
+            const cur = viewRef.current;
+            if (!cur.lesson) return;
+            const rec = recommendVoice(cur.lesson);
+            await fetch(`/api/study/lessons/${encodeURIComponent(cur.lesson.id)}/voice`, {
+              method: 'POST', headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ ...rec, by: 'ai-heuristic' }),
+            }).catch(() => null);
+            setLessonVoice(rec);
+            setMsg(`AI 推荐：${rec.voice} · ${rec.reason}`);
+          }}
+          onClose={() => setShowTtsCfg(false)}
+        />
+      ) : null}
       {ttsErr ? <div className="sb-msg">{ttsErr}</div> : null}
 
       <QuizBox quiz={lesson.quiz ?? []} onSubmitted={() => void mark('quiz', {})} onMarkRead={() => void mark('read')} />
@@ -779,6 +976,66 @@ function MediaPick({ label, media, onPick, onUrl, onClear }: { label: string; me
           <button type="button" className="sb-btn sb-btn--small" onClick={() => { if (urlDraft.trim()) { onUrl(urlDraft.trim()); setUrlDraft(''); } }}>设置</button>
         </div>
       )}
+    </div>
+  );
+}
+
+/** 朗读设置抽屉：音色 / 风格 / 连播范围 / 读标题 / 自动下一篇 / 每课 AI 推荐音色 */
+function TtsSettings({ pref, lessonVoice, onPref, onLessonVoice, onAiRecommend, onClose }: {
+  pref: TtsPref;
+  lessonVoice: { voice: string; styleKey: string; note?: string } | null;
+  onPref: (p: TtsPref) => void;
+  onLessonVoice: (cfg: { voice: string; styleKey: string; note?: string; by?: string } | null) => void;
+  onAiRecommend: () => void;
+  onClose: () => void;
+}) {
+  const set = (patch: Partial<TtsPref>) => onPref({ ...pref, ...patch });
+  return (
+    <div className="sb-ttscfg" role="dialog" aria-label="朗读设置">
+      <div className="sb-ttscfg__head">
+        <span>朗读设置</span>
+        <button type="button" className="sb-btn sb-btn--small" onClick={onClose}>收起</button>
+      </div>
+      {lessonVoice ? (
+        <div className="sb-ttscfg__row">
+          <span className="sb-ttscfg__label">本课音色：{lessonVoice.voice} · {lessonVoice.styleKey}{lessonVoice.note ? `（${lessonVoice.note}）` : ''}</span>
+          <button type="button" className="sb-btn sb-btn--small" onClick={() => onLessonVoice(null)}>清除本课覆盖</button>
+        </div>
+      ) : (
+        <div className="sb-ttscfg__row">
+          <span className="sb-ttscfg__label">本课暂无专属音色</span>
+          <button type="button" className="sb-btn sb-btn--small sb-btn--primary" onClick={onAiRecommend}>AI 按课程内容推荐</button>
+        </div>
+      )}
+      <label className="sb-ttscfg__row">
+        <span className="sb-ttscfg__label">音色</span>
+        <select value={pref.voice} onChange={(e) => set({ voice: e.target.value })}>
+          {VOICES.map((v) => <option key={v.id} value={v.id}>{v.label}</option>)}
+        </select>
+      </label>
+      <label className="sb-ttscfg__row">
+        <span className="sb-ttscfg__label">朗读风格</span>
+        <select value={pref.styleKey} onChange={(e) => set({ styleKey: e.target.value })}>
+          {SPEECH_STYLES.map((s) => <option key={s.key} value={s.key}>{s.label}</option>)}
+        </select>
+      </label>
+      <div className="sb-ttscfg__row" role="group" aria-label="连播范围">
+        <span className="sb-ttscfg__label">连播范围</span>
+        <div className="sb-ttscfg__modes">
+          {[['lesson', '仅本篇'], ['cat', '同分类'], ['all', '全局']].map(([k, label]) => (
+            <button key={k} type="button" className={`sb-chip${pref.mode === k ? ' sb-chip--on' : ''}`} onClick={() => set({ mode: k as TtsMode })}>{label}</button>
+          ))}
+        </div>
+      </div>
+      <label className="sb-ttscfg__row">
+        <span className="sb-ttscfg__label">读段落标题</span>
+        <input type="checkbox" checked={pref.readTitle} onChange={(e) => set({ readTitle: e.target.checked })} />
+      </label>
+      <label className="sb-ttscfg__row">
+        <span className="sb-ttscfg__label">自动切下一篇</span>
+        <input type="checkbox" checked={pref.autoNext} onChange={(e) => set({ autoNext: e.target.checked })} />
+      </label>
+      <div className="sb-ttscfg__hint">长段落会自动按句子分片合成，标点已做朗读清洗；同一段文本合成结果会缓存，重听更快。</div>
     </div>
   );
 }

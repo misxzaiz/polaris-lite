@@ -341,6 +341,55 @@ test('server: HTTP 端点鉴权 + CRUD + mark + template', async () => {
   assert.equal(bad.ok, false);
 });
 
+test('server: 每课音色配置 GET/POST + AI 工具 lesson_voice_set/get', async () => {
+  const reg = mockRegistry();
+  const part = createServerPart({ registry: reg, getSession: () => ({}) });
+  const mw = part;
+
+  const save = reg.tools.get('lesson_save');
+  const r1 = await save.invoke({ args: { title: '基金定投入门', cat: '基金', sections: [{ h: '什么是定投', b: '定期定额买入。' }] } });
+  assert.equal(r1.ok, true);
+  const id = JSON.parse(r1.stdout).id;
+
+  // 初始无配置
+  const g0 = await call(mw, 'GET', `/api/study/lessons/${id}/voice`);
+  assert.equal(g0.status, 200);
+  assert.equal(g0.json.cfg, null);
+
+  // AI 工具设置 → HTTP 读取一致
+  const vs = reg.tools.get('lesson_voice_set');
+  const r2 = await vs.invoke({ args: { id, voice: '白桦', styleKey: 'calm', note: '财经类沉稳男声' } });
+  assert.equal(r2.ok, true);
+  const cfg = JSON.parse(r2.stdout);
+  assert.equal(cfg.voice, '白桦');
+  assert.equal(cfg.styleKey, 'calm');
+
+  const g1 = await call(mw, 'GET', `/api/study/lessons/${id}/voice`);
+  assert.equal(g1.json.cfg.voice, '白桦');
+  assert.equal(g1.json.cfg.by, 'ai');
+
+  // HTTP 直接设置（用户手设）覆盖
+  const p1 = await call(mw, 'POST', `/api/study/lessons/${id}/voice`, { voice: '茉莉', styleKey: 'gentle', by: 'user' });
+  assert.equal(p1.status, 200);
+  assert.equal(p1.json.cfg.voice, '茉莉');
+  assert.equal(p1.json.cfg.by, 'user');
+
+  // 非法音色归一为默认，不报 500
+  const p2 = await call(mw, 'POST', `/api/study/lessons/${id}/voice`, { voice: '  ' });
+  assert.equal(p2.status, 200);
+  assert.equal(p2.json.cfg.voice, 'mimo_default');
+
+  // 不存在的课程 → 400
+  const p3 = await call(mw, 'POST', '/api/study/lessons/nope/voice', { voice: '茉莉' });
+  assert.equal(p3.status, 400);
+
+  // lesson_voice_get 工具
+  const vg = reg.tools.get('lesson_voice_get');
+  const r3 = await vg.invoke({ args: { id } });
+  assert.equal(r3.ok, true);
+  assert.equal(JSON.parse(r3.stdout).cfg.voice, 'mimo_default');
+});
+
 test('server: lesson_template 读取/保存 + 非法输入', async () => {
   const reg = mockRegistry();
   const part = createServerPart({ registry: reg, getSession: () => ({}) });

@@ -139,6 +139,25 @@ export function createServerPart(options = {}) {
     return existed;
   }
 
+  // ── 每课语音配置（AI 推荐 / 面板手设）：{voice, styleKey, note, by} ──
+  const voiceCfgKey = (id) => `voice-cfg:${id}`;
+  function getVoiceCfg(id) {
+    return kv().get(NS, voiceCfgKey(id)) ?? null;
+  }
+  function setVoiceCfg(id, cfg) {
+    const lesson = loadLesson(id);
+    if (!lesson) throw new Error(`课程不存在: ${id}`);
+    const clean = {
+      voice: String(cfg?.voice ?? '').trim() || 'mimo_default',
+      styleKey: String(cfg?.styleKey ?? 'default').trim() || 'default',
+      note: String(cfg?.note ?? '').slice(0, 200),
+      by: String(cfg?.by ?? 'ai').slice(0, 20),
+      at: Date.now(),
+    };
+    kv().set(NS, voiceCfgKey(id), clean);
+    return clean;
+  }
+
   function markLesson(id, action, args = {}) {
     if (!loadLesson(id)) throw new Error(`课程不存在: ${id}`);
     if (action === 'quiz' && args.qi != null) {
@@ -182,6 +201,48 @@ export function createServerPart(options = {}) {
     const descriptor = (name, description, properties, required) => ({
       type: 'function',
       function: { name, description, parameters: { type: 'object', properties, required: required ?? [] } },
+    });
+
+    registry.registerTool({
+      name: 'lesson_voice_set',
+      noApproval: true,
+      descriptor: descriptor('lesson_voice_set',
+        '为陪读知识库的一门课程设置朗读音色与风格（AI 可按课程内容推荐）。' +
+        'voice 可选：mimo_default/冰糖/茉莉/苏打/白桦/Mia/Chloe/Milo/Dean；' +
+        'styleKey 可选：default/gentle(温柔轻快)/calm(沉稳讲解)/news(新闻播报)/story(故事讲述)。' +
+        '设置后用户在面板朗读该课时自动应用。建议先 lesson_get 看课程内容再推荐。',
+        {
+          id: { type: 'string', description: '课程 id' },
+          voice: { type: 'string', description: '音色 id' },
+          styleKey: { type: 'string', description: '朗读风格 key' },
+          note: { type: 'string', description: '推荐理由（展示给用户）' },
+        },
+        ['id', 'voice']),
+      invoke: async ({ args }) => {
+        try {
+          const cfg = setVoiceCfg(String(args?.id ?? ''), args ?? {});
+          return { ok: true, stdout: JSON.stringify({ ok: true, id: args.id, ...cfg }).slice(0, FEEDBACK_CAP), stderr: '' };
+        } catch (e) {
+          return { ok: false, stdout: '', stderr: `[lesson_voice_set] ${e?.message ?? e}` };
+        }
+      },
+    });
+
+    registry.registerTool({
+      name: 'lesson_voice_get',
+      noApproval: true,
+      descriptor: descriptor('lesson_voice_get',
+        '读取陪读知识库某门课的朗读音色配置（无配置返回 null，可据此决定是否推荐）。',
+        { id: { type: 'string', description: '课程 id' } },
+        ['id']),
+      invoke: async ({ args }) => {
+        try {
+          const cfg = getVoiceCfg(String(args?.id ?? ''));
+          return { ok: true, stdout: JSON.stringify({ ok: true, cfg }).slice(0, FEEDBACK_CAP), stderr: '' };
+        } catch (e) {
+          return { ok: false, stdout: '', stderr: `[lesson_voice_get] ${e?.message ?? e}` };
+        }
+      },
     });
 
     registry.registerTool({
@@ -393,6 +454,21 @@ export function createServerPart(options = {}) {
 
       if (pathname === '/api/study/stats' && req.method === 'GET') {
         return send(200, overviewStats());
+      }
+
+      // 每课语音配置：GET 取 / POST 设
+      const mVoice = /^\/api\/study\/lessons\/([^/]+)\/voice$/.exec(pathname);
+      if (mVoice && req.method === 'GET') {
+        return send(200, { ok: true, cfg: getVoiceCfg(decodeURIComponent(mVoice[1])) });
+      }
+      if (mVoice && req.method === 'POST') {
+        const body = await readBody();
+        try {
+          const cfg = setVoiceCfg(decodeURIComponent(mVoice[1]), body ?? {});
+          return send(200, { ok: true, cfg });
+        } catch (e) {
+          return send(400, { error: String(e?.message ?? e) });
+        }
       }
 
       if (pathname === '/api/study/template' && req.method === 'GET') {
