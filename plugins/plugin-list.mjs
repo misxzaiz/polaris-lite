@@ -109,6 +109,8 @@ export const PLUGIN_LIST = [
   { id: 'video-player', config: 'video-player/vite.config.ts', dist: 'video-player/dist', order: 60 },
   // study-buddy = 陪读知识库（图文课程卡 + 学习记录 + 语音 + AI 工具 lesson_*；order 61）
   { id: 'study-buddy', config: 'study-buddy/vite.config.ts', dist: 'study-buddy/dist', order: 61 },
+  // locate-map：定位地图（locate_map 工具 + 高德 key 配置面板；合规版：用户自填 key）
+  { id: 'locate-map', config: 'locate-map/vite.config.ts', dist: 'locate-map/dist', order: 71 },
 ].sort((a, b) => a.order - b.order);
 
 /** 是否启用（缺省 true）——server-registry 用它过滤 server 半边 */

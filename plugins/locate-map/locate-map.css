@@ -1,0 +1,52 @@
+.lm-card {
+  border: 1px solid var(--border, #2a3648);
+  border-radius: 10px;
+  overflow: hidden;
+  background: var(--panel, #141b26);
+  max-width: 560px;
+}
+.lm-loading { padding: 20px; color: var(--muted, #9db4c8); font-size: 13px; }
+.lm-head {
+  display: flex; align-items: center; justify-content: space-between;
+  gap: 8px; padding: 8px 10px; background: rgba(255,255,255,.03);
+}
+.lm-title { font-size: 13px; font-weight: 600; color: var(--text, #e8edf2); }
+.lm-coord {
+  font-family: ui-monospace, Consolas, monospace; font-size: 11px;
+  color: #7fd4a8; cursor: pointer; white-space: nowrap;
+}
+.lm-mapwrap {
+  position: relative; height: 320px; touch-action: none;
+  overflow: hidden; background: #1a2430; cursor: grab;
+}
+.lm-mapwrap:active { cursor: grabbing; }
+.lm-foot { display: flex; align-items: center; gap: 10px; padding: 6px 10px; }
+.lm-note { font-size: 11px; color: var(--muted, #9db4c8); }
+.lm-btn {
+  background: #2a3648; color: #e8edf2; border: 1px solid #3a4a60; border-radius: 7px;
+  padding: 5px 12px; font-size: 12px; cursor: pointer; user-select: none;
+}
+.lm-btn:disabled { opacity: .5; }
+.lm-btn.primary, .lm-btn.lm-primary { background: #1f6f4a; border-color: #2a8f5e; }
+.lm-plain { padding: 18px 12px; text-align: center; }
+.lm-plain-coord { font-family: ui-monospace, Consolas, monospace; font-size: 14px; color: #7fd4a8; }
+.lm-hint { margin-top: 8px; font-size: 12px; color: var(--muted, #9db4c8); }
+
+/* 配置面板 */
+.lm-panel { padding: 14px 16px; display: flex; flex-direction: column; gap: 12px; font-size: 13px; }
+.lm-panel-title { margin: 0; font-size: 15px; }
+.lm-status { display: flex; align-items: center; gap: 8px; color: var(--text, #e8edf2); }
+.lm-dot { width: 8px; height: 8px; border-radius: 50%; background: #5a6472; }
+.lm-dot[data-on='true'] { background: #2a8f5e; box-shadow: 0 0 6px #2a8f5e; }
+.lm-field { display: flex; flex-direction: column; gap: 8px; }
+.lm-input {
+  background: rgba(0,0,0,.25); border: 1px solid var(--border, #3a4a60); border-radius: 8px;
+  color: var(--text, #e8edf2); padding: 10px; font-family: ui-monospace, monospace; font-size: 13px;
+  outline: none; width: 100%;
+}
+.lm-input:focus { border-color: #2a8f5e; }
+.lm-actions { display: flex; gap: 8px; }
+.lm-msg { font-size: 12px; color: #7fd4a8; min-height: 16px; }
+.lm-help { border-top: 1px solid var(--border, #2a3648); padding-top: 10px; color: var(--muted, #9db4c8); font-size: 12px; line-height: 1.7; }
+.lm-help p { margin: 0 0 6px; }
+.lm-help a { color: #7fb8d4; }

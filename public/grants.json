@@ -524,6 +524,11 @@
       "capabilities": [],
       "provides": [],
       "events": []
+    },
+    "locate-map": {
+      "capabilities": [],
+      "provides": [],
+      "events": []
     }
   }
 }

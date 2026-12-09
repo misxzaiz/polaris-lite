@@ -96,6 +96,8 @@ const RAW_SERVER_PLUGINS = [
   { id: 'video-player', entry: './video-player/server.mjs' },
   // study-buddy：陪读知识库（lesson_save/list/get/mark 工具 + /api/study/* 端点）
   { id: 'study-buddy', entry: './study-buddy/server.mjs' },
+  // locate-map：定位地图（locate_map 工具 + /api/locate/* 配置与瓦片代理；用户自填高德 key）
+  { id: 'locate-map', entry: './locate-map/server.mjs' },
 ];
 
 /** 与前端清单共享 enabled：前端关掉的插件，server 半边也不挂载。
