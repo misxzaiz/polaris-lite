@@ -53,10 +53,18 @@ export function EmptyState({ variant }: { variant: 'no-session' | 'no-message' }
 
   useEffect(() => {
     let alive = true;
-    void loadPoolSuggestions().then((remote) => {
-      if (alive && remote) setPool(remote.items);
-    });
-    return () => { alive = false; };
+    const refresh = () => {
+      void loadPoolSuggestions().then((remote) => {
+        if (alive && remote) setPool(remote.items);
+      });
+    };
+    refresh();
+    // 池子被 starter-suggestions 更新（AI 工具 / 定时任务 / 面板）后即时刷新，避免界面停留旧数据
+    window.addEventListener('suggestions-changed', refresh);
+    return () => {
+      alive = false;
+      window.removeEventListener('suggestions-changed', refresh);
+    };
   }, []);
 
   const [items, setItems] = useState<Suggestion[]>([]);
