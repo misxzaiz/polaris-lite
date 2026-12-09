@@ -166,12 +166,18 @@ export function createServerPart(options = {}) {
       // 可用通道 = Web端(JS API) key 的瓦片域名（webst/webrd），官方文档归属 JS API。
       // 服务端代理该域名瓦片，key 本身不进 URL（瓦片域名按 key 绑定安全码，不校验 key 参数）——
       // 但为合规，本端点要求 key 已配置才代理，且逐请求转发（不缓存、不加自己的配额）。
+      // layer: std(style=8) | sat(style=6) | lbl(sat 路名叠加层 style=8)——引擎 v2 起支持。
+      // 注意：webrd/webst 通道必须带 z 参数（2026-12-10 实测缺 z 全 404）。
       try {
+        const layer = params.get('layer') ?? '';
+        const style6 = layer === 'sat';
+        const isLbl = layer === 'lbl';
         const sub = 1 + (Math.abs(x + y) % 4);
-        const style7 = params.get('style') === '6' ? '6' : '8';
-        const tileUrl = style7 === '6'
-          ? `https://webst0${sub}.is.autonavi.com/appmaptile?style=6&x=${x}&y=${y}&z=${z}`
-          : `https://webrd0${sub}.is.autonavi.com/appmaptile?lang=zh_cn&size=1&scale=1&style=8&x=${x}&y=${y}&z=${z}`;
+        const q = `x=${x}&y=${y}&z=${z}`;
+        const tileUrl = style6
+          ? `https://webst0${sub}.is.autonavi.com/appmaptile?style=6&${q}`
+          : `https://webrd0${sub}.is.autonavi.com/appmaptile?lang=zh_cn&size=1&scale=1&style=8&${q}`;
+        void isLbl;
         const r = await fetch(tileUrl, { signal: AbortSignal.timeout(8000) });
         if (!r.ok) return sendJson(502, { ok: false, error: 'tile upstream ' + r.status });
         const buf = Buffer.from(await r.arrayBuffer());

@@ -20,6 +20,55 @@
   overflow: hidden; background: #1a2430; cursor: grab;
 }
 .lm-mapwrap:active { cursor: grabbing; }
+/* 引擎瓦片层与覆盖物 */
+.lm-vt { position: absolute; inset: 0; }
+.lm-tile {
+  position: absolute; width: 256px; height: 256px; background: #232a33;
+  user-select: none; -webkit-user-drag: none; outline: none;
+}
+.lm-tile-lbl { mix-blend-mode: screen; pointer-events: none; }
+.lm-pin {
+  position: absolute; transform: translate(-50%, -100%); z-index: 10;
+  filter: drop-shadow(0 3px 4px rgba(0,0,0,.5)); pointer-events: none;
+}
+.lm-acc {
+  position: absolute; border-radius: 50%; z-index: 5; pointer-events: none;
+  background: rgba(88,166,255,.15); border: 1.5px solid rgba(88,166,255,.5);
+  transform: translate(-50%, -50%);
+}
+.lm-mpt {
+  position: absolute; width: 12px; height: 12px; border-radius: 50%; z-index: 11;
+  background: #f0a72e; border: 2px solid #fff; transform: translate(-50%, -50%);
+  pointer-events: none;
+}
+.lm-mline {
+  position: absolute; height: 2px; background: #f0a72e; transform-origin: 0 0;
+  z-index: 10; pointer-events: none; box-shadow: 0 0 4px rgba(240,167,46,.6);
+}
+.lm-mdist {
+  position: absolute; font-size: 10.5px; z-index: 12; white-space: nowrap;
+  background: rgba(13,17,23,.88); border: 1px solid #f0a72e; color: #f0a72e;
+  padding: 2px 6px; border-radius: 6px; transform: translate(-50%, -130%);
+  font-family: ui-monospace, Consolas, monospace; pointer-events: none;
+}
+.lm-mdist-total { border-color: #58a6ff; color: #58a6ff; }
+/* 缩放按钮列（容器内右下） */
+.lm-zoomcol {
+  position: absolute; right: 10px; bottom: 14px; display: flex;
+  flex-direction: column; gap: 6px; z-index: 20;
+}
+.lm-zoomcol .lm-iconbtn { position: static; }
+.lm-iconbtn {
+  width: 36px; height: 36px; border-radius: 9px; cursor: pointer;
+  border: 1px solid var(--border, #3a4a60);
+  background: rgba(20,27,38,.92); color: var(--text, #e8edf2);
+  font-size: 16px; backdrop-filter: blur(4px);
+}
+.lm-btn-warn { background: #9e6a03; border-color: #f0a72e; }
+.lm-scale {
+  margin-left: auto; font-family: ui-monospace, Consolas, monospace;
+  font-size: 10.5px; color: var(--muted, #9db4c8);
+}
 .lm-foot { display: flex; align-items: center; gap: 10px; padding: 6px 10px; }
 .lm-note { font-size: 11px; color: var(--muted, #9db4c8); }
 .lm-btn {
