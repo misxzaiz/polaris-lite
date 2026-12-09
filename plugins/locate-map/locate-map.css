@@ -66,6 +66,50 @@
   font-size: 16px; backdrop-filter: blur(4px);
 }
 .lm-btn-warn { background: #9e6a03; border-color: #f0a72e; }
+/* 路线卡 */
+.lm-routebar {
+  display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+  padding: 8px 10px; background: rgba(63,167,255,.06); border-bottom: 1px solid var(--border, #2a3648);
+  font-size: 12.5px;
+}
+.lm-route-from, .lm-route-to { color: var(--text, #e8edf2); font-weight: 600; max-width: 40%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.lm-route-arrow { color: #3fa7ff; font-size: 11.5px; }
+.lm-nav-btn {
+  margin-left: auto; background: #1f6f4a; color: #fff; border: 1px solid #2a8f5e;
+  border-radius: 7px; padding: 5px 12px; font-size: 12px; cursor: pointer;
+  text-decoration: none; white-space: nowrap;
+}
+.lm-nav-btn:active { background: #2a8f5e; }
+.lm-route {
+  position: absolute; inset: 0; z-index: 9; pointer-events: none;
+  width: 100%; height: 100%;
+}
+.lm-addr {
+  padding: 7px 10px; font-size: 12px; color: var(--muted, #9db4c8);
+  border-top: 1px solid var(--border, #2a3648); background: rgba(255,255,255,.02);
+}
+/* POI 列表 */
+.lm-poilist { border-top: 1px solid var(--border, #2a3648); max-height: 180px; overflow-y: auto; }
+.lm-poirow {
+  display: flex; align-items: center; gap: 8px; padding: 6px 10px;
+  font-size: 12.5px; border-bottom: 1px solid rgba(255,255,255,.04);
+}
+.lm-poirow:last-child { border-bottom: none; }
+.lm-poi-idx {
+  width: 18px; height: 18px; border-radius: 50%; flex: none;
+  background: #3fa7ff; color: #fff; font-size: 10.5px; font-weight: 600;
+  display: flex; align-items: center; justify-content: center;
+}
+.lm-poi-name { color: var(--text, #e8edf2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.lm-poi-dist { margin-left: auto; color: #7fd4a8; font-family: ui-monospace, Consolas, monospace; font-size: 11px; flex: none; }
+/* 蓝色附加标记 */
+.lm-pin-blue { z-index: 9; }
+.lm-mlabel {
+  position: absolute; transform: translate(-50%, 0); z-index: 12;
+  font-size: 10.5px; color: #fff; background: rgba(31,111,74,.92);
+  border: 1px solid #2a8f5e; border-radius: 5px; padding: 1px 5px;
+  white-space: nowrap; pointer-events: none; max-width: 110px; overflow: hidden; text-overflow: ellipsis;
+}
 .lm-scale {
   margin-left: auto; font-family: ui-monospace, Consolas, monospace;
   font-size: 10.5px; color: var(--muted, #9db4c8);

@@ -63,6 +63,15 @@ export function y2lat(y, z) {
 /** 某纬度某层级下每像素多少米 */
 export function mpp(lat, z) { return 156543.03392 * Math.cos(lat * Math.PI / 180) / Math.pow(2, z); }
 
+/** 高德 polyline "lng,lat;lng,lat|lng,lat..." → 段数组 [[[lng,lat],...],...]（GCJ02 原样） */
+export function parsePolyline(s) {
+  if (!s || typeof s !== 'string') return [];
+  return s.split('|').map(seg => seg.split(';').map(pt => {
+    const m = pt.split(',');
+    return [parseFloat(m[0]), parseFloat(m[1])];
+  }).filter(p => Number.isFinite(p[0]) && Number.isFinite(p[1])));
+}
+
 // ── 3. haversine 测距 ────────────────────────────────────────
 export function haver(a1, o1, a2, o2) {
   const R = 6371000, dA = (a2 - a1) * Math.PI / 180, dO = (o2 - o1) * Math.PI / 180;
@@ -80,7 +89,7 @@ export function freeTileUrl(x, y, z, layer) {
     : `https://wprd0${sub}.is.autonavi.com/appmaptile?${q}&style=8`;
 }
 
-// ── 5. 地图引擎（DOM 交互 + 瓦片层 + 标记 + 测距） ──────────
+// ── 5. 地图引擎（DOM 交互 + 瓦片层 + 标记 + 测距 + 路线） ──
 /**
  * createMapEngine(opts)
  *   opts.tileUrl(x, y, z, layer) → string   瓦片 URL（必填）
@@ -89,6 +98,8 @@ export function freeTileUrl(x, y, z, layer) {
  *   opts.zoom 初始层级（默认 16）
  *   opts.height 容器高（默认 320px）——宿主也可自己定 CSS
  *   opts.onChange(state)                    中心/层级变化回调（state={lngWgs,latWgs,z}）
+ *   opts.extraMarkers [{ lng, lat, label, gcj }]  附加标记（gcj=true 时已是 GCJ02 不纠偏）
+ *   opts.route { polyline, color }          路线（polyline="lng,lat;lng,lat|lng,lat..." GCJ02）
  * 返回 engine：{ attach(el), detach(), setLayer, setHome, getCenter, setCenter(lngWgs,latWgs,z), on/off }
  */
 export function createMapEngine(opts = {}) {
@@ -96,12 +107,21 @@ export function createMapEngine(opts = {}) {
   if (!tileUrl) throw new Error('tileUrl required');
 
   const marker = { lngWgs: opts.marker?.lngWgs ?? 0, latWgs: opts.marker?.latWgs ?? 0, acc: opts.marker?.acc ?? 0 };
-  let homeG = w2g(marker.lngWgs, marker.latWgs);
+  let homeG = markerW2G(marker.lngWgs, marker.latWgs);
+  // 附加标记：统一转 GCJ02 存储
+  const extra = (opts.extraMarkers ?? []).map(m => {
+    const g = m.gcj ? [m.lng, m.lat] : w2g(m.lng, m.lat);
+    return { g: [g[0], g[1]], label: m.label ?? '' };
+  });
+  // 路线：polyline "lng,lat;lng,lat|..." → [[ [lng,lat], ... ], ...] GCJ02
+  const route = opts.route ? parsePolyline(opts.route.polyline) : null;
+  const routeColor = opts.route?.color ?? '#3fa7ff';
   const st = {
     gLat: homeG[1], gLng: homeG[0],
     z: opts.zoom ?? 16,
     layer: 'std',
   };
+  function markerW2G(lng, lat, gcj) { return gcj ? [lng, lat] : w2g(lng, lat); }
   let container = null, vt = null;
   let measure = { on: false, pts: [] };
   const listeners = { change: [], layer: [] };
@@ -152,10 +172,53 @@ export function createMapEngine(opts = {}) {
       ac.style.left = px + 'px'; ac.style.top = py + 'px';
       frag.appendChild(ac);
     }
+    // 路线绘制（折线段；跨屏用两倍长度近似 + rotate，长直线段足够直）
+    if (route && route.length) {
+      const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+      svg.setAttribute('class', 'lm-route');
+      for (const seg of route) {
+        if (!seg.length) continue;
+        const d = seg.map((p, i) =>
+          (i === 0 ? 'M' : 'L') + (lng2x(p[0], z) * 256 + ox).toFixed(1) + ' ' + (lat2y(p[1], z) * 256 + oy).toFixed(1)
+        ).join(' ');
+        const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+        path.setAttribute('d', d);
+        path.setAttribute('fill', 'none');
+        path.setAttribute('stroke', routeColor);
+        path.setAttribute('stroke-width', '5');
+        path.setAttribute('stroke-linecap', 'round');
+        path.setAttribute('stroke-linejoin', 'round');
+        const halo = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+        halo.setAttribute('d', d);
+        halo.setAttribute('fill', 'none');
+        halo.setAttribute('stroke', '#fff');
+        halo.setAttribute('stroke-width', '8');
+        halo.setAttribute('stroke-linecap', 'round');
+        halo.setAttribute('stroke-linejoin', 'round');
+        halo.setAttribute('opacity', '0.85');
+        svg.appendChild(halo); svg.appendChild(path);
+      }
+      frag.appendChild(svg);
+    }
+    // 主标记（红水滴）
     const pin = document.createElement('div'); pin.className = 'lm-pin';
     pin.innerHTML = '<svg width="36" height="48" viewBox="0 0 36 48"><path d="M18 2C9.2 2 2 9.2 2 18c0 11 16 28 16 28s16-17 16-28c0-8.8-7.2-16-16-16z" fill="#ff4d4f" stroke="#fff" stroke-width="2"/><circle cx="18" cy="18" r="5.5" fill="#fff"/></svg>';
     pin.style.left = px + 'px'; pin.style.top = py + 'px';
     frag.appendChild(pin);
+    // 附加标记（蓝水滴 + 标签）
+    for (const m of extra) {
+      const ex = lng2x(m.g[0], z) * 256 + ox, ey = lat2y(m.g[1], z) * 256 + oy;
+      const mp = document.createElement('div'); mp.className = 'lm-pin lm-pin-blue';
+      mp.innerHTML = '<svg width="30" height="40" viewBox="0 0 36 48"><path d="M18 2C9.2 2 2 9.2 2 18c0 11 16 28 16 28s16-17 16-28c0-8.8-7.2-16-16-16z" fill="#3fa7ff" stroke="#fff" stroke-width="2"/><circle cx="18" cy="18" r="5.5" fill="#fff"/></svg>';
+      mp.style.left = ex + 'px'; mp.style.top = ey + 'px';
+      frag.appendChild(mp);
+      if (m.label) {
+        const lb = document.createElement('div'); lb.className = 'lm-mlabel';
+        lb.textContent = m.label;
+        lb.style.left = ex + 'px'; lb.style.top = (ey + 2) + 'px';
+        frag.appendChild(lb);
+      }
+    }
     // 测距层
     if (measure.on && measure.pts.length) {
       let prev = null, total = 0;
