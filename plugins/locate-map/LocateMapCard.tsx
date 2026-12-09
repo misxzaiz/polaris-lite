@@ -190,9 +190,8 @@ export function LocateMapCard({ data, title }: { data?: ArtifactData; title?: st
     };
   }, [lat, lng, acc]);
 
-  if (mode === 'loading') {
-    return <div className="lm-card lm-loading">地图加载中…</div>;
-  }
+  // 注意：lm-mapwrap 容器必须在所有非 error 分支都渲染（含 loading）——
+  // 挂载 effect 第一行就要 wrapRef.current；loading 分支提前 return 会拿 null → 误判 error（死锁）。
   if (mode === 'error') {
     return <div className="lm-card">坐标数据异常，无法渲染</div>;
   }
@@ -208,6 +207,7 @@ export function LocateMapCard({ data, title }: { data?: ArtifactData; title?: st
           }}>{lat.toFixed(6)}, {lng.toFixed(6)}{acc ? ` · ±${Math.round(acc)}m` : ''}</span>
       </div>
       <div className="lm-mapwrap" ref={wrapRef} style={mode !== 'map' ? { display: 'none' } : undefined} />
+      {mode === 'loading' && <div className="lm-loading">地图加载中…</div>}
       {mode === 'map' ? (
         <>
           <div className="lm-foot">
@@ -215,7 +215,8 @@ export function LocateMapCard({ data, title }: { data?: ArtifactData; title?: st
             <span className="lm-note">双击放大 · 双指缩放 · 拖拽平移</span>
           </div>
         </>
-      ) : (
+      ) : null}
+      {mode === 'plain' && (
         <div className="lm-plain">
           <div className="lm-plain-coord">{lat.toFixed(6)}, {lng.toFixed(6)}{acc ? `（精度 ±${Math.round(acc)} 米）` : ''}</div>
           <div className="lm-hint">{hint || '正在加载地图…'}</div>
