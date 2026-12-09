@@ -125,6 +125,8 @@ export interface SessionGoal {
   text: string;
   status: 'active' | 'done';
   at: number;
+  /** false=用户原话直存未优化（/goal 首次登记）；AI 首轮应优化后回写并置 true */
+  optimized?: boolean;
 }
 
 function goalKey(sessionId: string): string {
@@ -135,8 +137,8 @@ export async function goalGet(sessionId: string): Promise<SessionGoal | null> {
   return kvGet<SessionGoal>(goalKey(sessionId));
 }
 
-export async function goalSet(sessionId: string, text: string): Promise<boolean> {
-  return kvSet(goalKey(sessionId), { text, status: 'active', at: Date.now() } satisfies SessionGoal);
+export async function goalSet(sessionId: string, text: string, optimized = false): Promise<boolean> {
+  return kvSet(goalKey(sessionId), { text, status: 'active', at: Date.now(), optimized } satisfies SessionGoal);
 }
 
 export async function goalMarkDone(sessionId: string): Promise<boolean> {

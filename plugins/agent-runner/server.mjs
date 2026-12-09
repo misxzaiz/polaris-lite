@@ -1570,13 +1570,19 @@ function syncUserMessage(run, prompt, createdAt, userId, attachments) {
     try {
       const goal = readKvSync('chat-commands', `goal.${run.sessionId}`);
       if (goal && typeof goal.text === 'string' && goal.text.trim() && goal.status === 'active') {
+        const raw = goal.optimized !== true;
         seg('会话目标', `\n\n【会话目标】本会话登记了未完成目标（用户以 /goal 登记，最高优先级任务）：
 ${goal.text.trim().slice(0, 400)}
 执行契约：
 - 一切工作围绕该目标推进；严禁擅自缩小、改写或降低验收标准；
 - 判定目标达成必须有确凿证据（工具返回的验证结果、测试通过等），不许凭感觉结项；
 - 目标全面达成时，必须调用 session_goal 工具（action=done）主动收尾；
-- 目标确实无法推进（如需用户决策）时，明确说明阻塞点，不空转。`);
+- 目标确实无法推进（如需用户决策）时，明确说明阻塞点，不空转。${raw ? `
+目标优化（当前目标为用户原话直存，未优化）：
+- 本轮回复开头先输出优化稿：补验收标准（什么算完成）、拆 3-5 个关键步骤、有歧义处列出你的默认选择；
+- 优化稿必须完整保留用户原始意图，只做具体化，不得缩水或加戏；
+- 紧接着调用 session_goal（action=set，text=优化稿全文）回写落库，然后立即按优化稿开始实施——不等用户答复，用户未回复=默认采用优化稿；
+- 已在实施中途的后续轮次若目标仍未优化，同样按此处理，不中断任务。` : ''}`);
       }
     } catch { /* goal 读取失败：不注入，零影响 */ }
     const shadow = [{ role: 'system', content: sysParts.join('') }];

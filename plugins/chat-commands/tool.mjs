@@ -53,8 +53,8 @@ export function registerSessionGoalTool(registry) {
       if (action === 'set') {
         const text = String(args.text ?? '').trim();
         if (!text) return { ok: false, stdout: '', stderr: 'action=set 需要 text（目标全文）' };
-        host.kv.set(NS, key, { text, status: 'active', at: Date.now() });
-        return { ok: true, stdout: JSON.stringify({ ok: true }), stderr: '' };
+        host.kv.set(NS, key, { text, status: 'active', at: Date.now(), optimized: true });
+        return { ok: true, stdout: JSON.stringify({ ok: true, optimized: true }), stderr: '' };
       }
       return { ok: false, stdout: '', stderr: `unknown action: ${action}（可用：get/done/abandon/set）` };
     },

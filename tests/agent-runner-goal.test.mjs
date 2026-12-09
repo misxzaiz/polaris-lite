@@ -30,6 +30,20 @@ test('P1 注入：seedShadow 读 kv goal.<sessionId> 且仅 active 注入【会�
   assert.match(SRC, /必须调用 session_goal 工具（action=done）主动收尾/, '契约需含「达成即 done」');
 });
 
+/* ── P1c：目标优化（未优化目标先优化再实施，零中断） ────────────────── */
+
+test('P1c 优化：optimized!==true 的目标注入优化指令，AI 回写优化稿后立即实施', () => {
+  // 注入条件区分未优化目标（optimized !== true）
+  assert.match(SRC, /goal\.optimized !== true/, '需按 optimized 标记区分未优化目标');
+  assert.match(SRC, /目标优化（当前目标为用户原话直存，未优化）/, '未优化目标需注入优化指令段');
+  // 优化指令核心契约：补验收标准/拆步骤/不缩水/不等答复
+  assert.match(SRC, /补验收标准（什么算完成）、拆 3-5 个关键步骤/, '优化指令需含补验收标准+拆步骤');
+  assert.match(SRC, /不得缩水或加戏/, '优化稿必须保留原始意图（不缩水）');
+  assert.match(SRC, /不等用户答复，用户未回复=默认采用优化稿/, '优化后立即实施，不等答复（零中断）');
+  // 回写通道：session_goal set 且工具侧落库带 optimized:true
+  assert.match(SRC, /action=set，text=优化稿全文/, '需指引 AI 用 session_goal set 回写优化稿');
+});
+
 /* ── P2/P3：验收轮门禁（结构断言） ─────────────────────────────────────── */
 
 test('P2/P3 门禁：goalGate 在收敛分支拦截 + 上限防死循环 + 外部裁判', () => {
