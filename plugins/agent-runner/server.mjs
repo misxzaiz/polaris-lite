@@ -835,6 +835,44 @@ function syncUserMessage(run, prompt, createdAt, userId, attachments) {
           stdout: capText(String(r.result ?? '')),
         });
       };
+      // ---- goal 闭环（2026-12-09，P2/P3：验收轮+自动续跑，Codex Goal 模式同款）----
+      // 位置说明：本段 helper 定义在 runLoop 主循环外；收敛分支（无工具调用的 break 前）
+      // 调 goalGate() 检查 /goal 目标状态——仍 active 则注入验收提示词并 continue
+      // 续跑（模型在下一轮对照目标自查：确凿达成→session_goal(done)；未达→继续推进）。
+      // goalCycles 防死循环：每 run 最多驱动 3 轮验收续跑；达成/放弃后本函数返回 false 放行收敛。
+      const GOAL_MAX_CYCLES = 3;
+      let goalCycles = 0;
+      const goalRead = () => {
+        try {
+          const g = readKvSync('chat-commands', `goal.${run.sessionId}`);
+          return (g && typeof g.text === 'string' && g.status === 'active') ? g : null;
+        } catch { return null; }
+      };
+      const goalGate = () => {
+        const goal = goalRead();
+        if (!goal) return false; // 无目标/已done/已放弃：放行收敛
+        if (goalCycles >= GOAL_MAX_CYCLES) {
+          // 达上限：注入汇报指令但不拦收敛（下一轮模型交总结，然后 run 结束）
+          run.shadow.push({
+            role: 'user',
+            content: `（系统提示：当前日期时间 ${new Date().toLocaleString('zh-CN', { hour12: false })}，宿主本地时区。）\n（系统：目标「${goal.text.slice(0, 60)}」的自动验收续跑已达上限（${GOAL_MAX_CYCLES} 轮）。请基于当前进展直接向用户汇报：已完成的部分、剩余缺口、建议的下一步；不要继续调用工具。）`,
+          });
+          audit({ op: 'goal-cycle-limit', sessionId: run.sessionId, cycles: goalCycles });
+          return false;
+        }
+        goalCycles += 1;
+        audit({ op: 'goal-verify-cycle', sessionId: run.sessionId, cycle: goalCycles });
+        emitEvent(run, 'message.continued', { sessionId, messageId: assistantId, attempt: goalCycles, max: GOAL_MAX_CYCLES, reason: 'goal-verify' });
+        run.shadow.push({
+          role: 'user',
+          content: `（系统提示：当前日期时间 ${new Date().toLocaleString('zh-CN', { hour12: false })}，宿主本地时区。）\n（系统：goal 自动验收轮 ${goalCycles}/${GOAL_MAX_CYCLES}。请对照会话目标逐条验收：「${goal.text.slice(0, 300)}」\n` +
+            '- 已全面达成且有确凿证据（工具返回的验证结果/测试通过等）→ 调用 session_goal 工具 action=done，然后向用户汇报完成摘要；\n' +
+            '- 未达成 → 用一两句话说明缺口，然后直接继续推进目标（继续调用所需工具干活），不要询问用户是否继续；\n' +
+            '- 确实被阻塞（需用户决策/权限不足）→ 说明阻塞点并停下。\n' +
+            '严禁缩小或降低目标的验收标准；做计划、重新措辞不算进展。）',
+        });
+        return true; // 拦下收敛：主循环 continue，带着验收提示词再干
+      };
       for (; !signal.aborted; turn += 1) {
         run.turnStartedAt = Date.now();
         // 触发压缩（先压再请求；水位达阈值 + 未熔断；失败非破坏回滚）
@@ -943,6 +981,10 @@ function syncUserMessage(run, prompt, createdAt, userId, attachments) {
             }
             emitEvent(run, 'message.truncated', { sessionId, messageId: assistantId, reason: 'length', text: '回复因达到单次输出上限（max_tokens）被截断。发送「继续」可接续。' });
           }
+          // goal 闭环：正文收敛前过目标门禁——/goal 目标仍 active 时注入验收提示词
+          // 并 continue 续跑（goalGate 详见上方定义）；无目标/已 done/达上限则放行。
+          if (signal.aborted) { emitRunDone(run, { interrupted: true }); return; }
+          if (goalGate()) continue;
           break;
         }
 
@@ -978,6 +1020,9 @@ function syncUserMessage(run, prompt, createdAt, userId, attachments) {
           if (hasText) {
             toolOnlyStreak = 0;
             run.shadow.push({ role: 'assistant', content: result.text });
+            // goal 闭环：护栏收敛点同样过目标门禁（与主收敛分支同口径）
+            if (signal.aborted) { emitRunDone(run, { interrupted: true }); return; }
+            if (goalGate()) continue;
             break;
           }
           continue; // 空正文 + 全重复：不发正文（无 delta），直接下一轮（nudge 在 shadow 里）
@@ -1441,6 +1486,22 @@ function syncUserMessage(run, prompt, createdAt, userId, attachments) {
         seg('长期记忆', `\n\n${lm.trim()}`);
       }
     } catch { /* 记忆服务不可用：无注入继续 */ }
+    // 会话目标（/goal，2026-12-09 goal 闭环 P1）：chat-commands 前端旁听把
+    // goal.<sessionId> 落 kv（{text,status,at}）。此处 active 目标注入系统提示词，
+    // 让 AI 每轮背着目标干活——此前 kv 写完没人读，/goal 纯便签（用户实锤反馈）。
+    // 注入契约参照 Codex Goal 模式：不许缩水目标、完成需硬证据、达成即调 session_goal(done)。
+    try {
+      const goal = readKvSync('chat-commands', `goal.${run.sessionId}`);
+      if (goal && typeof goal.text === 'string' && goal.text.trim() && goal.status === 'active') {
+        seg('会话目标', `\n\n【会话目标】本会话登记了未完成目标（用户以 /goal 登记，最高优先级任务）：
+${goal.text.trim().slice(0, 400)}
+执行契约：
+- 一切工作围绕该目标推进；严禁擅自缩小、改写或降低验收标准；
+- 判定目标达成必须有确凿证据（工具返回的验证结果、测试通过等），不许凭感觉结项；
+- 目标全面达成时，必须调用 session_goal 工具（action=done）主动收尾；
+- 目标确实无法推进（如需用户决策）时，明确说明阻塞点，不空转。`);
+      }
+    } catch { /* goal 读取失败：不注入，零影响 */ }
     const shadow = [{ role: 'system', content: sysParts.join('') }];
     // 多轮会话 shadow 延续：同会话上一 run 的 shadow 仍在（服务端常驻），优先续用——
     // 它包含完整工具调用过程（前端 history 只有可见文本，工具结果会丢）。

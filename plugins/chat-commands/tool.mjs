@@ -18,7 +18,9 @@ export function registerSessionGoalTool(registry) {
         description:
           '会话目标（/goal）的查询与收尾。约定：用户消息以「/goal <目标>」开头 = 该目标已由前端正式登记，' +
           '立即开始实施、不要等待确认；消息为「/goal-done」表示目标已完成，「/goal-abandon」表示放弃；' +
-          '裸「/goal」表示用户想查看当前目标。需要回顾目标原文、或主动更新目标状态时调用本工具。',
+          '裸「/goal」表示用户想查看当前目标。需要回顾目标原文、或主动更新目标状态时调用本工具。' +
+          '重要：当本会话有 active 目标且你已用确凿证据（工具返回的验证结果/测试通过等）确认目标全面达成时，' +
+          '必须主动调用本工具 action=done 收尾（不等用户发 /goal-done）。',
         parameters: {
           type: 'object',
           properties: {
