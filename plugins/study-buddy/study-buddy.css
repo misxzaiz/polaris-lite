@@ -413,6 +413,10 @@
 .sb-section__media { margin: 10px 0 0; }
 .sb-section__media img, .sb-section__media video { width: 100%; max-height: 320px; object-fit: contain; border-radius: var(--sb-radius-s); border: 1px solid var(--sb-border); background: var(--sb-panel-2); display: block; }
 .sb-section__media figcaption { font-size: 12px; color: var(--sb-dim); margin-top: 5px; text-align: center; }
+/* 小图模式（讲师插画类）：约3字宽的小卡，不占整行，多张自动并排 */
+.sb-section__media.sb-media--thumb { display: inline-block; max-width: 96px; margin: 6px 8px 0 0; vertical-align: top; }
+.sb-section__media.sb-media--thumb img { width: 96px; height: 96px; object-fit: cover; border-radius: 10px; }
+.sb-section__media.sb-media--thumb figcaption { font-size: 10px; margin-top: 3px; text-align: center; line-height: 1.4; }
 .sb-section__speak { flex: none; }
 
 .sb-audiobar { display: flex; flex-wrap: wrap; gap: 7px; margin-top: 12px; padding-top: 10px; border-top: 1px dashed var(--sb-border); }

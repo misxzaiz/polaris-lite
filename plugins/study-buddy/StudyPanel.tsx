@@ -77,7 +77,7 @@ function renderText(text: string | undefined, vars: Record<string, string>): str
 type SbBlock =
   | { type: 'text'; text: string }
   | { type: 'quote'; text: string }
-  | { type: 'image'; url: string; caption?: string }
+  | { type: 'image'; url: string; caption?: string; size?: 'thumb' }
   | { type: 'video'; url: string; caption?: string }
   | { type: 'svg'; svg: string };
 interface LessonSection { h: string; blocks: SbBlock[] }
@@ -722,7 +722,7 @@ export function StudyPanel() {
               if (b.type === 'svg') return <div key={bi} className="sb-section__svg" dangerouslySetInnerHTML={{ __html: safeSvg(b.svg) }} />;
               if (b.type === 'image') {
                 return (
-                  <figure key={bi} className="sb-section__media">
+                  <figure key={bi} className={`sb-section__media${b.size === 'thumb' ? ' sb-media--thumb' : ''}`}>
                     <img src={b.url} alt={b.caption ?? ''} loading="lazy" />
                     {b.caption ? <figcaption>{b.caption}</figcaption> : null}
                   </figure>

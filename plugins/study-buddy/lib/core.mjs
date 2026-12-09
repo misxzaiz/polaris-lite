@@ -71,7 +71,8 @@ export function normalizeBlock(raw, label = 'block') {
   if (type === 'image' || type === 'video') {
     const url = checkMediaUrl(raw.url ?? raw.src, label);
     const caption = asTrimmed(raw.caption).slice(0, 300);
-    return { type, url, caption };
+    const size = asTrimmed(raw.size).toLowerCase() === 'thumb' ? 'thumb' : '';
+    return size ? { type, url, caption, size } : { type, url, caption };
   }
   // svg
   const svg = typeof raw.svg === 'string' ? checkSvg(raw.svg, label) : '';
