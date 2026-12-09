@@ -467,3 +467,75 @@
   .sb-statbar__v { font-size: 14px; }
   .sb-section__media img, .sb-section__media video { max-height: 240px; }
 }
+
+/* ── 2026-12-09 交互优化：阅读进度 / 跨课程导航 / 热区 ── */
+/* 阅读进度条（吸顶栏下细线） */
+.sb-progress {
+  position: sticky;
+  top: 86px;
+  z-index: 7;
+  display: flex; align-items: center; gap: 8px;
+  margin: 0 14px 10px;
+  height: 18px;
+}
+.sb-progress__bar {
+  height: 4px; border-radius: 999px;
+  background: var(--sb-accent);
+  box-shadow: 0 0 0 3px var(--sb-accent-soft);
+  transition: width .25s ease;
+  min-width: 4px;
+}
+.sb-progress__txt { font-size: 11px; color: var(--sb-dim); flex: none; }
+/* 段落按钮/课程卡：移动端热区加大（视觉不变大，透明外扩） */
+.sb-btn { position: relative; }
+.sb-btn::after { content: ''; position: absolute; inset: -6px; border-radius: inherit; }
+.sb-iconbtn { position: relative; }
+.sb-iconbtn::after { content: ''; position: absolute; inset: -5px; border-radius: inherit; }
+.sb-chip { position: relative; }
+.sb-chip::after { content: ''; position: absolute; inset: -4px; border-radius: inherit; }
+/* 语音错误提示常显小卡（不只一行字，手机可读） */
+.sb-msg {
+  background: var(--sb-panel);
+  border: 1px dashed var(--sb-warn);
+  border-radius: var(--sb-radius-s);
+  padding: 7px 10px;
+}
+/* 已学完按钮状态 */
+.sb-btn--done { color: var(--sb-ok); border-color: var(--sb-ok); background: var(--sb-panel-2); opacity: 1; }
+.sb-btn--done:disabled { opacity: 1; }
+/* ── 跨课程导航（上一篇/下一篇） ── */
+.sb-nav2 {
+  background: var(--sb-panel);
+  border: 1px solid var(--sb-border);
+  border-radius: var(--sb-radius);
+  padding: 12px 14px;
+  margin-top: 14px;
+  box-shadow: var(--sb-shadow-soft);
+}
+.sb-nav2__head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px; }
+.sb-nav2__title { font: var(--sb-font-title); font-size: 15px; }
+.sb-nav2__scope { display: flex; gap: 6px; }
+.sb-nav2__scope .sb-chip { padding: 3px 10px; font-size: 12px; }
+.sb-nav2__row { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.sb-nav2__btn {
+  display: flex; align-items: center; gap: 8px;
+  text-align: left;
+  border: 1px solid var(--sb-border);
+  background: var(--sb-panel-2);
+  color: var(--sb-text);
+  border-radius: var(--sb-radius-s);
+  padding: 9px 11px;
+  min-height: 44px;
+  transition: border-color .15s ease;
+}
+.sb-nav2__btn:hover:not(:disabled) { border-color: var(--sb-accent); }
+.sb-nav2__btn--next { text-align: right; justify-content: flex-end; }
+.sb-nav2__btn--next .sb-nav2__txt { display: flex; flex-direction: column; align-items: flex-end; }
+.sb-nav2__btn:disabled { opacity: 0.5; }
+.sb-nav2__txt { display: flex; flex-direction: column; min-width: 0; flex: 1; }
+.sb-nav2__k { font-size: 11px; color: var(--sb-dim); }
+.sb-nav2__t { font-size: 13px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+@media (max-width: 420px) {
+  .sb-nav2__row { grid-template-columns: 1fr; }
+  .sb-nav2__btn--next .sb-nav2__txt { align-items: flex-end; }
+}

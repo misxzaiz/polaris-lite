@@ -120,12 +120,18 @@ export function StudyPanel() {
   const [, setLoading] = useState(false);
   const [msg, setMsg] = useState('');
   const [cats, setCats] = useState<string[]>([]);
+  // 跨课程导航：拉一次全量索引（99 门内一次够），支持同分类/全局两种切换范围
+  const [index, setIndex] = useState<LessonSummary[]>([]);
+  const [navScope, setNavScope] = useState<'cat' | 'all'>('cat');
   const [theme, setTheme] = useState<string>(loadTheme);
   const [copied, setCopied] = useState(false);
   const [ttsBusy, setTtsBusy] = useState(false);
   const [ttsErr, setTtsErr] = useState('');
   const [audio, setAudio] = useState<{ seg: number } | null>(null);
+  const [viewSeg, setViewSeg] = useState(0);
+  const [maxSeen, setMaxSeen] = useState(0);
   const audioRef = useRef<HTMLAudioElement | null>(null);
+  const scrollToSectionRef = useRef<((i: number) => void) | null>(null);
   const viewRef = useRef(view);
   viewRef.current = view;
   useEffect(() => { try { localStorage.setItem(SB_THEME_KEY, theme); } catch { /* ignore */ } }, [theme]);
@@ -158,6 +164,12 @@ export function StudyPanel() {
         const merged = new Set([...prev, ...catsSet]);
         return [...merged].sort();
       });
+      // 全量索引兜底合并（索引拉取失败时这里仍能补齐分类）
+      setIndex((prev) => {
+        const seen = new Set(prev.map((p) => p.id));
+        const merged = [...prev, ...(j.items ?? []).filter((it: LessonSummary) => !seen.has(it.id))];
+        return merged;
+      });
       setMsg('');
     } catch {
       setMsg('加载失败，稍后再试');
@@ -175,6 +187,20 @@ export function StudyPanel() {
 
   useEffect(() => { void loadTemplate(); void loadStats(); void loadList({ page: 1 }); /* eslint-disable-line */ }, []);
 
+  // 全量索引：分类 chips 与上一篇/下一篇都用它（当前页 cats 会导致翻页后分类消失/按钮失效）
+  useEffect(() => {
+    (async () => {
+      try {
+        const r = await fetch('/api/study/lessons?page=1&size=100');
+        if (!r.ok) return;
+        const j = await r.json();
+        const items: LessonSummary[] = j?.items ?? [];
+        setIndex(items);
+        setCats([...new Set(items.map((it) => it.cat).filter(Boolean))].sort());
+      } catch { /* 索引失败时退回旧行为：cats 由当前页补充 */ }
+    })();
+  }, []);
+
   const openLesson = useCallback(async (id: string) => {
     setLoading(true);
     try {
@@ -182,6 +208,7 @@ export function StudyPanel() {
       if (!r.ok) { setMsg('课程不存在或已删除'); return; }
       const j = await r.json();
       setView({ page: 'detail', lesson: j.lesson, stat: j.stat });
+      setViewSeg(0); setMaxSeen(0); setAudio(null); // 切课重置段位/进度/语音
       void fetch(`/api/study/lessons/${encodeURIComponent(id)}/mark`, {
         method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'view' }),
       }).then(() => loadStats()).catch(() => { /* ignore */ });
@@ -236,26 +263,29 @@ export function StudyPanel() {
       if (!text.trim()) { setTtsErr('该段没有可朗读的文字'); return; }
       const r1 = await fetch('/api/voice-tts/speak', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ text: text.slice(0, 1800), voice: 'xiaochen' }),
+        body: JSON.stringify({ text: text.slice(0, 1800), voice: 'mimo_default' }),
       });
       const j1 = await r1.json().catch(() => null);
+      if (r1.status === 401) { setTtsErr('语音需要登录后使用'); return; }
+      if (r1.status === 500 && j1?.code === 'NO_API_KEY') { setTtsErr('语音未配置：请在「电台」面板填入语音服务 Key'); return; }
       const outFile = j1?.outFile ?? j1?.data?.outFile;
-      if (!outFile) { setTtsErr('语音合成失败'); return; }
+      if (!outFile) { setTtsErr(`语音合成失败${j1?.error ? `：${String(j1.error).slice(0, 80)}` : ''}`); return; }
       const r2 = await fetch('/api/media/push', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ path: outFile, title: `陪读-第${i + 1}段` }),
       });
       const j2 = await r2.json().catch(() => null);
       const url = j2?.url ?? j2?.data?.url;
-      if (!url) { setTtsErr('语音文件推送失败'); return; }
+      if (!url) { setTtsErr(`语音文件推送失败${j2?.error ? `：${String(j2.error).slice(0, 80)}` : ''}`); return; }
       const a = new Audio(url);
       audioRef.current = a;
       setAudio({ seg: i });
       a.onended = () => { setAudio(null); audioRef.current = null; };
       a.onerror = () => { setAudio(null); audioRef.current = null; setTtsErr('音频播放失败'); };
       await a.play();
-    } catch {
-      setTtsErr('语音服务暂不可用');
+    } catch (e) {
+      const m = String((e as Error)?.message ?? e);
+      setTtsErr(/Failed to fetch|NetworkError|Load failed/i.test(m) ? '语音服务不可用（voice-tts 插件未运行或网络异常）' : '语音服务暂不可用');
     } finally {
       setTtsBusy(false);
     }
@@ -272,6 +302,44 @@ export function StudyPanel() {
     ].join('\n');
     try { await navigator.clipboard.writeText(text); setCopied(true); setTimeout(() => setCopied(false), 1600); } catch { /* ignore */ }
   }, [audio]);
+
+  // ── 跨课程导航：同分类/全局 两种范围，按 index 顺序取前后一篇 ──
+  // 注意：此处只用 state（view），不读 viewRef（ref 在渲染期读取不触发更新，且在列表分支早退后
+  // 详情分支才用得到；全部基于 state 计算保证钩子顺序稳定，避免切详情时组件崩溃）。
+  const curLesson = view.lesson;
+  const navPool = navScope === 'cat' && curLesson?.cat
+    ? index.filter((it) => it.cat === curLesson.cat)
+    : index;
+  const navIdx = curLesson ? navPool.findIndex((it) => it.id === curLesson.id) : -1;
+  const prevLesson = navIdx > 0 ? navPool[navIdx - 1] : null;
+  const nextLesson = navIdx >= 0 && navIdx < navPool.length - 1 ? navPool[navIdx + 1] : null;
+  const goLesson = useCallback(async (id: string) => {
+    stopAudio();
+    await openLesson(id);
+    // 切课后回到顶部（吸顶栏不遮挡）
+    requestAnimationFrame(() => {
+      const root = document.querySelector('.sb-root');
+      if (root) root.scrollTo({ top: 0, behavior: 'auto' });
+    });
+  }, [openLesson, stopAudio]);
+
+  // 桌面键盘：←/→ 切段落，[ ] 切课程
+  useEffect(() => {
+    if (view.page !== 'detail') return;
+    const onKey = (e: KeyboardEvent) => {
+      const t = e.target as HTMLElement | null;
+      if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT')) return;
+      const l = viewRef.current.lesson;
+      if (!l) return;
+      const seg = audio?.seg ?? 0;
+      if (e.key === 'ArrowLeft' && seg > 0) { e.preventDefault(); scrollToSectionRef.current?.(seg - 1); }
+      else if (e.key === 'ArrowRight' && seg < l.sections.length - 1) { e.preventDefault(); scrollToSectionRef.current?.(seg + 1); }
+      else if (e.key === '[') { const p = navPool[navIdx - 1]; if (p) void goLesson(p.id); }
+      else if (e.key === ']') { const n = navPool[navIdx + 1]; if (n) void goLesson(n.id); }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [view.page, audio?.seg, navIdx, navPool, goLesson]);
 
   // ── 渲染：列表 ──
   if (view.page === 'list') {
@@ -381,9 +449,14 @@ export function StudyPanel() {
 
   // ── 渲染：详情 ──
   const lesson = view.lesson!;
-  const cur = audio?.seg ?? 0;
+  const cur = audio?.seg ?? viewSeg;
   /** 目录导航：滚动到对应段（找到最近的可滚动祖先容器） */
   const scrollToSection = (i: number) => {
+    setViewSeg(i); // 目录/段导航点击即视为「当前段」（不依赖语音状态）
+    scrollToSectionRef.current = _scrollToSection;
+    _scrollToSection(i);
+  };
+  const _scrollToSection = (i: number) => {
     const el = document.getElementById(`sb-sec-${i}`);
     if (!el) return;
     const scroller = el.closest('.shell-panel') ?? el.closest('.sb-root') ?? el.parentElement;
@@ -392,6 +465,9 @@ export function StudyPanel() {
   };
   const sec = lesson.sections[cur];
   const tpl = template.enabled ? template : null;
+  // 阅读进度：以“已出现过的最大段号”计，避免回看上一段时进度倒退（state 版，钩子顺序稳定）
+  const seen = Math.max(maxSeen, cur);
+  const progress = lesson.sections.length > 1 ? Math.round(((seen + 1) / lesson.sections.length) * 100) : 100;
   const cheerText = tpl?.cheer.text
     ? renderText(tpl.cheer.text, { lessonTitle: lesson.title, sectionTitle: sec?.h ?? '', course: '陪读知识库' })
     : '';
@@ -436,6 +512,14 @@ export function StudyPanel() {
         <span>上次 {fmtTime(view.stat?.lastAt)}</span>
         {view.stat?.done ? <span className="sb-detailmeta__done">已学完</span> : null}
       </div>
+
+      {/* 阅读进度条：吸顶栏下方细线，随已读最大段推进 */}
+      <div className="sb-progress" role="progressbar" aria-valuenow={progress} aria-valuemin={0} aria-valuemax={100}>
+        <div className="sb-progress__bar" style={{ width: `${progress}%` }} />
+        <span className="sb-progress__txt">{progress}% · 第 {cur + 1}/{lesson.sections.length} 段</span>
+      </div>
+      {/* 推进 maxSeen（渲染期 setState 需谨慎：仅当确实增大时触发一次） */}
+      <MaxSeenSync seen={seen} onSeen={(v) => setMaxSeen(v)} />
 
       {tpl?.cheer && (cheerText || tpl.cheer.media) ? (
         <div className="sb-cheer">
@@ -511,17 +595,67 @@ export function StudyPanel() {
         <div className="sb-aid__title">让 AI 带我学当前段</div>
         <textarea className="sb-aid__ta" readOnly value={`请带我学习《${lesson.title}》第 ${cur + 1} 段${sec?.h ? `「${sec.h}」` : ''}。先讲核心，再结合图表解释，出 1 道小题考我，答对再继续。`} rows={3} onFocus={(e) => e.target.select()} />
         <div className="sb-aid__row">
-          <button type="button" className="sb-btn sb-btn--primary" onClick={() => void copyPrompt()}>{copied ? '已复制' : '复制提示词'}</button>
-          <button type="button" className="sb-btn" onClick={() => { void mark('read'); void mark('done', { done: true }); }}>标记本课已学完</button>
+          <button type="button" className="sb-btn sb-btn--primary" onClick={() => void copyPrompt()}>{copied ? '已复制，去对话框粘贴' : '复制提示词给 AI'}</button>
+          <button
+            type="button"
+            className={`sb-btn${view.stat?.done ? ' sb-btn--done' : ''}`}
+            disabled={!!view.stat?.done}
+            title={view.stat?.done ? '本课已标记学完' : '记录为已学完'}
+            onClick={() => { void mark('read'); void mark('done', { done: true }); }}
+          >{view.stat?.done ? '已学完 ✓' : '标记本课已学完'}</button>
           <button type="button" className="sb-btn" onClick={() => void mark('read')}>记录读完一次</button>
+        </div>
+      </div>
+
+      {/* 跨课程导航：上一篇/下一篇（默认同分类，可切全局） */}
+      <div className="sb-nav2" data-testid="sb-nav2">
+        <div className="sb-nav2__head">
+          <span className="sb-nav2__title">继续阅读</span>
+          <div className="sb-nav2__scope" role="group" aria-label="导航范围">
+            <button type="button" className={`sb-chip${navScope === 'cat' ? ' sb-chip--on' : ''}`} onClick={() => setNavScope('cat')}>同分类</button>
+            <button type="button" className={`sb-chip${navScope === 'all' ? ' sb-chip--on' : ''}`} onClick={() => setNavScope('all')}>全局</button>
+          </div>
+        </div>
+        <div className="sb-nav2__row">
+          <button
+            type="button"
+            className="sb-nav2__btn"
+            disabled={!prevLesson}
+            title={prevLesson ? prevLesson.title : '已是第一篇'}
+            onClick={() => { if (prevLesson) void goLesson(prevLesson.id); }}
+          >
+            <Icon name="left" />
+            <span className="sb-nav2__txt">
+              <span className="sb-nav2__k">上一篇</span>
+              <span className="sb-nav2__t">{prevLesson ? prevLesson.title : '已是第一篇'}</span>
+            </span>
+          </button>
+          <button
+            type="button"
+            className="sb-nav2__btn sb-nav2__btn--next"
+            disabled={!nextLesson}
+            title={nextLesson ? nextLesson.title : '已是最后一篇'}
+            onClick={() => { if (nextLesson) void goLesson(nextLesson.id); }}
+          >
+            <span className="sb-nav2__txt">
+              <span className="sb-nav2__k">下一篇</span>
+              <span className="sb-nav2__t">{nextLesson ? nextLesson.title : '已是最后一篇'}</span>
+            </span>
+            <Icon name="right" />
+          </button>
         </div>
       </div>
     </div>
   );
 }
 
-/** 小测盒子：选择 → 交卷判分 → 记录 */
-function QuizBox({ quiz, onSubmitted, onMarkRead }: { quiz: QuizItem[]; onSubmitted: () => void; onMarkRead: () => void }) {
+/** maxSeen 同步小组件：把“已读最大段”收敛进 state（避免渲染期直接 setState） */
+function MaxSeenSync({ seen, onSeen }: { seen: number; onSeen: (v: number) => void }) {
+  useEffect(() => { onSeen(seen); }, [seen, onSeen]);
+  return null;
+}
+
+/** 小测盒子：选择 → 交卷判分 → 记录 */function QuizBox({ quiz, onSubmitted, onMarkRead }: { quiz: QuizItem[]; onSubmitted: () => void; onMarkRead: () => void }) {
   const [answers, setAnswers] = useState<Record<number, number>>({});
   const [done, setDone] = useState(false);
   useEffect(() => { setAnswers({}); setDone(false); }, [quiz]);
