@@ -50,7 +50,7 @@ export function createServerPart(options = {}) {
         },
       },
       noApproval: true,
-      async invoke({ args, run, call }) {
+      async invoke({ args, run, call, host }) {
         const lat = Number(args.lat), lng = Number(args.lng);
         if (!Number.isFinite(lat) || !Number.isFinite(lng) || Math.abs(lat) > 90 || Math.abs(lng) > 180) {
           return { ok: false, stdout: '', stderr: '[地图失败] 坐标非法：lat=' + args.lat + ' lng=' + args.lng };
