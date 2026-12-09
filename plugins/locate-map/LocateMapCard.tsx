@@ -48,8 +48,8 @@ function lat2px(lat: number, z: number) {
   return TILE * (0.5 - Math.log((1 + s) / (1 - s)) / (4 * Math.PI)) * Math.pow(2, z);
 }
 
-export function LocateMapCard({ artifact }: { artifact: { title?: string; data?: ArtifactData } }) {
-  const d = artifact?.data;
+export function LocateMapCard({ data, title }: { data?: ArtifactData; title?: string }) {
+  const d = data;
   const wrapRef = useRef<HTMLDivElement>(null);
   const [mode, setMode] = useState<'loading' | 'map' | 'plain' | 'error'>('loading');
   const [hint, setHint] = useState('');
@@ -57,7 +57,7 @@ export function LocateMapCard({ artifact }: { artifact: { title?: string; data?:
   const stateRef = useRef({ sat: false });
 
   const lat = d?.lat ?? 0, lng = d?.lng ?? 0, acc = d?.acc ?? 0;
-  const label = d?.label || artifact?.title || '位置';
+  const label = d?.label || title || '位置';
 
   useEffect(() => { stateRef.current.sat = sat; }, [sat]);
 
@@ -173,7 +173,7 @@ export function LocateMapCard({ artifact }: { artifact: { title?: string; data?:
       .then(r => r.json())
       .then(j => {
         if (dead) return;
-        if (j?.hasKey) { setMode('map'); setHint(''); draw(); }
+        if (j?.hasKey) { setMode('map'); setHint(''); requestAnimationFrame(() => draw()); }
         else { setMode('plain'); setHint('未配置高德 Web key——在「定位地图」面板配置后即可渲染交互地图'); }
       })
       .catch(() => { if (!dead) { setMode('plain'); setHint('地图服务暂不可用'); } });
@@ -207,9 +207,9 @@ export function LocateMapCard({ artifact }: { artifact: { title?: string; data?:
             navigator.clipboard?.writeText(txt).catch(() => undefined);
           }}>{lat.toFixed(6)}, {lng.toFixed(6)}{acc ? ` · ±${Math.round(acc)}m` : ''}</span>
       </div>
+      <div className="lm-mapwrap" ref={wrapRef} style={mode !== 'map' ? { display: 'none' } : undefined} />
       {mode === 'map' ? (
         <>
-          <div className="lm-mapwrap" ref={wrapRef} />
           <div className="lm-foot">
             <button className="lm-btn" onClick={() => setSat(v => !v)}>{sat ? '标准图' : '卫星图'}</button>
             <span className="lm-note">双击放大 · 双指缩放 · 拖拽平移</span>
@@ -218,7 +218,7 @@ export function LocateMapCard({ artifact }: { artifact: { title?: string; data?:
       ) : (
         <div className="lm-plain">
           <div className="lm-plain-coord">{lat.toFixed(6)}, {lng.toFixed(6)}{acc ? `（精度 ±${Math.round(acc)} 米）` : ''}</div>
-          <div className="lm-hint">{hint}</div>
+          <div className="lm-hint">{hint || '正在加载地图…'}</div>
         </div>
       )}
     </div>
