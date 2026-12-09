@@ -840,28 +840,81 @@ function syncUserMessage(run, prompt, createdAt, userId, attachments) {
       // 调 goalGate() 检查 /goal 目标状态——仍 active 则注入验收提示词并 continue
       // 续跑（模型在下一轮对照目标自查：确凿达成→session_goal(done)；未达→继续推进）。
       // goalCycles 防死循环：每 run 最多驱动 3 轮验收续跑；达成/放弃后本函数返回 false 放行收敛。
-      const GOAL_MAX_CYCLES = 3;
+      const GOAL_MAX_CYCLES = 3; // 续跑总轮数上限（自查+裁判驱动合计）
+      const GOAL_MAX_JUDGE = 2; // 外部验收裁决次数上限
       let goalCycles = 0;
+      let goalJudges = 0;
       const goalRead = () => {
         try {
           const g = readKvSync('chat-commands', `goal.${run.sessionId}`);
           return (g && typeof g.text === 'string' && g.status === 'active') ? g : null;
         } catch { return null; }
       };
-      const goalGate = () => {
+      /** 外部验收裁判：独立 AI 调用裁决目标是否达成。返回 {done, gaps}；失败返回 null（放行收敛，宁缺勿滥）。 */
+      const goalJudge = async (goal, finalText) => {
+        if (!run.engine?.complete || !run.model) return null;
+        if (goalJudges >= GOAL_MAX_JUDGE) return null;
+        goalJudges += 1;
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 20_000);
+        timer.unref?.();
+        try {
+          const system = '你是目标验收裁判。给定「目标」和「执行 AI 的最终产出」，独立判断目标是否已全面达成。' +
+            '注意：产出里包含执行 AI 的全部过程（工具调用结果、正文）。只有当产出示踪目标的核心要求均有确凿完成证据时才判 done。' +
+            '执行 AI 自称完成但无证据支撑的，不算。只输出一行 JSON，格式 {"done":true|false,"gaps":"未达成时的缺口，一句话"}，不要任何其他文字。';
+          const user = `目标：${goal.text.slice(0, 600)}\n\n执行 AI 的最终产出（含过程痕迹）：\n${String(finalText ?? '').slice(0, 4000)}`;
+          const r = await run.engine.complete({
+            model: run.model,
+            system, user,
+            maxTokens: 200,
+            signal: controller.signal,
+          });
+          const m = /\{[\s\S\*]}/.exec(String(r?.text ?? ''));
+          if (!m) return null;
+          const parsed = JSON.parse(m[0]);
+          const done = parsed?.done === true;
+          audit({ op: 'goal-judge', sessionId: run.sessionId, judge: goalJudges, verdict: done ? 'done' : 'gaps', gaps: String(parsed?.gaps ?? '').slice(0, 120) });
+          return { done, gaps: String(parsed?.gaps ?? '').slice(0, 300) };
+        } catch (e) {
+          audit({ op: 'goal-judge-fail', sessionId: run.sessionId, judge: goalJudges, error: String(e?.message ?? e).slice(0, 80) });
+          return null;
+        } finally { clearTimeout(timer); }
+      };
+      const goalGate = async () => {
         const goal = goalRead();
         if (!goal) return false; // 无目标/已done/已放弃：放行收敛
-        if (goalCycles >= GOAL_MAX_CYCLES) {
-          // 达上限：注入汇报指令但不拦收敛（下一轮模型交总结，然后 run 结束）
+        if (goalCycles > 0) {
+          // 自查续跑后仍 active：外部裁判裁决
+          const verdict = await goalJudge(goal, finalAssistantText);
+          if (verdict?.done) {
+            writeKvSync('chat-commands', `goal.${run.sessionId}`, { ...goal, status: 'done' });
+            audit({ op: 'goal-judge-pass', sessionId: run.sessionId });
+            run.shadow.push({ role: 'user', content: '（系统：目标验收裁判判定目标已全面达成，已自动标记完成。请向用户汇报完成摘要，不要再调用工具。）' });
+            emitEvent(run, 'message.continued', { sessionId, messageId: assistantId, attempt: goalCycles, max: GOAL_MAX_CYCLES, reason: 'goal-judge-pass' });
+            return true; // 拦一次让 AI 汇报完成摘要；下次收敛时目标已 done→放行
+          }
+          if (verdict && goalCycles < GOAL_MAX_CYCLES) {
+            // 未达成：注入缺口反馈续跑
+            goalCycles += 1;
+            audit({ op: 'goal-verify-cycle', sessionId: run.sessionId, cycle: goalCycles, source: 'judge' });
+            emitEvent(run, 'message.continued', { sessionId, messageId: assistantId, attempt: goalCycles, max: GOAL_MAX_CYCLES, reason: 'goal-judge-gaps' });
+            run.shadow.push({
+              role: 'user',
+              content: `（系统提示：当前日期时间 ${new Date().toLocaleString('zh-CN', { hour12: false })}，宿主本地时区。）\n（系统：独立验收裁判判定目标尚未达成。缺口：${verdict.gaps || '（未说明）'}。请直接继续推进目标——针对缺口干活（继续调用所需工具），不要询问用户是否继续，不要重复已完成的部分。）`,
+            });
+            return true;
+          }
+          // 裁决失败/达上限：注入汇报指令放行收敛
           run.shadow.push({
             role: 'user',
-            content: `（系统提示：当前日期时间 ${new Date().toLocaleString('zh-CN', { hour12: false })}，宿主本地时区。）\n（系统：目标「${goal.text.slice(0, 60)}」的自动验收续跑已达上限（${GOAL_MAX_CYCLES} 轮）。请基于当前进展直接向用户汇报：已完成的部分、剩余缺口、建议的下一步；不要继续调用工具。）`,
+            content: `（系统提示：当前日期时间 ${new Date().toLocaleString('zh-CN', { hour12: false })}，宿主本地时区。）\n（系统：目标「${goal.text.slice(0, 60)}」的自动验收续跑已达上限（自查+外部裁判共 ${GOAL_MAX_CYCLES} 轮）。请基于当前进展直接向用户汇报：已完成的部分、剩余缺口、建议的下一步；不要继续调用工具。）`,
           });
           audit({ op: 'goal-cycle-limit', sessionId: run.sessionId, cycles: goalCycles });
           return false;
         }
+        // 第 1 次：模型自查
         goalCycles += 1;
-        audit({ op: 'goal-verify-cycle', sessionId: run.sessionId, cycle: goalCycles });
+        audit({ op: 'goal-verify-cycle', sessionId: run.sessionId, cycle: goalCycles, source: 'self' });
         emitEvent(run, 'message.continued', { sessionId, messageId: assistantId, attempt: goalCycles, max: GOAL_MAX_CYCLES, reason: 'goal-verify' });
         run.shadow.push({
           role: 'user',
@@ -984,7 +1037,7 @@ function syncUserMessage(run, prompt, createdAt, userId, attachments) {
           // goal 闭环：正文收敛前过目标门禁——/goal 目标仍 active 时注入验收提示词
           // 并 continue 续跑（goalGate 详见上方定义）；无目标/已 done/达上限则放行。
           if (signal.aborted) { emitRunDone(run, { interrupted: true }); return; }
-          if (goalGate()) continue;
+          if (await goalGate()) continue;
           break;
         }
 
@@ -1022,7 +1075,7 @@ function syncUserMessage(run, prompt, createdAt, userId, attachments) {
             run.shadow.push({ role: 'assistant', content: result.text });
             // goal 闭环：护栏收敛点同样过目标门禁（与主收敛分支同口径）
             if (signal.aborted) { emitRunDone(run, { interrupted: true }); return; }
-            if (goalGate()) continue;
+            if (await goalGate()) continue;
             break;
           }
           continue; // 空正文 + 全重复：不发正文（无 delta），直接下一轮（nudge 在 shadow 里）

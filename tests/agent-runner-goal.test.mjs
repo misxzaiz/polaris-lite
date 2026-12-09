@@ -32,10 +32,17 @@ test('P1 注入：seedShadow 读 kv goal.<sessionId> 且仅 active 注入【会�
 
 /* ── P2/P3：验收轮门禁（结构断言） ─────────────────────────────────────── */
 
-test('P2/P3 门禁：goalGate 在收敛分支拦截 + 上限防死循环', () => {
-  // goalGate 定义存在且读 kv
-  assert.match(SRC, /const goalGate = \(\) => \{/, 'goalGate 函数必须存在');
+test('P2/P3 门禁：goalGate 在收敛分支拦截 + 上限防死循环 + 外部裁判', () => {
+  // goalGate 定义存在且为 async（可 await 外部裁判）
+  assert.match(SRC, /const goalGate = async \(\) => \{/, 'goalGate 必须是 async 函数');
   assert.match(SRC, /GOAL_MAX_CYCLES = 3/, '验收续跑上限=3');
+  assert.match(SRC, /GOAL_MAX_JUDGE = 2/, '外部验收裁决上限=2');
+  // 外部裁判：独立 AI 调用（engine.complete 干净上下文）
+  assert.match(SRC, /const goalJudge = async \(goal, finalText\) => \{/, 'goalJudge 裁判函数必须存在');
+  assert.match(SRC, /你是目标验收裁判/, '裁判需有独立系统提示词');
+  assert.match(SRC, /verdict\?\.done/, '裁判 done 裁决需驱动自动落盘');
+  assert.match(SRC, /goal-judge-pass/, '裁判通过需写审计 goal-judge-pass');
+  assert.match(SRC, /goal-judge-gaps/, '裁判未过需注入缺口反馈续跑');
   // 达上限时放行收敛（防死循环）
   assert.match(SRC, /goal-cycle-limit/, '达上限需写审计 goal-cycle-limit');
   assert.match(SRC, /goal-verify-cycle/, '每轮验收需写审计 goal-verify-cycle');
@@ -43,9 +50,9 @@ test('P2/P3 门禁：goalGate 在收敛分支拦截 + 上限防死循环', () =>
   assert.match(SRC, /goal 自动验收轮/, '验收提示词需标注轮次');
   assert.match(SRC, /严禁缩小或降低目标的验收标准/, '验收提示词需含「不缩水」');
   assert.match(SRC, /做计划、重新措辞不算进展/, '验收提示词需含进展定义（Codex 契约）');
-  // 两个收敛分支都接了 goalGate（主收敛 + 重复调用护栏收敛）
-  const gates = SRC.match(/if \(goalGate\(\)\) continue;/g) ?? [];
-  assert.equal(gates.length, 2, `两个收敛分支都必须接 goalGate（实际 ${gates.length}）`);
+  // 两个收敛分支都接了 goalGate（主收敛 + 重复调用护栏收敛，await 版）
+  const gates = SRC.match(/if \(await goalGate\(\)\) continue;/g) ?? [];
+  assert.equal(gates.length, 2, `两个收敛分支都必须接 await goalGate（实际 ${gates.length}）`);
 });
 
 test('P2/P3 门禁：验收轮注入带时间提示（与主循环同款伪 user 模式）', () => {
