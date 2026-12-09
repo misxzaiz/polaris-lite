@@ -850,10 +850,31 @@ function syncUserMessage(run, prompt, createdAt, userId, attachments) {
           return (g && typeof g.text === 'string' && g.status === 'active') ? g : null;
         } catch { return null; }
       };
-      /** 外部验收裁判：独立 AI 调用裁决目标是否达成。返回 {done, gaps}；失败返回 null（放行收敛，宁缺勿滥）。 */
+      /** 外部验收裁判：独立 AI 调用裁决目标是否达成。返回 {done, gaps}；失败返回 null（放行收敛，宁缺勿滥）。
+       * 2026-12-09 修复：原守卫 !run.model 静默返回不留痕（冒烟实测裁判层从未执行）——
+       *  ①model 缺失时经 real 引擎 resolveModel({}) 兜底解析（active provider 缺省路径）；
+       *  ②仍缺或引擎无 complete → 审计留痕 goal-judge-skip（静默失效违反可观测原则）。 */
       const goalJudge = async (goal, finalText) => {
-        if (!run.engine?.complete || !run.model) return null;
-        if (goalJudges >= GOAL_MAX_JUDGE) return null;
+        if (goalJudges >= GOAL_MAX_JUDGE) {
+          audit({ op: 'goal-judge-skip', sessionId: run.sessionId, reason: 'judge-limit' });
+          return null;
+        }
+        if (!run.engine?.complete) {
+          audit({ op: 'goal-judge-skip', sessionId: run.sessionId, reason: 'no-engine-complete' });
+          return null;
+        }
+        if (!run.model) {
+          // 兜底：用 real 引擎解析缺省模型（active provider），解析成功即接管裁决
+          try {
+            const realEngine = registry?.getEngine?.('real');
+            const resolved = realEngine?.resolveModel?.({}) ?? null;
+            if (resolved) run.model = resolved;
+          } catch { /* 解析失败走下方留痕 */ }
+          if (!run.model) {
+            audit({ op: 'goal-judge-skip', sessionId: run.sessionId, reason: 'no-model' });
+            return null;
+          }
+        }
         goalJudges += 1;
         const controller = new AbortController();
         const timer = setTimeout(() => controller.abort(), 20_000);
@@ -869,8 +890,11 @@ function syncUserMessage(run, prompt, createdAt, userId, attachments) {
             maxTokens: 200,
             signal: controller.signal,
           });
-          const m = /\{[\s\S\*]}/.exec(String(r?.text ?? ''));
-          if (!m) return null;
+          const m = /\{[\s\S]*}/.exec(String(r?.text ?? ''));
+          if (!m) {
+            audit({ op: 'goal-judge-fail', sessionId: run.sessionId, judge: goalJudges, error: 'no-json-in-output', raw: String(r?.text ?? '').slice(0, 80) });
+            return null;
+          }
           const parsed = JSON.parse(m[0]);
           const done = parsed?.done === true;
           audit({ op: 'goal-judge', sessionId: run.sessionId, judge: goalJudges, verdict: done ? 'done' : 'gaps', gaps: String(parsed?.gaps ?? '').slice(0, 120) });
