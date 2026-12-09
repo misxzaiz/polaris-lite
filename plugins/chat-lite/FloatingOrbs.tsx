@@ -819,7 +819,7 @@ export function FloatingOrbs() {
                           onClick={() => { if (pressFired.current) { pressFired.current = false; return; } onCellActivate(e.id, e.title, e.action); }}
                           onPointerDown={(ev) => onCellPointerDown(ev, e.id, e.title)}
                           onPointerUp={clearPress} onPointerLeave={clearPress} onPointerCancel={clearPress}>
-                          <span className={`forb-act-badge ${n === 0 ? 'zero' : 'num'}`}>{n > 99 ? '99+' : n}</span>
+                          {(managing || n === 0) && <span className={`forb-act-badge ${n === 0 ? 'zero' : 'num'}`}>{n > 99 ? '99+' : n}</span>}
                           {pinnedList.includes(e.id) && <span className="forb-act-pinflag">📌</span>}
                           {e.title}
                         </button>
