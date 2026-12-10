@@ -9,6 +9,7 @@ export declare function y2lat(y: number, z: number): number;
 export declare function mpp(lat: number, z: number): number;
 export declare function haver(a1: number, o1: number, a2: number, o2: number): number;
 export declare function freeTileUrl(x: number, y: number, z: number, layer: string): string;
+export declare function parsePolyline(s: string): number[][][];
 
 export declare function createMapEngine(opts?: {
   tileUrl?: (x: number, y: number, z: number, layer: string) => string;
@@ -17,6 +18,8 @@ export declare function createMapEngine(opts?: {
   zoom?: number;
   height?: number;
   onChange?: (state: { lngWgs: number; latWgs: number; z: number }) => void;
+  extraMarkers?: { lng: number; lat: number; label?: string; gcj?: boolean }[];
+  route?: { polyline: string; color?: string };
 }): {
   attach(el: HTMLElement): void;
   detach(): void;
