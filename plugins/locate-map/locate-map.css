@@ -144,3 +144,52 @@
 .lm-help { border-top: 1px solid var(--border, #2a3648); padding-top: 10px; color: var(--muted, #9db4c8); font-size: 12px; line-height: 1.7; }
 .lm-help p { margin: 0 0 6px; }
 .lm-help a { color: #7fb8d4; }
+
+/* ===== 生产级手工面板 v1（2026-12-10） ===== */
+.lm-panel-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.lm-panel-sub { font-size: 11px; color: var(--muted, #9db4c8); font-family: ui-monospace, Consolas, monospace; }
+.lm-tabs { display: flex; gap: 4px; background: var(--bg-hover, #eef0f4); border-radius: 9px; padding: 4px; }
+.lm-tab {
+  flex: 1; text-align: center; padding: 7px 2px; font-size: 12.5px; border-radius: 6px;
+  cursor: pointer; color: var(--text-dim, #5d6473); border: none; background: transparent;
+  font-family: inherit; transition: all .18s;
+}
+.lm-tab.on { background: var(--bg-panel, #fff); color: var(--accent, #1d4ed8); font-weight: 600; box-shadow: var(--plite-shadow-2, 0 6px 20px rgba(15,23,42,.05)); }
+.lm-tabpage { display: flex; flex-direction: column; gap: 10px; }
+.lm-searchbar { display: flex; gap: 8px; }
+.lm-searchbar .lm-input { flex: 1; }
+.lm-select { flex: 0 0 84px; padding: 8px; }
+.lm-empty { text-align: center; color: var(--text-faint, #858ca0); font-size: 12px; padding: 22px 0; }
+.lm-mapwrap { border-radius: 9px; overflow: hidden; }
+.lm-mapbar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.lm-full { width: 100%; }
+.lm-route-modes { display: flex; gap: 6px; }
+.lm-mode {
+  flex: 1; padding: 8px; text-align: center; font-size: 12.5px; border-radius: 8px;
+  background: var(--bg-code, #f6f8fb); border: 1px solid var(--border, #2a3648);
+  cursor: pointer; color: var(--text-dim, #5d6473); font-family: inherit; transition: all .15s;
+}
+.lm-mode.on { background: var(--accent-soft, rgba(29,78,216,.07)); border-color: var(--accent, #1d4ed8); color: var(--accent, #1d4ed8); font-weight: 600; }
+.lm-route-sum {
+  display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 10px 12px;
+  background: var(--bg-code, #f6f8fb); border-radius: 9px; border: 1px solid var(--border, #2a3648);
+  font-size: 12.5px;
+}
+.lm-route-meta { margin-left: auto; font-family: ui-monospace, Consolas, monospace; font-size: 11px; color: var(--muted, #9db4c8); }
+.lm-wea-now { display: flex; align-items: center; gap: 14px; padding: 12px; background: var(--bg-code, #f6f8fb); border-radius: 9px; border: 1px solid var(--border, #2a3648); }
+.lm-wea-big { font-size: 30px; font-weight: 700; color: var(--accent, #1d4ed8); font-family: ui-monospace, Consolas, monospace; }
+.lm-wea-meta { font-size: 12px; color: var(--text-dim, #5d6473); line-height: 1.6; }
+.lm-wea-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; }
+.lm-wea-card { padding: 10px 8px; background: var(--bg-code, #f6f8fb); border-radius: 9px; text-align: center; border: 1px solid var(--border, #2a3648); }
+.lm-wea-day { font-size: 12px; font-weight: 600; color: var(--text-dim, #5d6473); }
+.lm-wea-w { font-size: 11px; color: var(--text, #e8edf2); margin: 6px 0 4px; }
+.lm-wea-t { font-size: 14px; font-weight: 700; color: var(--accent, #1d4ed8); font-family: ui-monospace, Consolas, monospace; }
+
+@media (max-width: 420px) {
+  .lm-tabs { gap: 2px; }
+  .lm-tab { font-size: 11px; padding: 7px 1px; }
+  .lm-wea-grid { grid-template-columns: repeat(2, 1fr); }
+  .lm-searchbar { flex-wrap: wrap; }
+  .lm-searchbar .lm-input { flex-basis: 100%; }
+  .lm-searchbar .lm-btn { flex: 1; }
+}
