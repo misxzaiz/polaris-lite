@@ -158,6 +158,14 @@
 .lm-tabpage { display: flex; flex-direction: column; gap: 10px; }
 .lm-searchbar { display: flex; gap: 8px; }
 .lm-searchbar .lm-input { flex: 1; }
+.lm-hist { margin: 8px 0; border: 1px solid var(--border, #2a3648); border-radius: 8px; padding: 8px; }
+.lm-hist-head { display: flex; align-items: center; gap: 8px; font-size: 11px; color: var(--text-faint, #858ca0); }
+.lm-hist-head span { flex: 1; }
+.lm-hist-btn { background: none; border: none; color: var(--accent, #1d4ed8); font-size: 11px; cursor: pointer; padding: 2px 4px; }
+.lm-hist-btn:hover { text-decoration: underline; }
+.lm-hist-list { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+.lm-hist-chip { background: var(--chip-bg, #1a2332); border: 1px solid var(--border, #2a3648); border-radius: 12px; color: var(--text, #d5dbe6); font-size: 11px; padding: 3px 10px; cursor: pointer; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.lm-hist-chip:hover { border-color: var(--accent, #1d4ed8); color: var(--accent, #1d4ed8); }
 .lm-select { flex: 0 0 84px; padding: 8px; }
 .lm-empty { text-align: center; color: var(--text-faint, #858ca0); font-size: 12px; padding: 22px 0; }
 .lm-mapwrap { border-radius: 9px; overflow: hidden; }

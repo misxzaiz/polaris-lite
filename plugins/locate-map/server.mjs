@@ -570,14 +570,14 @@ export function createServerPart(options = {}) {
       // 注意：webrd/webst 通道必须带 z 参数（2026-12-10 实测缺 z 全 404）。
       try {
         const layer = params.get('layer') ?? '';
-        const style6 = layer === 'sat';
-        const isLbl = layer === 'lbl';
         const sub = 1 + (Math.abs(x + y) % 4);
         const q = `x=${x}&y=${y}&z=${z}`;
-        const tileUrl = style6
-          ? `https://webst0${sub}.is.autonavi.com/appmaptile?style=6&${q}`
-          : `https://webrd0${sub}.is.autonavi.com/appmaptile?lang=zh_cn&size=1&scale=1&style=8&${q}`;
-        void isLbl;
+        // layer: std=标准街道(webrd style=8) | sat=卫星图(webst style=6) | lbl=卫星路名标注(webst style=8)
+        // 注意：lbl 必须走 webst 域名（卫星图同源），webrd style=8 是标准街道图，叠在卫星上会「变回标准图」。
+        let tileUrl;
+        if (layer === 'sat') tileUrl = `https://webst0${sub}.is.autonavi.com/appmaptile?style=6&${q}`;
+        else if (layer === 'lbl') tileUrl = `https://webst0${sub}.is.autonavi.com/appmaptile?style=8&${q}`;
+        else tileUrl = `https://webrd0${sub}.is.autonavi.com/appmaptile?lang=zh_cn&size=1&scale=1&style=8&${q}`;
         const r = await fetch(tileUrl, { signal: AbortSignal.timeout(8000) });
         if (!r.ok) return sendJson(502, { ok: false, error: 'tile upstream ' + r.status });
         const buf = Buffer.from(await r.arrayBuffer());

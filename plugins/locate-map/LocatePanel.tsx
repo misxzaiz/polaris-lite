@@ -54,6 +54,8 @@ export function LocatePanel() {
   const [searchKw, setSearchKw] = useState('');
   const [searchResults, setSearchResults] = useState<Poi[]>([]);
   const [searchMsg, setSearchMsg] = useState('');
+  const [searchHist, setSearchHist] = useState<string[]>([]);
+  const [histOpen, setHistOpen] = useState(false);
 
   // 周边页
   const [aroundKw, setAroundKw] = useState('');
@@ -76,6 +78,22 @@ export function LocatePanel() {
 
   // 加载 key 状态（地图可用性）
   useEffect(() => { loadKey(); }, []);
+  // 搜索历史（localStorage，近 50 条去重，显示近 10 条可展开）
+  useEffect(() => {
+    try {
+      const h = JSON.parse(localStorage.getItem('lm.search.hist') || '[]');
+      if (Array.isArray(h)) setSearchHist(h.slice(0, 50));
+    } catch { /* ignore */ }
+  }, []);
+  function saveHist(q: string) {
+    const kw = q.trim();
+    if (!kw) return;
+    setSearchHist(prev => {
+      const next = [kw, ...prev.filter(x => x !== kw)].slice(0, 50);
+      try { localStorage.setItem('lm.search.hist', JSON.stringify(next)); } catch { /* ignore */ }
+      return next;
+    });
+  }
   function loadKey() {
     fetch('/api/locate/config', { credentials: 'include' })
       .then(r => r.json())
@@ -87,7 +105,7 @@ export function LocatePanel() {
   useEffect(() => {
     const wrap = mapWrapRef.current;
     if (!wrap || mapEngineRef.current) return;
-    const eng = createMapEngine({ tileUrl: proxyTileUrl, marker: { lngWgs: 22.5431, latWgs: 114.0579, acc: 0 }, zoom: 15 });
+    const eng = createMapEngine({ tileUrl: proxyTileUrl, marker: { lngWgs: 114.0579, latWgs: 22.5431, acc: 0 }, zoom: 15 });
     eng.attach(wrap);
     mapEngineRef.current = eng;
     return () => { eng.detach(); mapEngineRef.current = null; };
@@ -118,9 +136,10 @@ export function LocatePanel() {
   };
 
   // 搜索地点（POI text）
-  const doSearch = () => {
-    const q = searchKw.trim();
+  const doSearchWith = (rawQ: string) => {
+    const q = rawQ.trim();
     if (!q) { setSearchMsg('输入关键词'); return; }
+    saveHist(q);
     setSearchMsg('搜索中…');
     fetch(`/api/locate/place?q=${encodeURIComponent(q)}&city=深圳`, { credentials: 'include' })
       .then(r => r.json())
@@ -136,6 +155,8 @@ export function LocatePanel() {
       })
       .catch(() => setSearchMsg('搜索失败（网络）'));
   };
+
+  const doSearch = () => doSearchWith(searchKw);
 
   // 周边搜索
   const doAround = () => {
@@ -254,6 +275,26 @@ export function LocatePanel() {
               onKeyDown={e => { if (e.key === 'Enter') doSearch(); }} />
             <button className="lm-btn lm-primary" onClick={doSearch}>搜索</button>
           </div>
+          {searchHist.length > 0 && (
+            <div className="lm-hist">
+              <div className="lm-hist-head">
+                <span>搜索历史</span>
+                <button className="lm-hist-btn" onClick={() => setHistOpen(!histOpen)}>
+                  {histOpen ? '收起' : `全部(${searchHist.length})`}
+                </button>
+                <button className="lm-hist-btn" onClick={() => { setSearchHist([]); setHistOpen(false); try { localStorage.removeItem('lm.search.hist'); } catch { /* ignore */ } }}>
+                  清除
+                </button>
+              </div>
+              <div className="lm-hist-list">
+                {(histOpen ? searchHist : searchHist.slice(0, 10)).map(kw => (
+                  <button key={kw} className="lm-hist-chip" onClick={() => { setSearchKw(kw); doSearchWith(kw); }}>
+                    {kw}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
           {searchMsg && <div className="lm-msg">{searchMsg}</div>}
           {searchResults.length > 0 && (
             <div className="lm-poilist">
