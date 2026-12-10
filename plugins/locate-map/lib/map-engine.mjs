@@ -63,6 +63,19 @@ export function y2lat(y, z) {
 /** 某纬度某层级下每像素多少米 */
 export function mpp(lat, z) { return 156543.03392 * Math.cos(lat * Math.PI / 180) / Math.pow(2, z); }
 
+/**
+ * 拖拽回写：屏幕位移 (dx,dy)（px）→ 新中心 [lng,lat]（GCJ02）。
+ * 约定：屏幕 X 向右为正、Y 向下为正；Mercator 瓦片 X 向右、Y 向下。
+ * 拖拽时地图内容跟手：向右拖（dx>0）中心西移（gLng 减小，取 -dx），
+ * 向下拖（dy>0）中心北移（gLat 增大，取 -dy——lat2y 单调递减，北在上）。
+ * 2026-12-10 修复：此前纬度轴误用 +dy，导致拖拽垂直方向与鼠标相反。
+ */
+export function panBy(gLng, gLat, dx, dy, z) {
+  const nlng = x2lng(lng2x(gLng, z) - dx / 256, z);
+  const nlat = y2lat(lat2y(gLat, z) - dy / 256, z);
+  return [nlng, nlat];
+}
+
 /** 高德 polyline "lng,lat;lng,lat|lng,lat..." → 段数组 [[[lng,lat],...],...]（GCJ02 原样） */
 export function parsePolyline(s) {
   if (!s || typeof s !== 'string') return [];
@@ -306,8 +319,8 @@ export function createMapEngine(opts = {}) {
     const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
     drag.x = e.clientX; drag.y = e.clientY;
     const z = st.z;
-    st.gLng = x2lng(lng2x(st.gLng, z) - dx / 256, z);
-    st.gLat = y2lat(lat2y(st.gLat, z) + dy / 256, z);
+    const [ngLng, ngLat] = panBy(st.gLng, st.gLat, dx, dy, z);
+    st.gLng = ngLng; st.gLat = ngLat;
     schedule();
   }
   function onPointerUp(e) {
