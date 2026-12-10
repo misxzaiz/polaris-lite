@@ -123,6 +123,38 @@ const mod = require_('./.forb.cjs');
   assert.ok(parts2[0].letter !== '', '无置顶时无置顶段');
 }
 
+// fetchPanelList：合并运行时面板索引（含外部插件）+ 静态 panels.json 兜底
+{
+  const origFetch = globalThis.fetch; // Node 有全局 fetch，恢复它避免影响后续用例
+  // 运行时桥含外部插件面板（module 走 /ext-plugins/，构建期 panels.json 不含它们）
+  // 以及全部已装配的内置面板（host.slots.list('panel') 是权威：禁用/加载失败的插件
+  // 面板不在运行时清单，也不该出现在功能菜单——点了也打不开）。
+  const runtimePanels = [
+    { pluginId: 'hello-tool', component: 'HelloPanel', title: '打招呼', order: 90 },
+    { pluginId: 'chat-lite', component: 'ChatSettingsPanel', title: '设置', order: 35 },
+    { pluginId: 'cap-panel', component: 'CapPanel', title: '能力', order: 1 },
+  ];
+  globalThis.__PLITE_PANEL_INDEX__ = () => runtimePanels;
+  // 静态 panels.json（本地内置面板）
+  globalThis.fetch = async () => ({
+    ok: true,
+    json: async () => ({ panels: [
+      { id: 'chat-lite.ChatSettingsPanel', title: '设置', order: 35 },
+      { id: 'cap-panel.CapPanel', title: '能力', order: 1 },
+    ] }),
+  });
+  const list = await mod.fetchPanelList();
+  // 运行时桥权威：含外部插件面板 hello-tool.HelloPanel，id 映射为 pluginId.component
+  assert.ok(list.some((p) => p.id === 'hello-tool.HelloPanel' && p.title === '打招呼'), '外部插件面板已并入');
+  assert.ok(list.some((p) => p.id === 'cap-panel.CapPanel'), '内置面板仍保留');
+  assert.ok(list.some((p) => p.id === 'chat-lite.ChatSettingsPanel'), 'chat-lite 面板在运行时清单');
+  // order 排序生效（cap-panel order=1 应排最前）
+  assert.equal(list[0].id, 'cap-panel.CapPanel', '按 order 排序');
+  // 清理
+  delete globalThis.__PLITE_PANEL_INDEX__;
+  globalThis.fetch = origFetch;
+}
+
 // 点击数：bump 内存 +1、防抖回写（kv 不可达不抛错）
 {
   assert.equal(mod.bumpActClick('x.y'), 1, '首次 +1');

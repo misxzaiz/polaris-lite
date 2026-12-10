@@ -507,14 +507,47 @@ function DirectoryPanel(props: { onClose: () => void; onLeft: boolean; anchor: P
 /** panels.json 条目（构建期生成，见 build-plugins.mjs writePanelIndex） */
 interface PanelEntry { id: string; title: string; order: number }
 
-/** 拉取右侧面板全量清单（失败返回空数组，由内置 BUILTIN_PANELS 兜底） */
+/** 运行时 panel 槽位条目（宿主 __PLITE_PANEL_INDEX__ 返回，含外部插件）。
+ * 与 panels.json 的 PanelEntry 同构；id 统一映射为 `<pluginId>.<component>`（与
+ * panels.json 的 id 约定、以及置顶/角标 key 完全一致，跨刷新可复用）。 */
+interface RuntimePanelEntry { pluginId: string; component: string; title?: string; order?: number }
+
+/** 拉取右侧面板全量清单（**合并**构建期 panels.json 与运行时注册表）：
+ * - panels.json：本地 PLUGIN_LIST 面板（构建期静态快照，零成本兜底）；
+ * - 运行时 __PLITE_PANEL_INDEX__（宿主 main.tsx 挂载）：panel 槽位的运行时注册表，
+ *   包含**外部插件**（商城安装、module 指向 /ext-plugins/）的面板贡献——构建期
+ *   panels.json 不含它们，这正是「快捷功能菜单缺外部插件」的根因。
+ * 合并策略：以运行时清单为准（权威），缺失时回退 panels.json；两者都取不到返回空，
+ * 由内置 BUILTIN_PANELS 兜底。失败返回空数组。 */
 export async function fetchPanelList(): Promise<PanelEntry[]> {
+  const out = new Map<string, PanelEntry>();
+  // 1) 运行时注册表（含外部插件面板）优先
   try {
-    const r = await fetch('/plugins/panels.json', { cache: 'no-store' });
-    if (!r.ok) return [];
-    const d = (await r.json()) as { panels?: PanelEntry[] };
-    return (d.panels ?? []).slice().sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
-  } catch { return []; }
+    const idx = (globalThis as Record<string, unknown>).__PLITE_PANEL_INDEX__ as
+      | (() => RuntimePanelEntry[])
+      | undefined;
+    if (typeof idx === 'function') {
+      for (const e of idx() ?? []) {
+        if (!e?.component) continue;
+        const key = `${e.pluginId}.${e.component}`;
+        out.set(key, { id: key, title: e.title ?? e.pluginId, order: e.order ?? 0 });
+      }
+    }
+  } catch { /* 桥未就绪/抛错：走静态 panels.json 兜底 */ }
+  // 2) panels.json（本地面板补充；未命中运行时清单的内置面板也保留）
+  if (out.size === 0) {
+    try {
+      const r = await fetch('/plugins/panels.json', { cache: 'no-store' });
+      if (r.ok) {
+        const d = (await r.json()) as { panels?: PanelEntry[] };
+        for (const p of d.panels ?? []) {
+          const key = p.id;
+          if (!out.has(key)) out.set(key, p);
+        }
+      }
+    } catch { /* 忽略 */ }
+  }
+  return [...out.values()].sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
 }
 
 /** 构建期内置的面板清单（build-plugins.mjs 注入）：打开功能菜单零请求直接渲染。

@@ -80,6 +80,14 @@ async function bootstrap(): Promise<void> {
   (window as unknown as Record<string, unknown>).__PLITE_CHAT_SETTINGS_TABS__ =
     () => host.slots.listContainers('chat-settings-tab');
 
+  // 2.7 运行时面板索引桥（悬浮球快捷功能菜单用）：把 panel 槽位的**运行时**注册表
+  //    暴露给 chat-lite——构建期 panels.json 只含本地 PLUGIN_LIST 面板，**不含**
+  //    运行时安装的外部插件（商城装、module 指向 /ext-plugins/ 的条目）。
+  //    快捷功能菜单要包含外部插件面板，必须读这份运行时清单而非静态 panels.json。
+  //    同 2.5/2.6 的 window 通道模式：@sdk 无注册表查询面，插件拿宿主注册表的既定出路。
+  (window as unknown as Record<string, unknown>).__PLITE_PANEL_INDEX__ =
+    () => host.slots.list('panel');
+
   if (failed.length) {
     console.warn('[polaris-lite] some plugins failed to load:', failed);
     showBootNotice(t('boot.pluginLoadFailed'), failed.map((f) => `${f.id}（${f.error}）`));
