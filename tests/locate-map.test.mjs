@@ -409,3 +409,75 @@ test('wgs2gcj: 深圳参考点数值回归（±1e-6）', () => {
 test('wgs2gcj: 境外坐标原样返回', () => {
   assert.deepEqual(wgs2gcj(-74.006, 40.7128), [-74.006, 40.7128]);
 });
+
+// ── HTTP 端点回归（route/weather 曾只写在注释、未注册 → 前端 not found） ──
+
+function httpCall(part, { url, method = 'GET', auth = true }) {
+  const req = { url, method, headers: auth ? { auth: '1' } : {} };
+  let status = 0; let body = '';
+  const res = {
+    writeHead: (code, headers) => { status = code; void headers; },
+    end: (data) => { body = typeof data === 'string' ? data : JSON.stringify(data); },
+  };
+  return part(req, res, () => { status = 404; body = '{"error":"not found"}'; }).then(() => {
+    let json = null;
+    try { json = JSON.parse(body); } catch { /* 非 JSON */ }
+    return { status, json, body };
+  });
+}
+
+test('HTTP /api/locate/route: 驾车返回路线数据（防 not found 回归）', async () => {
+  const { part } = makePart();
+  const restore = mockAmap([
+    ['/v3/geocode/geo', { status: '1', geocodes: [{ adcode: '440300', location: '114.05,22.53' }] }],
+    ['/v3/direction/driving', { status: '1', route: { paths: [{ distance: 22000, duration: 2400, steps: [{ polyline: '113.883,22.568;113.9,22.56;114.055,22.533' }] }] } }],
+  ]);
+  try {
+    const r = await httpCall(part, { url: '/api/locate/route?from=南山&to=平安金融中心&mode=driving' });
+    assert.equal(r.status, 200, 'route 端点必须注册，不能 404 not found；body=' + r.body);
+    assert.equal(r.json.ok, true);
+    assert.equal(r.json.data.distance, 22000);
+    assert.match(r.json.data.polyline, /113.883/);
+  } finally { restore(); }
+});
+
+test('HTTP /api/locate/route: 未配置 key → 明确报错（不是 not found）', async () => {
+  // 构造无 key 的 part：不预写 amap-web-key
+  const store = new Map();
+  const kv = { get:(n,i)=>store.get(`${n}.${i}`)??null, set:(n,i,v)=>{store.set(`${n}.${i}`,v);}, delete:(n,i)=>{store.delete(`${n}.${i}`);} };
+  const registry = { tools: [], getService:()=>kv, registerTool(t){registry.tools.push(t);} };
+  const part = createServerPart({ registry, getSession:(req)=>(req?.headers?.auth?{user:'u'}:null) });
+  const r = await httpCall(part, { url: '/api/locate/route?from=a&to=b' });
+  assert.equal(r.status, 400);
+  assert.match(r.json.error, /未配置高德 key/);
+});
+
+test('HTTP /api/locate/weather: 城市名 → adcode → 预报 casts（防 not found 回归）', async () => {
+  const { part } = makePart();
+  const restore = mockAmap([
+    ['/v3/geocode/geo', { status: '1', geocodes: [{ adcode: '440306' }] }],
+    ['/v3/weather/weatherInfo', { status: '1', forecasts: [{ city: '宝安区', casts: [
+      { date: '2026-12-10', week: '4', dayweather: '阴', nightweather: '暴雨', daytemp: '18', nighttemp: '14', daywind: '北', daypower: '1-3' },
+      { date: '2026-12-11', week: '5', dayweather: '多云', nightweather: '多云', daytemp: '19', nighttemp: '15', daywind: '北', daypower: '1-3' },
+    ] }] }],
+  ]);
+  try {
+    const r = await httpCall(part, { url: '/api/locate/weather?city=宝安&ext=all' });
+    assert.equal(r.status, 200, 'weather 端点必须注册，不能 404 not found；body=' + r.body);
+    assert.equal(r.json.ok, true);
+    assert.equal(r.json.casts.length, 2);
+    assert.equal(r.json.casts[0].date, '2026-12-10');
+    assert.equal(r.json.casts[1].dayweather, '多云');
+  } finally { restore(); }
+});
+
+test('HTTP /api/locate/weather: 未配置 key → 明确报错（不是 not found）', async () => {
+  // 构造无 key 的 part：不预写 amap-web-key
+  const store = new Map();
+  const kv = { get:(n,i)=>store.get(`${n}.${i}`)??null, set:(n,i,v)=>{store.set(`${n}.${i}`,v);}, delete:(n,i)=>{store.delete(`${n}.${i}`);} };
+  const registry = { tools: [], getService:()=>kv, registerTool(t){registry.tools.push(t);} };
+  const part = createServerPart({ registry, getSession:(req)=>(req?.headers?.auth?{user:'u'}:null) });
+  const r = await httpCall(part, { url: '/api/locate/weather?city=深圳' });
+  assert.equal(r.status, 400);
+  assert.match(r.json.error, /未配置高德 key/);
+});

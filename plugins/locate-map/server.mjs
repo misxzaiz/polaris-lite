@@ -591,6 +591,98 @@ export function createServerPart(options = {}) {
       }
     }
 
+    // 路径规划代理（driving/transit/walking；AI 工具 locate_route 的 HTTP 同源版）
+    if (pathname === '/api/locate/route' && req.method === 'GET') {
+      const params = new URLSearchParams(query);
+      const fromStr = (params.get('from') ?? '').trim();
+      const toStr = (params.get('to') ?? '').trim();
+      const mode = ['driving', 'transit', 'walking'].includes(params.get('mode') ?? '') ? params.get('mode') : 'driving';
+      if (!fromStr || !toStr) return sendJson(400, { ok: false, error: 'from 和 to 都必填' });
+      const key = readKey();
+      if (!key) return sendJson(400, { ok: false, error: '未配置高德 key（先在设置 tab 配置）' });
+      try {
+        const resolve = async (s) => {
+          const ll = parseLngLat(s);
+          if (ll) { const g = wgs2gcj(ll[0], ll[1]); return { glng: g[0], glat: g[1], name: s }; }
+          const p = await geocode(s, params.get('city') ?? undefined);
+          if (!p) return null;
+          return { glng: p.lng, glat: p.lat, name: p.name || s };
+        };
+        const [from, to] = await Promise.all([resolve(fromStr), resolve(toStr)]);
+        if (!from) return sendJson(404, { ok: false, error: '找不到起点：' + fromStr });
+        if (!to) return sendJson(404, { ok: false, error: '找不到终点：' + toStr });
+        const origin = `${from.glng.toFixed(6)},${from.glat.toFixed(6)}`;
+        const dest = `${to.glng.toFixed(6)},${to.glat.toFixed(6)}`;
+        let j;
+        if (mode === 'driving') j = await amapGet('/v3/direction/driving', { origin, destination: dest, strategy: 0, extensions: 'base' }, key);
+        else if (mode === 'walking') j = await amapGet('/v3/direction/walking', { origin, destination: dest }, key);
+        else {
+          const city = params.get('city') ?? '';
+          if (!city) return sendJson(400, { ok: false, error: '公交模式必须传 city（如「深圳」）' });
+          j = await amapGet('/v3/direction/transit/integrated', { origin, destination: dest, city, cityd: city, strategy: 0 }, key);
+        }
+        if (j?.status !== '1') return sendJson(502, { ok: false, error: '高德接口错误：' + (j?.info ?? 'unknown') });
+        let distance = 0, duration = 0, polyline = '', summary = '';
+        if (mode === 'driving' || mode === 'walking') {
+          const r = j.route?.paths?.[0];
+          distance = Number(r?.distance ?? 0); duration = Number(r?.duration ?? 0);
+          polyline = String(r?.steps?.map(s => s.polyline).join(';') ?? '');
+        } else {
+          const t = j.route?.transits?.[0];
+          distance = Number(t?.distance ?? 0); duration = Number(t?.duration ?? 0);
+          polyline = String((t?.segments ?? []).map(seg => seg?.walking?.polyline || seg?.bus?.buslines?.[0]?.polyline || '').filter(Boolean).join(';') ?? '');
+          summary = (t?.segments ?? []).map(seg => {
+            const b = seg?.bus?.buslines?.[0];
+            if (b) return `坐${b.name || '公交'}`;
+            if (seg?.walking?.distance > 0) return `步行${Math.round(seg.walking.distance / 10) * 10}m`;
+            return '';
+          }).filter(Boolean).slice(0, 6).join(' → ');
+        }
+        if (!polyline) return sendJson(502, { ok: false, error: '高德返回的路线数据为空（' + mode + '）' });
+        return sendJson(200, {
+          ok: true,
+          data: {
+            type: 'route', mode,
+            from: { lng: from.glng, lat: from.glat, name: from.name },
+            to: { lng: to.glng, lat: to.glat, name: to.name },
+            distance, duration, polyline, summary,
+          },
+        });
+      } catch (e) {
+        return sendJson(502, { ok: false, error: '路线规划失败：' + (e instanceof Error ? e.message : String(e)) });
+      }
+    }
+
+    // 天气代理（base 实况 / all 预报；AI 工具 locate_weather 的 HTTP 同源版）
+    if (pathname === '/api/locate/weather' && req.method === 'GET') {
+      const params = new URLSearchParams(query);
+      const key = readKey();
+      if (!key) return sendJson(400, { ok: false, error: '未配置高德 key（先在设置 tab 配置）' });
+      let city = (params.get('city') ?? '').trim();
+      if (!city) return sendJson(400, { ok: false, error: 'city 必填' });
+      const ext = params.get('ext') === 'base' ? 'base' : 'all';
+      try {
+        if (!/^\d{4,6}$/.test(city)) {
+          const j = await amapGet('/v3/geocode/geo', { address: city }, key);
+          const code = j?.geocodes?.[0]?.adcode;
+          if (!code) return sendJson(404, { ok: false, error: '认不出城市：' + city });
+          city = String(code);
+        }
+        const j = await amapGet('/v3/weather/weatherInfo', { city, extensions: ext }, key);
+        const casts = j?.forecasts?.[0]?.casts ?? [];
+        if (j?.status !== '1' || !casts.length) return sendJson(502, { ok: false, error: '高德返回异常（adcode=' + city + '）' });
+        const cityName = j?.forecasts?.[0]?.city ?? city;
+        const out = casts.map(c => ({
+          date: c.date ?? '', week: c.week ?? '', dayweather: c.dayweather ?? '',
+          nightweather: c.nightweather ?? '', daytemp: c.daytemp ?? '', nighttemp: c.nighttemp ?? '',
+          daywind: c.daywind ?? '', daypower: c.daypower ?? '', nightwind: c.nightwind ?? '', nightpower: c.nightpower ?? '',
+        }));
+        return sendJson(200, { ok: true, city: cityName, casts: out, ext });
+      } catch (e) {
+        return sendJson(502, { ok: false, error: '查询失败：' + (e instanceof Error ? e.message : String(e)) });
+      }
+    }
+
     return sendJson(404, { ok: false, error: 'not found' });
   };
 }
