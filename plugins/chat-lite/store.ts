@@ -112,6 +112,9 @@ export type ChatSessionShape = Omit<ChatSession, 'messages'> & {
   /** 记忆域：''=共用全局 long-memory；'pet.<petId>'=该桌宠独享分库。
    *  经 runner 透传到 long-memory 的 namespace；空值走原路径，主对话零回归。 */
   memoryScope?: string;
+  /** 极简提示词模式（2026-12-10 本地小模型）：true=runner 跳过全部内置 system
+   *  段与技能附录，只发用户消息+历史。给 CPU 推理的本地小模型省 13K token。 */
+  barePrompt?: boolean;
 };
 
 /** 会话列表排序口径（唯一权威）：按创建时间倒序（最新创建在前）。
@@ -162,7 +165,7 @@ interface SessionState {
   /** 设置会话的关联只读目录（最多 3 个；主目录自动排除） */
   setSessionLinkedWorkspaces: (id: string, linked: string[]) => void;
   /** 局部更新会话元数据（桌宠会话的记忆域/标题；随 meta 上云，多端一致） */
-  setSessionMeta: (id: string, patch: Partial<Pick<ChatSessionShape, 'memoryScope' | 'title'>>) => void;
+  setSessionMeta: (id: string, patch: Partial<Pick<ChatSessionShape, 'memoryScope' | 'title' | 'barePrompt'>>) => void;
   /** 局部更新会话级 modelRef（undefined 字段=删除该键，回到跟随全局默认）。
    *  一个入口覆盖引擎/供应商/模型/自带变体，新增引擎不再新增专属 setter。 */
   setSessionModelRef: (id: string, patch: Partial<ModelRef>) => void;

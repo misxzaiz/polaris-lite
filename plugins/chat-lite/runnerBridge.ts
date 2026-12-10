@@ -109,6 +109,8 @@ export async function startRunnerRun(payload: {
   linkedWorkspaceIds?: string[];
   /** 会话级上下文压缩策略 */
   ctxPolicy?: { autoCompact?: boolean; threshold?: number; keepRecent?: number };
+  /** 极简提示词模式：跳过内置 system 段（本地小模型省 token） */
+  barePrompt?: boolean;
   /** 记忆作用域（桌宠独享记忆）：''=全局库 / 'pet.<id>'=独享 / '__off__'=隔离。缺省走全局库 */
   memoryScope?: string;
   /** 附件（图片 base64 data URL / 文本内容；vision 由服务端能力表裁定） */

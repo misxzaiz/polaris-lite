@@ -759,6 +759,8 @@ export async function sendToSession(sessionId: string, text: string, attachments
       ctxPolicy: ctxPolicyOf(sid),
       // 记忆作用域：桌宠独享记忆经会话字段透传到 runner（空=全局库主对话零回归）
       memoryScope: session?.memoryScope ?? '',
+      // 极简提示词模式：会话级开关透传 runner（跳过内置 system 段，本地小模型用）
+      barePrompt: session?.barePrompt === true,
       ...(hasAttachments && attachments ? { attachments } : {}),
       // P0：user 消息 id 传服务端，runner 落档复用（消灭双写）
       userId,

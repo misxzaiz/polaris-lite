@@ -1568,6 +1568,53 @@ function syncUserMessage(run, prompt, createdAt, userId, attachments) {
       sysParts.push(text);
       promptLayers.push({ layer, chars: text.length, text });
     };
+    // 极简提示词模式（2026-12-10，本地小模型接入）：会话级开关 body.barePrompt
+    // 为真时跳过全部内置 system 段与技能附录——只留用户自定义指令（若有）+ 历史 +
+    // 本条消息。给 32K 上下文的本地小模型用：内置 13K+ 的系统提示词对 CPU 推理是
+    // 致命负担（提示词处理 4 分钟起）。工具表仍照常下发（runner 侧 toolDefs 与
+    // system 拼装无关）；关闭工具感知会让模型失去调用能力，属可接受的自担行为。
+    const barePrompt = body?.barePrompt === true;
+    run.barePrompt = barePrompt;
+    if (barePrompt) {
+      // 极简：仅保留用户自定义指令（若该会话配了），其余内置段全部跳过
+      try {
+        const spService = registry?.getService?.('system-prompt');
+        const sp = spService?.get?.(run.sessionId);
+        if (typeof sp === 'string' && sp.trim()) {
+          seg('自定义指令', sp.trim());
+        }
+      } catch { /* 提示词服务不可用：极简模式无注入继续 */ }
+      const shadow = [{ role: 'system', content: sysParts.join('') }];
+      const prev = sessionShadows.get(run.sessionId);
+      if (prev && Array.isArray(body.history) && body.history.length > 0) {
+        shadow.push(...prev.slice(1));
+      } else if (Array.isArray(body.history)) {
+        for (const m of body.history) {
+          shadow.push({ role: m.role, content: m.content });
+        }
+      }
+      if (prompt) {
+        const timeNote = '（系统提示：当前日期时间 ' + new Date().toLocaleString('zh-CN', { hour12: false }) + '，宿主本地时区。）';
+        shadow.push({ role: 'user', content: timeNote });
+        shadow.push({ role: 'user', content: prompt });
+        run.timeNote = timeNote;
+      }
+      run.shadow = shadow;
+      run.userPrompt = String(prompt ?? '');
+      try {
+        // 极简模式快照：一层说明，方便中枢面板看到当前生效的是极简提示词
+        const snap = {
+          sessionId: run.sessionId, runId: run.id, capturedAt: Date.now(),
+          engineId: run.engineId ?? '', engineKind: run.engine?.kind ?? 'real',
+          barePrompt: true,
+          layers: [{ layer: '极简模式', chars: sysParts.join('').length, text: sysParts.join('') }],
+          tools: [], toolCount: 0,
+        };
+        writeKvSync('agent-runner', 'prompt-snapshot.' + run.sessionId, snap);
+      } catch { /* 快照失败不影响编排 */ }
+      return;
+    }
+
     seg('身份', '你是 polaris-lite 工作台里的 AI 助手，可以使用 bash 工具与 files 工具（浏览/读取文件，只读）。');
     // 日期只到「日」：精确时间由每轮伪 user 消息刷新（见下方 timeNote），system 段
     // 一天内保持稳定，避免每次 run 都打断上游 prompt 缓存前缀（时间字符串每秒都不同）。

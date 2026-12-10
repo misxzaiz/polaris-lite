@@ -652,6 +652,12 @@ ${path}` : path));
             trustTitle={trustTitle}
             trustLabel={trustLabel}
             onToggleTrust={() => void toggleTrust()}
+            barePrompt={activeId ? (useSessionStore.getState().sessions.find((x) => x.id === activeId)?.barePrompt ?? false) : false}
+            onToggleBarePrompt={() => {
+              const sid = activeId ?? createSession();
+              const cur = useSessionStore.getState().sessions.find((x) => x.id === sid)?.barePrompt ?? false;
+              useSessionStore.getState().setSessionMeta(sid, { barePrompt: !cur });
+            }}
             queueLen={queueLen}
             queueItems={queueItems}
             onClearPending={clearPending}

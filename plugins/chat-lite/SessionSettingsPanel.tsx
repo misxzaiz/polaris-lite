@@ -400,6 +400,9 @@ interface SessionSettingsPanelProps {
   trustTitle: string;
   trustLabel: string;
   onToggleTrust: () => void;
+  // ---- 极简提示词模式 ----
+  barePrompt: boolean | null;
+  onToggleBarePrompt: () => void;
   // ---- 待发队列 ----
   queueLen: number;
   queueItems: PendingSend[];
@@ -427,6 +430,7 @@ export function SessionSettingsPanel(props: SessionSettingsPanelProps) {
     defaultsActive, hasAnyDefault, hasSession, onToggleDefaults,
     workspaceId, wsLabel, wsMissing, linkedCount, onOpenWorkspacePicker,
     trustMode, trustTitle, trustLabel, onToggleTrust,
+    barePrompt, onToggleBarePrompt,
     queueLen, queueItems, onClearPending, onSendPendingNow, onEditPending, onRemovePendingItem,
     barRef, popRef, wsPopRef, onDone, escRef,
   } = props;
@@ -840,6 +844,21 @@ export function SessionSettingsPanel(props: SessionSettingsPanelProps) {
                 aria-pressed={trustMode}
               >
                 {trustLabel}
+              </button>
+            </div>
+          )}
+          {/* 极简提示词模式（2026-12-10 本地小模型）：跳过内置 system 段与技能附录，
+              只发用户消息+历史——省 13K+ token，给 CPU 推理的本地小模型用 */}
+          {barePrompt !== null && (
+            <div className="chat-assistant-row">
+              <span className="chat-assistant-key">提示词模式</span>
+              <button
+                className={`chat-trust-chip ${barePrompt ? 'trusted' : ''}`}
+                onClick={() => onToggleBarePrompt()}
+                title={barePrompt ? '极简：跳过全部内置系统提示词，仅用户消息+历史（本地小模型推荐）' : '标准：内置系统提示词+工具纪律+技能附录（功能完整）'}
+                aria-pressed={barePrompt ?? false}
+              >
+                {barePrompt ? '极简' : '标准'}
               </button>
             </div>
           )}
