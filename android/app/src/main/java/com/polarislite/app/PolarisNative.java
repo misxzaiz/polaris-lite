@@ -513,10 +513,12 @@ public class PolarisNative {
         boolean cacheFresh = best != null && now - best.getTime() < 90_000;
         if (!cacheFresh) {
             // ① 缓存缺失或超过 90s：现取一次，GPS 与网络双 provider 取先到/更新者，限时 10s
-            Location fresh = requestFreshLocation(lm, 10_000);
+            Location fresh = requestFreshLocation(lm, 10_000, now);
             if (fresh != null) best = fresh;
         }
         if (best == null) return err("api-error", "暂无定位数据（GPS 信号弱，可稍后重试或到开阔处）");
+        // ② 旧点标记：现取失败回退缓存时明确告知 stale，调用方（AI/前端）可识别陈旧数据不误用
+        boolean stale = System.currentTimeMillis() - best.getTime() > 90_000;
         JSONObject data = new JSONObject();
         try {
             data.put("latitude", best.getLatitude());
@@ -526,17 +528,23 @@ public class PolarisNative {
             data.put("speed", best.hasSpeed() ? (double) best.getSpeed() : JSONObject.NULL);
             data.put("provider", best.getProvider());
             data.put("at", best.getTime());
+            data.put("stale", stale);
         } catch (Exception ignored) { /* put 不会失败（键合法） */ }
         return okData(data);
     }
 
-    /** 现取一次定位（阻塞式，限时 ms；双 provider 谁新用谁），失败返回 null */
-    private Location requestFreshLocation(LocationManager lm, long timeoutMs) {
+    /** 现取一次定位（阻塞式，限时 ms；双 provider 谁新用谁），失败返回 null。
+     *  sinceMs=调用发起时刻：onLocationChanged 首个回调可能是系统直接回放的
+     *  last known location（时间戳仍是旧的，2026-12-10 实测两次调用秒回同一旧点），
+     *  早于 sinceMs-30s 的点一律视为回放旧数据，不结束等待、不当现取结果。 */
+    private Location requestFreshLocation(LocationManager lm, long timeoutMs, long sinceMs) {
         final Object lock = new Object();
         final Location[] result = new Location[1];
+        final long minFreshMs = sinceMs - 30_000;
         LocationListener listener = new LocationListener() {
             @Override public void onLocationChanged(Location location) {
                 synchronized (lock) {
+                    if (location.getTime() < minFreshMs) return; // 旧点回放，不算新 fix
                     if (result[0] == null || location.getTime() > result[0].getTime()) result[0] = location;
                     lock.notifyAll();
                 }
