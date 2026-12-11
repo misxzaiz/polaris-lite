@@ -18,7 +18,7 @@ import { openLiveIfNeeded } from './liveOverlay';
 import { normalizeMessages } from './normalize';
 import {
   createSync, cacheGetAll, cachePutAll, cacheDelete, pullSession, pushSession, pushMessages, pushMeta, deleteSessionRemote,
-  type SyncHandle, type SessionSnapshot, type SyncStatus, type ConflictInfo, type LoopRunState,
+  type SyncHandle, type SessionSnapshot, type SyncStatus, type ConflictInfo, type LoopRunState, type SessionIndexEntry,
 } from './sync';
 
 const STORAGE_KEY = 'chat-lite.sessions.v1';
@@ -312,6 +312,8 @@ export function applyServerSnapshot(snap: SessionSnapshot): void {
     messages: normalizeMessages((incoming.messages ?? []).map((m) => ({ ...m, streaming: false }))),
   };
   versions[incoming.id] = snap.version;
+  // 全文快照到达即出桩集合（懒加载：水合完成或整包对账覆盖了摘要桩）
+  stubIds.delete(incoming.id);
   // 服务端已有消息回填「已推」表：这些不需要（也不能）再从本端推——
   // 拉取对账后本端的 pushedMsgIds 与服务端消息集对齐，增量推只送真正的新消息
   clearPushed(incoming.id);
@@ -392,8 +394,58 @@ export function applyServerDelta(snap: SessionDeltaSnapshot): { ok: boolean; mer
   return { ok: true, merged: { id: sid, version: snap.version } };
 }
 
-function applyTombstone(id: string): void {
+/** 懒加载桩会话 id 集合（索引建桩时登记；水合/快照到达即移出）。
+ *  「桩」= messages:[] 但服务端有历史——推侧（flushDirty）对空新消息天然跳过，
+ *  消费侧（发送/编辑/分叉）经 hydrateSession 先拉全文再动，不会拿空列表覆盖服务端。 */
+const stubIds = new Set<string>();
+
+/** 索引桩合并（懒加载，2026-12-11）：服务端索引进来的冷会话摘要转成
+ *  messages:[] 的桩会话进列表——列表/搜索/重命名/置顶立即可用，
+ *  正文点开时 hydrateSession 按需拉全文。本地已有全文的会话不覆盖。
+ *  返回 false = 宿主版本不认桩语义（sync 层回退全量拉取）。 */
+export function applyIndexStubs(entries: SessionIndexEntry[]): boolean {
   const st = useSessionStore.getState();
+  const have = new Set(st.sessions.map((s) => s.id));
+  const fresh = entries.filter((e) => e?.id && !have.has(e.id));
+  if (fresh.length === 0) return true;
+  const now = Date.now();
+  const stubs = fresh.map((e) => ({
+    id: e.id,
+    title: e.title || '新会话',
+    createdAt: e.createdAt || now,
+    lastActiveAt: e.updatedAt || now,
+    ...(e.pinned ? { pinned: true } : {}),
+    messages: [] as StoreMessage[],
+  }));
+  // 桩也记版本号：后续索引对账（版本一致/更高）不会再把它当冷会话重复处理
+  for (const e of fresh) { versions[e.id] = e.version; stubIds.add(e.id); }
+  useSessionStore.setState((cur) => ({ sessions: sortSessions([...cur.sessions, ...stubs]) }));
+  return true;
+}
+
+/** 桩会话水合：点开/发送/分叉前调用——拉服务端全文替换空列表。
+ *  在途去重（同 id 并发只发一次）；网络失败保持桩（下次再试），
+ *  不入 dirty（无新消息可推，flushDirty 天然跳过）。 */
+const hydrating = new Set<string>();
+export async function hydrateSession(sessionId: string): Promise<boolean> {
+  if (!stubIds.has(sessionId)) return true; // 非桩：无需水合
+  if (hydrating.has(sessionId)) return false; // 在途：调用方下次再试
+  hydrating.add(sessionId);
+  try {
+    const res = await pullSession(sessionId);
+    if (res.ok) {
+      applyServerSnapshot(res.data);
+      stubIds.delete(sessionId);
+      void cachePutAll([res.data]).catch(() => undefined);
+      return true;
+    }
+    return false; // 网络失败保持桩，下次再试
+  } finally {
+    hydrating.delete(sessionId);
+  }
+}
+
+function applyTombstone(id: string): void {  const st = useSessionStore.getState();
   if (!st.sessions.some(s => s.id === id)) return;
   delete versions[id];
   dirty.delete(id);
@@ -431,6 +483,7 @@ function bootstrapSync(): void {
   syncHandle = createSync({
     applyServerSnapshot,
     applyServerDelta,
+    applyIndexStubs,
     applyTombstone,
     setStatus: setSyncStatus,
     onRunning,
@@ -548,6 +601,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
     set({ activeId: id });
     saveActiveHint(id); // 本机 UI 态：刷新后恢复正开着的会话
     scheduleSync();
+    void hydrateSession(id).catch(() => undefined); // 懒加载：点开桩会话按需拉全文
     // 跨设备实时查看：目标会话在执行中（服务端 running 表）→ 建立 live overlay 订阅
     void openLiveIfNeeded(id).catch(() => undefined);
   },

@@ -11,7 +11,7 @@
  * - delta 按帧合并写 store：逐 token 写会让整棵消息树每个 token 重渲染。
  */
 import { CHANNEL_FILE_BROWSER_COMPOSE, CHANNEL_SESSION_INTENT, CHANNEL_SESSION_ACTIVE, type LitePlugin, type SlotHostApi, type ChatMessage } from '@sdk';
-import { useSessionStore, isToolCard, hasBlocks, syncPullNow, markRunnerOwned, type StoreMessage } from './store';
+import { useSessionStore, isToolCard, hasBlocks, syncPullNow, markRunnerOwned, hydrateSession, type StoreMessage } from './store';
 import { useCtxStore, ctxPolicyOf } from './ctxStore';
 import type { Attachment } from './attachments';
 import { SessionSidebar } from './SessionSidebar';
@@ -555,6 +555,9 @@ export async function sendToSession(sessionId: string, text: string, attachments
   const api = hostApi;
   const hasAttachments = !!attachments && attachments.length > 0;
   if (!api || (!text.trim() && !hasAttachments)) return;
+  // 懒加载守卫：桩会话（服务端有历史、本地只建了摘要）发送前必须先水合，
+  // 否则历史上下文为空 + 后续消息全量推送语义会破坏对话连贯性。
+  await hydrateSession(sessionId).catch(() => undefined);
   const store = useSessionStore.getState();
   const sid: string = sessionId;
 

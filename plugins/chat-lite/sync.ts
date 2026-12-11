@@ -22,7 +22,6 @@
 import type { StoreMessage, ChatSessionShape } from './store';
 import { prefixFingerprint } from './store';
 import { SRV } from './serverApi';
-
 /** 与服务端对齐的会话记录（不含 pending 等本机交互态） */
 export interface SessionSnapshot {
   session: ChatSessionShape & { messages: StoreMessage[] };
@@ -45,6 +44,8 @@ export interface SessionIndexEntry {
   msgCount: number;
   lastMsgPreview: string;
   version: number;
+  /** 置顶标记（服务端索引随发；桩会话置顶判定数据源） */
+  pinned?: boolean;
 }
 
 /** 会话 loop 运行态（服务端 chat-store 维护；发起端暴毙由 20s 心跳超时 GC） */
@@ -245,7 +246,12 @@ export async function cacheDelete(id: string): Promise<void> {
 
 export interface SyncCallbacks {
   /** 拉到服务端会话全文后由 store 合并进状态（服务端为权威） */
-  applyServerSnapshot: (snap: SessionSnapshot) => void;
+      applyServerSnapshot: (snap: SessionSnapshot) => void;
+  /**
+   * 索引桩合并（懒加载，2026-12-11）：冷启动只拉「最近 RECENT_PULL_LIMIT 个 + 全部置顶」
+   * 的全文，其余会话从索引条目建摘要桩（messages: []）。返回 ok:false 宿主不认（走整包降级）。
+   */
+  applyIndexStubs?: (entries: SessionIndexEntry[]) => boolean;
   /**
    * 增量对账（full:false 时优先走这里；返回 ok:false 则由 sync 层回退整包）。
    * 可选：宿主 store 未提供时退化为全量 pull（老宿主兼容）。
@@ -292,6 +298,10 @@ export function createSync(cb: SyncCallbacks): SyncHandle {
 
   /** 有界并发执行（冷启动并行拉全文；CONCURRENCY 控制对服务端的瞬时压力） */
   const CONCURRENCY = 6;
+  /** 冷启动懒加载（2026-12-11）：本地无缓存的会话只对「最近 N 个 + 全部置顶」拉全文，
+   *  其余从索引建摘要桩（messages: []），点开/触底时再水合。数百会话冷启动
+   *  从 647 次全文请求降到 ~20+N 次。 */
+  const RECENT_PULL_LIMIT = 20;
   async function mapLimited<T, R>(items: T[], fn: (item: T) => Promise<R>): Promise<R[]> {
     const out: R[] = new Array(items.length);
     let cursor = 0;
@@ -324,6 +334,10 @@ export function createSync(cb: SyncCallbacks): SyncHandle {
       for (const tb of tombstones) cb.applyTombstone(tb.id);
 
       const stale = st.versions;
+      const stubs = new Set<string>();
+      // 懒加载分流：本地没有的会话，只有「最近 RECENT_PULL_LIMIT 个 + 置顶」拉全文，
+      // 其余建桩（宿主不认 applyIndexStubs 时保持旧全量行为）。
+      let coldCursor = 0;
       const toFetch = sessions.filter((entry) => {
         const localVersion = stale[entry.id] ?? 0;
         const local = st.sessions.find((s) => s.id === entry.id);
@@ -332,8 +346,25 @@ export function createSync(cb: SyncCallbacks): SyncHandle {
         // 本地有且版本一致 → 无需拉
         if (local && localVersion === entry.version) return false;
         // 正在流式中的会话：等 settle 后的 push 收敛，本轮跳过
-        return !cb.isStreaming(entry.id);
+        if (cb.isStreaming(entry.id)) return false;
+        // 冷会话分流：索引按 updatedAt 倒序——前 RECENT_PULL_LIMIT 个拉全文，
+        // 置顶恒拉（用户主动钉住的，多屏常看），其余建桩等点开。
+        if (!local && localVersion === 0) {
+          if (entry.pinned) return true;
+          coldCursor += 1;
+          if (coldCursor > RECENT_PULL_LIMIT) { stubs.add(entry.id); return false; }
+        }
+        return true;
       });
+      if (stubs.size > 0 && cb.applyIndexStubs) {
+        const entries = sessions.filter((e) => stubs.has(e.id));
+        const ok = cb.applyIndexStubs(entries);
+        if (!ok) {
+          // 宿主不认桩语义：全量回退（保持旧版行为）
+          toFetch.push(...sessions.filter((e) => stubs.has(e.id) && !cb.isStreaming(e.id)));
+          stubs.clear();
+        }
+      }
       const booting = toFetch.length > 3;
       if (booting) cb.onBootProgress?.({ done: 0, total: toFetch.length });
       let done = 0;
